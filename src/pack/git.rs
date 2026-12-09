@@ -69,7 +69,7 @@ pub fn git_command(cwd: Option<&Utf8Path>) -> Command {
 }
 
 /// Run a sanitized git command, capturing stdout on success and scrubbing credentials on error.
-pub fn run_git_capture(
+pub(crate) fn run_git_capture(
     cwd: Option<&Utf8Path>,
     args: &[&str],
     repo_for_redaction: Option<&str>,
@@ -125,7 +125,7 @@ pub fn canonicalize_repo_url(raw: &str) -> String {
 
 /// Deterministic 16-hex-char SHA-256 digest for cache directory keys.
 #[must_use]
-pub fn short_sha256(input: &[u8]) -> String {
+pub(crate) fn short_sha256(input: &[u8]) -> String {
     let full = sha256_hex(input);
     full[..16].to_owned()
 }

@@ -688,9 +688,9 @@ fn validate_installed_language(
         path: query_path.to_owned(),
         source: err,
     })?;
-    let (ts_language, _library) = load_grammar(display_name, lib_path, symbol)?;
-    let abi = ts_language.abi_version();
-    let _query = Query::new(&ts_language, &query_source).map_err(|err| Error::InvalidQuery {
+    let grammar = load_grammar(display_name, lib_path, symbol)?;
+    let abi = grammar.language().abi_version();
+    Query::new(grammar.language(), &query_source).map_err(|err| Error::InvalidQuery {
         language: display_name.to_owned(),
         source: err,
     })?;

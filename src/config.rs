@@ -125,20 +125,16 @@ fn register_config_language(
 
     let test_patterns = entry.test_files.unwrap_or_default();
 
-    let (ts_language, library) = match entry.grammar {
+    let grammar = match entry.grammar {
         Some(grammar_raw) => {
             let grammar_path = resolve_config_path(base_dir, &grammar_raw);
             let symbol = entry
                 .symbol
                 .unwrap_or_else(|| format!("tree_sitter_{}", normalized_slug.replace('-', "_")));
-            let (lang, lib) = load_grammar(&display_name, &grammar_path, &symbol)?;
-            (lang, Some(lib))
+            load_grammar(&display_name, &grammar_path, &symbol)?
         }
         None => match existing {
-            Some(spec) => {
-                let compiled = spec.compiled()?;
-                (compiled.ts_language().clone(), compiled.library())
-            }
+            Some(spec) => spec.compiled()?.grammar().clone(),
             None => {
                 return Err(Error::MissingGrammar {
                     language: normalized_slug,
@@ -168,13 +164,12 @@ fn register_config_language(
         normalized_slug,
         display_name,
         LanguageOrigin::Config,
-        ts_language,
+        grammar,
         query_source,
     )
     .with_extensions(extensions)
     .with_aliases(aliases)
-    .with_test_patterns(test_patterns)
-    .with_library(library);
+    .with_test_patterns(test_patterns);
 
     registry.register(LanguageSpec::from_definition(def)?);
     Ok(())

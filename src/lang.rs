@@ -33,20 +33,35 @@ pub enum FileRole {
     Test,
 }
 
+/// Tree-sitter grammar loaded from a shared library, which stays loaded while this value lives.
+#[derive(Clone)]
+pub struct LoadedGrammar {
+    // Keep `language` declared before `_library`: Rust drops fields in declaration order,
+    // and `language` points into the library's code and data.
+    language: Language,
+    _library: Arc<Library>,
+}
+
+impl LoadedGrammar {
+    #[must_use]
+    pub const fn language(&self) -> &Language {
+        &self.language
+    }
+}
+
 /// Loaded Tree-sitter grammar, compiled `.scm` query, and pre-resolved capture table.
 pub struct CompiledLanguage {
-    // Keep `query` and `ts_language` declared before `library`: Rust drops fields
-    // in declaration order, ensuring Tree-sitter structures drop before dlclose.
+    // Keep `query` declared before `grammar`: Rust drops fields in declaration order,
+    // ensuring the query drops before the grammar's library is closed.
     query: Query,
     capture_kinds: Vec<CaptureKind>,
-    ts_language: Language,
-    library: Option<Arc<Library>>,
+    grammar: LoadedGrammar,
 }
 
 impl CompiledLanguage {
     #[must_use]
     pub const fn ts_language(&self) -> &Language {
-        &self.ts_language
+        self.grammar.language()
     }
 
     #[must_use]
@@ -60,35 +75,34 @@ impl CompiledLanguage {
     }
 
     #[must_use]
-    pub fn library(&self) -> Option<Arc<Library>> {
-        self.library.as_ref().map(Arc::clone)
+    pub const fn grammar(&self) -> &LoadedGrammar {
+        &self.grammar
     }
 
     fn build(
         display_name: &str,
-        ts_language: Language,
+        grammar: LoadedGrammar,
         query_source: &str,
-        library: Option<Arc<Library>>,
     ) -> Result<Self, Error> {
         let mut parser = Parser::new();
         parser
-            .set_language(&ts_language)
+            .set_language(grammar.language())
             .map_err(|err| Error::LanguageSetup {
                 language: display_name.to_owned(),
                 source: err,
             })?;
 
-        let query = Query::new(&ts_language, query_source).map_err(|err| Error::InvalidQuery {
-            language: display_name.to_owned(),
-            source: err,
-        })?;
+        let query =
+            Query::new(grammar.language(), query_source).map_err(|err| Error::InvalidQuery {
+                language: display_name.to_owned(),
+                source: err,
+            })?;
         let capture_kinds = CaptureKind::table_for_query(&query);
 
         Ok(Self {
             query,
             capture_kinds,
-            ts_language,
-            library,
+            grammar,
         })
     }
 }
@@ -137,9 +151,8 @@ pub struct LanguageDefinition {
     extensions: Vec<String>,
     aliases: Vec<String>,
     test_patterns: Vec<String>,
-    ts_language: Language,
+    grammar: LoadedGrammar,
     query_source: String,
-    library: Option<Arc<Library>>,
 }
 
 impl LanguageDefinition {
@@ -148,7 +161,7 @@ impl LanguageDefinition {
         slug: String,
         display_name: String,
         origin: LanguageOrigin,
-        ts_language: Language,
+        grammar: LoadedGrammar,
         query_source: String,
     ) -> Self {
         Self {
@@ -158,9 +171,8 @@ impl LanguageDefinition {
             extensions: Vec::new(),
             aliases: Vec::new(),
             test_patterns: Vec::new(),
-            ts_language,
+            grammar,
             query_source,
-            library: None,
         }
     }
 
@@ -179,12 +191,6 @@ impl LanguageDefinition {
     #[must_use]
     pub fn with_test_patterns(mut self, test_patterns: Vec<String>) -> Self {
         self.test_patterns = test_patterns;
-        self
-    }
-
-    #[must_use]
-    pub fn with_library(mut self, library: Option<Arc<Library>>) -> Self {
-        self.library = library;
         self
     }
 }
@@ -250,12 +256,7 @@ impl LazyLanguageDefinition {
 impl LanguageSpec {
     /// Compile and validate a [`LanguageDefinition`] into an eagerly loaded [`LanguageSpec`].
     pub fn from_definition(def: LanguageDefinition) -> Result<Self, Error> {
-        let compiled = CompiledLanguage::build(
-            &def.display_name,
-            def.ts_language,
-            &def.query_source,
-            def.library,
-        )?;
+        let compiled = CompiledLanguage::build(&def.display_name, def.grammar, &def.query_source)?;
         let test_globs = compile_globs(&def.display_name, &def.test_patterns)?;
 
         Ok(Self {
@@ -359,13 +360,13 @@ fn load_compiled_from_source(
     display_name: &str,
     source: &LazyGrammarSource,
 ) -> Result<CompiledLanguage, Error> {
-    let (ts_language, library) = load_grammar(display_name, &source.lib_path, &source.symbol)?;
+    let grammar = load_grammar(display_name, &source.lib_path, &source.symbol)?;
     let query_source =
         std::fs::read_to_string(&source.query_path).map_err(|err| Error::ReadFile {
             path: source.query_path.clone(),
             source: err,
         })?;
-    CompiledLanguage::build(display_name, ts_language, &query_source, Some(library))
+    CompiledLanguage::build(display_name, grammar, &query_source)
 }
 
 fn normalize_extensions(extensions: Vec<String>) -> Vec<String> {
@@ -475,13 +476,12 @@ fn compile_globs(language: &str, patterns: &[String]) -> Result<GlobSet, Error> 
 /// Dynamically load a Tree-sitter grammar shared library (`.dylib`, `.so`, `.dll`).
 ///
 /// Validates that the grammar's ABI version falls within `tree-sitter`'s supported range.
-/// Returns both the [`Language`] and an `Arc<Library>` that the caller MUST keep alive
-/// for at least as long as the `Language` or any `Query` built from it is in use.
-pub fn load_grammar(
+/// Any `Query` built from the grammar must drop before the returned [`LoadedGrammar`].
+pub(crate) fn load_grammar(
     language_name: &str,
     library_path: &Utf8Path,
     symbol_name: &str,
-) -> Result<(Language, Arc<Library>), Error> {
+) -> Result<LoadedGrammar, Error> {
     // SAFETY: Loading a native shared library executes its platform initializers; the path
     // comes explicitly from an installed language pack or user `.bp.toml` config file.
     let library =
@@ -494,7 +494,7 @@ pub fn load_grammar(
     let symbol_bytes = format!("{symbol_name}\0");
     // SAFETY: Standard Tree-sitter grammars export `const TSLanguage *tree_sitter_<name>(void)`,
     // which matches `RawLanguageFn`. The returned function pointer stays valid while `library`
-    // remains loaded via the `Arc<Library>` returned alongside `Language`.
+    // remains loaded, which the returned `LoadedGrammar` guarantees by owning both.
     let raw_fn: RawLanguageFn = unsafe {
         let sym = library
             .get::<RawLanguageFn>(symbol_bytes.as_bytes())
@@ -524,5 +524,8 @@ pub fn load_grammar(
         });
     }
 
-    Ok((language, Arc::new(library)))
+    Ok(LoadedGrammar {
+        language,
+        _library: Arc::new(library),
+    })
 }

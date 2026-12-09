@@ -262,7 +262,7 @@ pub fn rm_rf(path: &Utf8Path) -> Result<(), Error> {
 
 /// Remove a pack directory while deferring `marker_file` deletion until last,
 /// so an interrupted removal leaves a recognizable directory for retry.
-pub fn rm_pack_dir(dir: &Utf8Path, marker_file: &str) -> Result<(), Error> {
+pub(crate) fn rm_pack_dir(dir: &Utf8Path, marker_file: &str) -> Result<(), Error> {
     let std_dir = dir.as_std_path();
     let meta = match std::fs::symlink_metadata(std_dir) {
         Ok(meta) => meta,
