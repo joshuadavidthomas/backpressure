@@ -1,9 +1,10 @@
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use bstr::ByteSlice;
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8Path;
 use num_bigint::BigUint;
 use serde::Serialize;
 use tree_sitter::{Node, Parser};
@@ -46,8 +47,8 @@ pub enum MetricKind {
 #[derive(Debug, Clone, Serialize)]
 pub struct FunctionMetrics {
     name: String,
-    file: Utf8PathBuf,
-    language: String,
+    file: Arc<Utf8Path>,
+    language: Arc<str>,
     line: usize,
     end_line: usize,
     lines: usize,
@@ -72,8 +73,18 @@ impl FunctionMetrics {
     }
 
     #[must_use]
+    pub fn file_arc(&self) -> Arc<Utf8Path> {
+        Arc::clone(&self.file)
+    }
+
+    #[must_use]
     pub fn language(&self) -> &str {
         &self.language
+    }
+
+    #[must_use]
+    pub fn language_arc(&self) -> Arc<str> {
+        Arc::clone(&self.language)
     }
 
     #[must_use]
@@ -138,9 +149,9 @@ impl FunctionMetrics {
 /// Metrics aggregated for a single source file.
 #[derive(Debug, Clone, Serialize)]
 pub struct FileMetrics {
-    path: Utf8PathBuf,
-    language: String,
-    language_display: String,
+    path: Arc<Utf8Path>,
+    language: Arc<str>,
+    language_display: Arc<str>,
     lines: usize,
     code_lines: usize,
     comment_lines: usize,
@@ -205,8 +216,8 @@ impl FileMetrics {
 /// Per-language rollup included in multi-language overviews.
 #[derive(Debug, Clone, Serialize)]
 pub struct LanguageSummary {
-    language: String,
-    display_name: String,
+    language: Arc<str>,
+    display_name: Arc<str>,
     files: usize,
     functions: usize,
     lines: usize,
@@ -258,7 +269,7 @@ pub struct MetricSummary {
     avg: f64,
     max: String,
     worst_function: Option<String>,
-    worst_file: Option<Utf8PathBuf>,
+    worst_file: Option<Arc<Utf8Path>>,
     worst_line: Option<usize>,
 }
 
@@ -317,7 +328,7 @@ impl RepoReport {
     pub fn from_files(mut file_metrics: Vec<FileMetrics>, tests: TestInclusion) -> Self {
         file_metrics.sort_by(|a, b| a.path.cmp(&b.path));
 
-        let mut by_lang: BTreeMap<String, LanguageSummary> = BTreeMap::new();
+        let mut by_lang: BTreeMap<Arc<str>, LanguageSummary> = BTreeMap::new();
         let mut total_lines = 0usize;
         let mut total_tests = 0usize;
         let mut total_test_lines = 0usize;
@@ -335,10 +346,10 @@ impl RepoReport {
                 .count();
 
             let entry = by_lang
-                .entry(file.language.clone())
+                .entry(Arc::clone(&file.language))
                 .or_insert_with(|| LanguageSummary {
-                    language: file.language.clone(),
-                    display_name: file.language_display.clone(),
+                    language: Arc::clone(&file.language),
+                    display_name: Arc::clone(&file.language_display),
                     files: 0,
                     functions: 0,
                     lines: 0,
@@ -495,33 +506,38 @@ pub fn analyze_bytes(
     let index = QueryIndex::build(spec, &tree, source);
     let line_stats = count_lines(source, index.comment_line_count());
     let file_role = spec.file_role(path);
+    let shared_path: Arc<Utf8Path> = Arc::from(path);
+    let shared_lang = spec.slug_arc();
 
     let mut collector = FileCollector {
-        path,
-        language_slug: spec.slug(),
+        path: &shared_path,
+        language_slug: &shared_lang,
         index: &index,
         functions: Vec::new(),
         test_count: 0,
         test_lines: 0,
     };
     collector.collect(tree.root_node(), file_role);
+    let test_count = collector.test_count;
+    let collector_test_lines = collector.test_lines;
+    let functions = collector.functions;
 
     let test_lines = match file_role {
         FileRole::Test => line_stats.total,
-        FileRole::Production => collector.test_lines,
+        FileRole::Production => collector_test_lines,
     };
 
     Ok(FileMetrics {
-        path: path.to_owned(),
-        language: spec.slug().to_owned(),
-        language_display: spec.display_name().to_owned(),
+        path: shared_path,
+        language: shared_lang,
+        language_display: spec.display_name_arc(),
         lines: line_stats.total,
         code_lines: line_stats.code,
         comment_lines: line_stats.comments,
         blank_lines: line_stats.blanks,
-        test_count: collector.test_count,
+        test_count,
         test_lines,
-        functions: collector.functions,
+        functions,
     })
 }
 
@@ -564,8 +580,8 @@ fn count_lines(source: &[u8], comment_lines: usize) -> LineStats {
 }
 
 struct FileCollector<'a> {
-    path: &'a Utf8Path,
-    language_slug: &'a str,
+    path: &'a Arc<Utf8Path>,
+    language_slug: &'a Arc<str>,
     index: &'a QueryIndex,
     functions: Vec<FunctionMetrics>,
     test_count: usize,
@@ -615,8 +631,8 @@ impl FileCollector<'_> {
 fn measure_function(
     fn_node: Node<'_>,
     name: &str,
-    path: &Utf8Path,
-    language_slug: &str,
+    path: &Arc<Utf8Path>,
+    language_slug: &Arc<str>,
     kind: FunctionKind,
     index: &QueryIndex,
 ) -> FunctionMetrics {
@@ -641,8 +657,8 @@ fn measure_function(
 
     FunctionMetrics {
         name: name.to_owned(),
-        file: path.to_owned(),
-        language: language_slug.to_owned(),
+        file: Arc::clone(path),
+        language: Arc::clone(language_slug),
         line,
         end_line,
         lines,
@@ -1153,7 +1169,7 @@ where
         Some((func, val)) => (
             val.to_string(),
             Some(func.name().to_owned()),
-            Some(func.file().to_owned()),
+            Some(func.file_arc()),
             Some(func.line()),
         ),
         None => (String::from("0"), None, None, None),
@@ -1205,7 +1221,7 @@ fn summarize_npath(funcs: &[&FunctionMetrics]) -> MetricSummary {
         Some(func) => (
             func.npath().to_string(),
             Some(func.name().to_owned()),
-            Some(func.file().to_owned()),
+            Some(func.file_arc()),
             Some(func.line()),
         ),
         None => (String::from("0"), None, None, None),

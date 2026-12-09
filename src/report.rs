@@ -1,6 +1,8 @@
 use std::cmp::Ordering;
+use std::fmt;
 use std::io::{IsTerminal, Write};
 
+use camino::Utf8Path;
 use num_bigint::BigUint;
 use serde::Serialize;
 use tabwriter::TabWriter;
@@ -145,16 +147,17 @@ pub fn render_languages<W: Write>(
             LanguageOrigin::Builtin => "builtin",
             LanguageOrigin::Plugin => "plugin",
         };
-        let exts = spec
-            .extensions()
-            .iter()
-            .map(|ext| format!(".{ext}"))
-            .collect::<Vec<_>>()
-            .join(", ");
 
         write!(table, "  ").map_err(Error::Write)?;
         write_cyan(&mut table, spec.slug())?;
-        writeln!(table, "\t{origin}\t{}\t{exts}", spec.display_name()).map_err(Error::Write)?;
+        write!(table, "\t{origin}\t{}\t", spec.display_name()).map_err(Error::Write)?;
+        for (idx, ext) in spec.extensions().iter().enumerate() {
+            if idx > 0 {
+                write!(table, ", ").map_err(Error::Write)?;
+            }
+            write!(table, ".{ext}").map_err(Error::Write)?;
+        }
+        writeln!(table).map_err(Error::Write)?;
     }
 
     flush_aligned_table(&table, writer)
@@ -166,7 +169,7 @@ struct JsonEnvelope<'a> {
     overview: JsonOverview<'a>,
     complexity: JsonComplexity<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    files: Option<Vec<FileRow>>,
+    files: Option<Vec<FileRow<'a>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     functions: Option<Vec<&'a FunctionMetrics>>,
 }
@@ -191,9 +194,9 @@ struct JsonComplexity<'a> {
 }
 
 #[derive(Serialize)]
-struct FileRow {
-    path: String,
-    language: String,
+struct FileRow<'a> {
+    path: &'a Utf8Path,
+    language: &'a str,
     functions: usize,
     lines: usize,
     code_lines: usize,
@@ -291,7 +294,9 @@ fn render_overview_counts<W: Write>(
         ("test lines", report.test_lines()),
     ];
     for (label, value) in counts {
-        writeln!(table, "  {label}\t{}", format_commas_usize(value)).map_err(Error::Write)?;
+        write!(table, "  {label}\t").map_err(Error::Write)?;
+        write_commas_usize(&mut table, value)?;
+        writeln!(table).map_err(Error::Write)?;
     }
     flush_aligned_table(&table, writer)
 }
@@ -309,16 +314,15 @@ fn render_language_breakdown<W: Write>(
     let mut table = new_buffer(color);
     write_dim(&mut table, "  language\tfiles\tfns\tlines\ttests\n")?;
     for lang in report.languages() {
-        writeln!(
-            table,
-            "  {}\t{}\t{}\t{}\t{}",
-            lang.display_name(),
-            format_commas_usize(lang.files()),
-            format_commas_usize(lang.functions()),
-            format_commas_usize(lang.lines()),
-            format_commas_usize(lang.tests()),
-        )
-        .map_err(Error::Write)?;
+        write!(table, "  {}\t", lang.display_name()).map_err(Error::Write)?;
+        write_commas_usize(&mut table, lang.files())?;
+        write!(table, "\t").map_err(Error::Write)?;
+        write_commas_usize(&mut table, lang.functions())?;
+        write!(table, "\t").map_err(Error::Write)?;
+        write_commas_usize(&mut table, lang.lines())?;
+        write!(table, "\t").map_err(Error::Write)?;
+        write_commas_usize(&mut table, lang.tests())?;
+        writeln!(table).map_err(Error::Write)?;
     }
     flush_aligned_table(&table, writer)
 }
@@ -345,13 +349,17 @@ fn render_complexity_table<W: Write>(
     write_dim(&mut table, "  \ttotal\tavg\tmax\tworst\t\n")?;
 
     for (label, summary) in rows {
-        let total_str = summary
-            .total()
-            .map_or_else(|| String::from("-"), format_commas_u64);
-        let avg_str = format_avg(summary.avg());
-        let max_str = format_big_decimal(summary.max());
+        write!(table, "  {label}\t").map_err(Error::Write)?;
+        match summary.total() {
+            Some(total) => write_commas_u64(&mut table, total)?,
+            None => write!(table, "-").map_err(Error::Write)?,
+        }
+        write!(table, "\t").map_err(Error::Write)?;
+        write_avg(&mut table, summary.avg())?;
+        write!(table, "\t").map_err(Error::Write)?;
+        write_big_decimal(&mut table, summary.max())?;
+        write!(table, "\t").map_err(Error::Write)?;
 
-        write!(table, "  {label}\t{total_str}\t{avg_str}\t{max_str}\t").map_err(Error::Write)?;
         match (
             summary.worst_function(),
             summary.worst_file(),
@@ -360,7 +368,7 @@ fn render_complexity_table<W: Write>(
             (Some(func), Some(file), Some(line)) => {
                 write_cyan(&mut table, func)?;
                 write!(table, "\t").map_err(Error::Write)?;
-                write_dim(&mut table, &format!("{file}:{line}\n"))?;
+                write_dim_location(&mut table, file, line)?;
             }
             _ => {
                 writeln!(table, "-\t").map_err(Error::Write)?;
@@ -385,19 +393,21 @@ fn render_files<W: Write>(
     )?;
 
     for row in rows {
-        writeln!(
-            table,
-            "  {}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-            format_commas_u64(row.max_cognitive),
-            format_commas_u64(row.max_cyclomatic),
-            format_commas_u64(row.max_nesting),
-            format_big_decimal(&row.max_npath),
-            format_commas_u64(row.max_exits),
-            format_commas_usize(row.functions),
-            format_commas_usize(row.lines),
-            row.path,
-        )
-        .map_err(Error::Write)?;
+        write!(table, "  ").map_err(Error::Write)?;
+        write_commas_u64(&mut table, row.max_cognitive)?;
+        write!(table, "\t").map_err(Error::Write)?;
+        write_commas_u64(&mut table, row.max_cyclomatic)?;
+        write!(table, "\t").map_err(Error::Write)?;
+        write_commas_u64(&mut table, row.max_nesting)?;
+        write!(table, "\t").map_err(Error::Write)?;
+        write_big_decimal(&mut table, &row.max_npath)?;
+        write!(table, "\t").map_err(Error::Write)?;
+        write_commas_u64(&mut table, row.max_exits)?;
+        write!(table, "\t").map_err(Error::Write)?;
+        write_commas_usize(&mut table, row.functions)?;
+        write!(table, "\t").map_err(Error::Write)?;
+        write_commas_usize(&mut table, row.lines)?;
+        writeln!(table, "\t{}", row.path).map_err(Error::Write)?;
     }
 
     flush_aligned_table(&table, writer)
@@ -421,27 +431,29 @@ fn render_functions<W: Write>(
     )?;
 
     for func in funcs {
-        write!(
-            table,
-            "  {}\t{}\t{}\t{}\t{}\t{}\t",
-            format_commas_u64(func.cognitive()),
-            format_commas_u64(func.cyclomatic()),
-            format_commas_u64(func.nesting()),
-            format_big_decimal(&func.npath().to_string()),
-            format_commas_u64(func.exits()),
-            format_commas_usize(func.lines()),
-        )
-        .map_err(Error::Write)?;
+        write!(table, "  ").map_err(Error::Write)?;
+        write_commas_u64(&mut table, func.cognitive())?;
+        write!(table, "\t").map_err(Error::Write)?;
+        write_commas_u64(&mut table, func.cyclomatic())?;
+        write!(table, "\t").map_err(Error::Write)?;
+        write_commas_u64(&mut table, func.nesting())?;
+        write!(table, "\t").map_err(Error::Write)?;
+        write_big_npath(&mut table, func.npath())?;
+        write!(table, "\t").map_err(Error::Write)?;
+        write_commas_u64(&mut table, func.exits())?;
+        write!(table, "\t").map_err(Error::Write)?;
+        write_commas_usize(&mut table, func.lines())?;
+        write!(table, "\t").map_err(Error::Write)?;
         write_cyan(&mut table, func.name())?;
         write!(table, "\t").map_err(Error::Write)?;
-        write_dim(&mut table, &format!("{}:{}\n", func.file(), func.line()))?;
+        write_dim_location(&mut table, func.file(), func.line())?;
     }
 
     flush_aligned_table(&table, writer)
 }
 
-fn build_file_rows(report: &RepoReport, options: RenderOptions) -> Vec<FileRow> {
-    let mut rows: Vec<(FileRow, BigUint)> = report
+fn build_file_rows(report: &RepoReport, options: RenderOptions) -> Vec<FileRow<'_>> {
+    let mut rows: Vec<(FileRow<'_>, BigUint)> = report
         .file_metrics()
         .iter()
         .map(|file| summarize_file_row(file, options.tests))
@@ -458,7 +470,7 @@ fn build_file_rows(report: &RepoReport, options: RenderOptions) -> Vec<FileRow> 
         };
         primary
             .then_with(|| b.total_cognitive.cmp(&a.total_cognitive))
-            .then_with(|| a.path.cmp(&b.path))
+            .then_with(|| a.path.cmp(b.path))
     });
 
     if let Some(limit) = options.top {
@@ -468,7 +480,7 @@ fn build_file_rows(report: &RepoReport, options: RenderOptions) -> Vec<FileRow> 
     rows.into_iter().map(|(row, _)| row).collect()
 }
 
-fn summarize_file_row(file: &FileMetrics, tests: TestInclusion) -> (FileRow, BigUint) {
+fn summarize_file_row(file: &FileMetrics, tests: TestInclusion) -> (FileRow<'_>, BigUint) {
     let mut fn_count = 0usize;
     let mut total_cog = 0u64;
     let mut max_cog = 0u64;
@@ -497,8 +509,8 @@ fn summarize_file_row(file: &FileMetrics, tests: TestInclusion) -> (FileRow, Big
     }
 
     let row = FileRow {
-        path: file.path().to_string(),
-        language: file.language().to_owned(),
+        path: file.path(),
+        language: file.language(),
         functions: fn_count,
         lines: file.lines(),
         code_lines: file.code_lines(),
@@ -561,13 +573,13 @@ fn render_diff_text<W: Write>(
     }
 
     let mut header = new_buffer(color);
-    write_heading(
+    write_heading_fmt(
         &mut header,
-        &format!(
+        format_args!(
             "Diff vs {} ({} files, {} functions)\n",
             report.base_ref(),
-            format_commas_usize(summary.files_changed()),
-            format_commas_usize(total_fns),
+            summary.files_changed(),
+            total_fns,
         ),
     )?;
     writeln!(
@@ -621,40 +633,44 @@ fn write_diff_row(table: &mut Buffer, diff: &FunctionDiff) -> Result<(), Error> 
         DiffStatus::Changed => "changed",
         DiffStatus::Removed => "removed",
     };
-    let cog = format_u64_cell(
+
+    write!(table, "  {status}\t").map_err(Error::Write)?;
+    write_u64_diff_cell(
+        table,
         diff.before().map(MetricSnapshot::cognitive),
         diff.after().map(MetricSnapshot::cognitive),
         diff.cognitive_delta(),
-    );
-    let cyc = format_u64_cell(
+    )?;
+    write!(table, "\t").map_err(Error::Write)?;
+    write_u64_diff_cell(
+        table,
         diff.before().map(MetricSnapshot::cyclomatic),
         diff.after().map(MetricSnapshot::cyclomatic),
         diff.cyclomatic_delta(),
-    );
-    let nest = format_u64_cell(
+    )?;
+    write!(table, "\t").map_err(Error::Write)?;
+    write_u64_diff_cell(
+        table,
         diff.before().map(MetricSnapshot::nesting),
         diff.after().map(MetricSnapshot::nesting),
         diff.nesting_delta(),
-    );
-    let npath = format_npath_cell(
+    )?;
+    write!(table, "\t").map_err(Error::Write)?;
+    write_npath_diff_cell(
+        table,
         diff.before().map(MetricSnapshot::npath),
         diff.after().map(MetricSnapshot::npath),
-    );
-    let lines = format_lines_cell(
+    )?;
+    write!(table, "\t").map_err(Error::Write)?;
+    write_lines_diff_cell(
+        table,
         diff.before().map(MetricSnapshot::lines),
         diff.after().map(MetricSnapshot::lines),
-    );
-
-    write!(table, "  {status}\t").map_err(Error::Write)?;
-    write_delta_colored(table, &cog, diff.cognitive_delta())?;
+    )?;
     write!(table, "\t").map_err(Error::Write)?;
-    write_delta_colored(table, &cyc, diff.cyclomatic_delta())?;
-    write!(table, "\t").map_err(Error::Write)?;
-    write_delta_colored(table, &nest, diff.nesting_delta())?;
-    write!(table, "\t{npath}\t{lines}\t").map_err(Error::Write)?;
     write_cyan(table, diff.name())?;
     write!(table, "\t").map_err(Error::Write)?;
-    write_dim(table, &format!("{}:{}\n", diff.file(), diff.display_line()))?;
+    write_dim_location(table, diff.file(), diff.display_line())?;
     Ok(())
 }
 
@@ -666,8 +682,11 @@ fn new_buffer(color: ResolvedColor) -> Buffer {
 }
 
 fn flush_aligned_table<W: Write>(buffer: &Buffer, writer: &mut W) -> Result<(), Error> {
-    let mut tw = TabWriter::new(Vec::new()).padding(2).ansi(true);
-    tw.write_all(buffer.as_slice()).map_err(Error::Write)?;
+    let raw = buffer.as_slice();
+    let mut tw = TabWriter::new(Vec::with_capacity(raw.len() + raw.len() / 4))
+        .padding(2)
+        .ansi(true);
+    tw.write_all(raw).map_err(Error::Write)?;
     tw.flush().map_err(Error::Write)?;
     let aligned = tw
         .into_inner()
@@ -682,6 +701,12 @@ fn write_heading(buf: &mut Buffer, text: &str) -> Result<(), Error> {
     write_styled(buf, &spec, text)
 }
 
+fn write_heading_fmt(buf: &mut Buffer, args: fmt::Arguments<'_>) -> Result<(), Error> {
+    let mut spec = ColorSpec::new();
+    spec.set_fg(Some(Color::Magenta)).set_bold(true);
+    write_styled_fmt(buf, &spec, args)
+}
+
 fn write_cyan(buf: &mut Buffer, text: &str) -> Result<(), Error> {
     let mut spec = ColorSpec::new();
     spec.set_fg(Some(Color::Cyan));
@@ -694,26 +719,86 @@ fn write_dim(buf: &mut Buffer, text: &str) -> Result<(), Error> {
     write_styled(buf, &spec, text)
 }
 
-fn write_signed_delta(buf: &mut Buffer, delta: i128) -> Result<(), Error> {
-    let text = format_signed(delta);
-    write_delta_colored(buf, &text, delta)
+fn write_dim_location(buf: &mut Buffer, file: &Utf8Path, line: usize) -> Result<(), Error> {
+    let mut spec = ColorSpec::new();
+    spec.set_dimmed(true);
+    write_styled_fmt(buf, &spec, format_args!("{file}:{line}\n"))
 }
 
-fn write_delta_colored(buf: &mut Buffer, text: &str, delta: i128) -> Result<(), Error> {
+fn write_signed_delta(buf: &mut Buffer, delta: i128) -> Result<(), Error> {
+    let sign = if delta > 0 { "+" } else { "" };
+    write_delta_fmt(buf, delta, format_args!("{sign}{delta}"))
+}
+
+fn write_u64_diff_cell(
+    buf: &mut Buffer,
+    before: Option<u64>,
+    after: Option<u64>,
+    delta: i128,
+) -> Result<(), Error> {
+    match (before, after) {
+        (Some(b), Some(a)) if b == a => write!(buf, "{a}").map_err(Error::Write),
+        (Some(b), Some(a)) => {
+            let sign = if delta > 0 { "+" } else { "" };
+            write_delta_fmt(buf, delta, format_args!("{b}->{a} ({sign}{delta})"))
+        }
+        (None, Some(a)) => write_delta_fmt(buf, delta, format_args!("+{a}")),
+        (Some(b), None) => write_delta_fmt(buf, delta, format_args!("-{b}")),
+        (None, None) => write!(buf, "-").map_err(Error::Write),
+    }
+}
+
+fn write_npath_diff_cell(
+    buf: &mut Buffer,
+    before: Option<&str>,
+    after: Option<&str>,
+) -> Result<(), Error> {
+    match (before, after) {
+        (Some(b), Some(a)) if b == a => write_big_decimal(buf, a),
+        (Some(b), Some(a)) => {
+            write_big_decimal(buf, b)?;
+            write!(buf, "->").map_err(Error::Write)?;
+            write_big_decimal(buf, a)
+        }
+        (None, Some(a)) => {
+            write!(buf, "+").map_err(Error::Write)?;
+            write_big_decimal(buf, a)
+        }
+        (Some(b), None) => {
+            write!(buf, "-").map_err(Error::Write)?;
+            write_big_decimal(buf, b)
+        }
+        (None, None) => write!(buf, "-").map_err(Error::Write),
+    }
+}
+
+fn write_lines_diff_cell(
+    buf: &mut Buffer,
+    before: Option<usize>,
+    after: Option<usize>,
+) -> Result<(), Error> {
+    match (before, after) {
+        (Some(b), Some(a)) if b == a => write!(buf, "{a}").map_err(Error::Write),
+        (Some(b), Some(a)) => write!(buf, "{b}->{a}").map_err(Error::Write),
+        (None, Some(a)) => write!(buf, "+{a}").map_err(Error::Write),
+        (Some(b), None) => write!(buf, "-{b}").map_err(Error::Write),
+        (None, None) => write!(buf, "-").map_err(Error::Write),
+    }
+}
+
+fn write_delta_fmt(buf: &mut Buffer, delta: i128, args: fmt::Arguments<'_>) -> Result<(), Error> {
     let mut spec = ColorSpec::new();
     match delta.cmp(&0) {
         Ordering::Greater => {
             spec.set_fg(Some(Color::Red));
+            write_styled_fmt(buf, &spec, args)
         }
         Ordering::Less => {
             spec.set_fg(Some(Color::Green));
+            write_styled_fmt(buf, &spec, args)
         }
-        Ordering::Equal => {
-            write!(buf, "{text}").map_err(Error::Write)?;
-            return Ok(());
-        }
+        Ordering::Equal => buf.write_fmt(args).map_err(Error::Write),
     }
-    write_styled(buf, &spec, text)
 }
 
 fn write_styled(buf: &mut Buffer, spec: &ColorSpec, text: &str) -> Result<(), Error> {
@@ -723,83 +808,90 @@ fn write_styled(buf: &mut Buffer, spec: &ColorSpec, text: &str) -> Result<(), Er
     Ok(())
 }
 
-fn format_u64_cell(before: Option<u64>, after: Option<u64>, delta: i128) -> String {
-    match (before, after) {
-        (Some(b), Some(a)) if b == a => a.to_string(),
-        (Some(b), Some(a)) => format!("{b}->{a} ({})", format_signed(delta)),
-        (None, Some(a)) => format!("+{a}"),
-        (Some(b), None) => format!("-{b}"),
-        (None, None) => String::from("-"),
-    }
+fn write_styled_fmt(
+    buf: &mut Buffer,
+    spec: &ColorSpec,
+    args: fmt::Arguments<'_>,
+) -> Result<(), Error> {
+    buf.set_color(spec).map_err(Error::Write)?;
+    buf.write_fmt(args).map_err(Error::Write)?;
+    buf.reset().map_err(Error::Write)?;
+    Ok(())
 }
 
-fn format_npath_cell(before: Option<&str>, after: Option<&str>) -> String {
-    match (before, after) {
-        (Some(b), Some(a)) if b == a => format_big_decimal(a),
-        (Some(b), Some(a)) => format!("{}->{}", format_big_decimal(b), format_big_decimal(a)),
-        (None, Some(a)) => format!("+{}", format_big_decimal(a)),
-        (Some(b), None) => format!("-{}", format_big_decimal(b)),
-        (None, None) => String::from("-"),
-    }
-}
-
-fn format_lines_cell(before: Option<usize>, after: Option<usize>) -> String {
-    match (before, after) {
-        (Some(b), Some(a)) if b == a => a.to_string(),
-        (Some(b), Some(a)) => format!("{b}->{a}"),
-        (None, Some(a)) => format!("+{a}"),
-        (Some(b), None) => format!("-{b}"),
-        (None, None) => String::from("-"),
-    }
-}
-
-fn format_signed(value: i128) -> String {
-    if value > 0 {
-        format!("+{value}")
-    } else {
-        value.to_string()
-    }
-}
-
-fn format_avg(value: f64) -> String {
+fn write_avg(buf: &mut Buffer, value: f64) -> Result<(), Error> {
     if !value.is_finite() {
-        return String::from("inf");
-    }
-    if value >= 1_000_000.0 {
-        format!("{value:.1e}")
+        buf.write_all(b"inf").map_err(Error::Write)?;
+    } else if value >= 1_000_000.0 {
+        write!(buf, "{value:.1e}").map_err(Error::Write)?;
     } else if value >= 100.0 {
-        format!("{value:.0}")
+        write!(buf, "{value:.0}").map_err(Error::Write)?;
     } else {
-        format!("{value:.1}")
+        write!(buf, "{value:.1}").map_err(Error::Write)?;
+    }
+    Ok(())
+}
+
+/// Format a `u64` with thousands commas using a stack buffer (zero heap allocations).
+fn write_commas_u64(buf: &mut Buffer, mut value: u64) -> Result<(), Error> {
+    // Max `u64` with commas is `18,446,744,073,709,551,615` (26 bytes).
+    let mut scratch = [0u8; 26];
+    let mut pos = scratch.len();
+    let mut group = 0u8;
+
+    loop {
+        if group == 3 {
+            pos -= 1;
+            scratch[pos] = b',';
+            group = 0;
+        }
+        pos -= 1;
+        scratch[pos] = b'0' + u8::try_from(value % 10).unwrap_or(0);
+        value /= 10;
+        group += 1;
+        if value == 0 {
+            break;
+        }
+    }
+
+    buf.write_all(&scratch[pos..]).map_err(Error::Write)?;
+    Ok(())
+}
+
+fn write_commas_usize(buf: &mut Buffer, value: usize) -> Result<(), Error> {
+    if let Ok(small) = u64::try_from(value) {
+        write_commas_u64(buf, small)
+    } else {
+        write!(buf, "{value}").map_err(Error::Write)
     }
 }
 
-fn format_commas_usize(value: usize) -> String {
-    format_commas_str(&value.to_string())
+fn write_big_npath(buf: &mut Buffer, value: &BigUint) -> Result<(), Error> {
+    if let Ok(small) = u64::try_from(value)
+        && small <= 999_999_999
+    {
+        return write_commas_u64(buf, small);
+    }
+    let digits = value.to_string();
+    write_big_decimal(buf, &digits)
 }
 
-fn format_commas_u64(value: u64) -> String {
-    format_commas_str(&value.to_string())
-}
-
-fn format_big_decimal(digits: &str) -> String {
+fn write_big_decimal(buf: &mut Buffer, digits: &str) -> Result<(), Error> {
     if digits.len() > 9 {
         let first = digits.get(0..1).unwrap_or("0");
         let second = digits.get(1..2).unwrap_or("0");
         let exp = digits.len().saturating_sub(1);
-        format!("{first}.{second}e{exp}")
-    } else {
-        format_commas_str(digits)
+        write!(buf, "{first}.{second}e{exp}").map_err(Error::Write)?;
+        return Ok(());
     }
-}
 
-fn format_commas_str(digits: &str) -> String {
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (idx, ch) in digits.chars().rev().enumerate() {
-        if idx > 0 && idx % 3 == 0 {
-            out.push(',');
+    let bytes = digits.as_bytes();
+    let len = bytes.len();
+    for (idx, &byte) in bytes.iter().enumerate() {
+        if idx > 0 && (len - idx).is_multiple_of(3) {
+            buf.write_all(b",").map_err(Error::Write)?;
         }
-        out.push(ch);
+        buf.write_all(&[byte]).map_err(Error::Write)?;
     }
-    out.chars().rev().collect()
+    Ok(())
 }

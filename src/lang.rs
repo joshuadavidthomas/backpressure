@@ -27,8 +27,8 @@ pub enum FileRole {
 
 /// Complete specification for a single language (built-in or dynamically loaded).
 pub struct LanguageSpec {
-    slug: String,
-    display_name: String,
+    slug: Arc<str>,
+    display_name: Arc<str>,
     origin: LanguageOrigin,
     extensions: Vec<String>,
     aliases: Vec<String>,
@@ -142,8 +142,8 @@ impl LanguageSpec {
             .collect();
 
         Ok(Self {
-            slug: def.slug.to_ascii_lowercase(),
-            display_name: def.display_name,
+            slug: Arc::from(def.slug.to_ascii_lowercase()),
+            display_name: Arc::from(def.display_name),
             origin: def.origin,
             extensions,
             aliases,
@@ -160,8 +160,18 @@ impl LanguageSpec {
     }
 
     #[must_use]
+    pub fn slug_arc(&self) -> Arc<str> {
+        Arc::clone(&self.slug)
+    }
+
+    #[must_use]
     pub fn display_name(&self) -> &str {
         &self.display_name
+    }
+
+    #[must_use]
+    pub fn display_name_arc(&self) -> Arc<str> {
+        Arc::clone(&self.display_name)
     }
 
     #[must_use]
@@ -224,7 +234,7 @@ impl LanguageRegistry {
 
     /// Register or override a language specification.
     pub fn register(&mut self, spec: LanguageSpec) {
-        let slug = spec.slug.clone();
+        let slug = spec.slug().to_owned();
 
         // Remove stale extension/alias pointers if overriding an existing slug.
         self.extensions.retain(|_, target| target != &slug);
