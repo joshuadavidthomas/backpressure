@@ -1,0 +1,28 @@
+[pack]
+name = "exact"
+version = "0.1.0"
+description = "Exact (.contract and .forma) complexity metrics"
+
+[languages.contract]
+name = "Contract"
+extensions = ["contract"]
+aliases = ["exact"]
+test_files = ["*.test.contract"]
+query = "contract.scm"
+symbol = "tree_sitter_contract"
+
+[languages.contract.grammar]
+repo = "https://github.com/joshuadavidthomas/tree-sitter-contract"
+rev = "4fa1acc69ea4f6223ba0b0faaac9497d438b45de"
+
+[languages.forma]
+name = "Forma"
+extensions = ["forma"]
+aliases = []
+test_files = []
+query = "forma.scm"
+symbol = "tree_sitter_forma"
+
+[languages.forma.grammar]
+repo = "https://github.com/joshuadavidthomas/tree-sitter-forma"
+rev = "ebbd85694e8c3718b787e4d82b7eaad7bad2e7b9"

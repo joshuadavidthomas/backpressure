@@ -43,3 +43,38 @@ display = "Swift"
 description = "Swift complexity metrics"
 extensions = ["swift"]
 aliases = []
+
+[[packs]]
+name = "c"
+display = "C"
+description = "C complexity metrics"
+extensions = ["c", "h"]
+aliases = []
+
+[[packs]]
+name = "cpp"
+display = "C++"
+description = "C++ complexity metrics"
+extensions = ["cc", "cpp", "cxx", "hh", "hpp", "hxx"]
+aliases = ["c++", "cxx"]
+
+[[packs]]
+name = "ruby"
+display = "Ruby"
+description = "Ruby complexity metrics"
+extensions = ["rb", "rake"]
+aliases = ["rb"]
+
+[[packs]]
+name = "zig"
+display = "Zig"
+description = "Zig complexity metrics"
+extensions = ["zig"]
+aliases = []
+
+[[packs]]
+name = "java"
+display = "Java"
+description = "Java complexity metrics"
+extensions = ["java"]
+aliases = []

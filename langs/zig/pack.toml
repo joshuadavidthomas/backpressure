@@ -1,0 +1,16 @@
+[pack]
+name = "zig"
+version = "0.1.0"
+description = "Zig complexity metrics"
+
+[languages.zig]
+name = "Zig"
+extensions = ["zig"]
+aliases = []
+test_files = ["tests/**", "**/tests/**", "*_test.zig"]
+query = "zig.scm"
+symbol = "tree_sitter_zig"
+
+[languages.zig.grammar]
+repo = "https://github.com/tree-sitter-grammars/tree-sitter-zig"
+rev = "v1.1.2"

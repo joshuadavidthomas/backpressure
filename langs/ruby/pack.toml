@@ -1,0 +1,16 @@
+[pack]
+name = "ruby"
+version = "0.1.0"
+description = "Ruby complexity metrics"
+
+[languages.ruby]
+name = "Ruby"
+extensions = ["rb", "rake"]
+aliases = ["rb"]
+test_files = ["spec/**", "**/spec/**", "test/**", "**/test/**", "*_spec.rb", "*_test.rb"]
+query = "ruby.scm"
+symbol = "tree_sitter_ruby"
+
+[languages.ruby.grammar]
+repo = "https://github.com/tree-sitter/tree-sitter-ruby"
+rev = "v0.23.1"

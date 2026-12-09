@@ -40,7 +40,7 @@ bp lang remove python
 bp lang init ./my-lang
 ```
 
-Official packs live under [langs/](langs/) (`rust`, `typescript`, `javascript`, `python`, `go`, `swift`) and install into `$XDG_DATA_HOME/backpressure/langs` (override with `BP_LANGS_DIR`).
+Official packs live under [langs/](langs/) (`rust`, `typescript`, `javascript`, `python`, `go`, `swift`, `c`, `cpp`, `ruby`, `zig`, `java`) and install into `$XDG_DATA_HOME/backpressure/langs` (override with `BP_LANGS_DIR`).
 
 ## Project Overrides & Custom Grammars (`.bp.toml`)
 

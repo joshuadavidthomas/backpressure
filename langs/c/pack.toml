@@ -1,0 +1,16 @@
+[pack]
+name = "c"
+version = "0.1.0"
+description = "C complexity metrics"
+
+[languages.c]
+name = "C"
+extensions = ["c", "h"]
+aliases = []
+test_files = ["tests/**", "**/tests/**", "*_test.c", "test_*.c"]
+query = "c.scm"
+symbol = "tree_sitter_c"
+
+[languages.c.grammar]
+repo = "https://github.com/tree-sitter/tree-sitter-c"
+rev = "v0.24.2"
