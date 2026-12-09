@@ -12,3 +12,6 @@ devenv.local.yaml
 
 # OS
 .DS_Store
+
+# Amp
+.amp/portals/*

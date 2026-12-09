@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Prepares an Amp orb: single-user Nix, devenv, and the repo's devenv shell,
+# which .agents/resume exports into login shells so Amp and orb services get
+# the same toolchain as `devenv shell`.
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$repo_root"
+
+nix_profile="$HOME/.nix-profile"
+
+step() {
+  local name="$1"
+  shift
+  local start=$SECONDS
+  echo "==> $name"
+  "$@"
+  echo "<== $name ($((SECONDS - start))s)"
+}
+
+install_nix() {
+  if [ -x "$nix_profile/bin/nix" ]; then
+    echo "nix already installed"
+    return
+  fi
+  # Single-user: no daemon to keep alive across orb snapshots and wakes.
+  curl -fsSL https://nixos.org/nix/install | sh -s -- --no-daemon --yes --no-modify-profile
+}
+
+configure_nix() {
+  local conf="$HOME/.config/nix/nix.conf"
+  mkdir -p "$(dirname "$conf")"
+  grep -Fqx "experimental-features = nix-command flakes" "$conf" 2>/dev/null \
+    || echo "experimental-features = nix-command flakes" >>"$conf"
+}
+
+install_devenv() {
+  if [ -x "$nix_profile/bin/devenv" ]; then
+    echo "devenv already installed: $(devenv version)"
+    return
+  fi
+  nix profile add nixpkgs#devenv
+}
+
+# Check the path Amp actually uses, a clean login shell in the repo, so a hook
+# that stops working fails setup instead of publishing a snapshot without the
+# toolchain. The first run here also builds the devenv shell.
+verify_login_shell() {
+  env -i HOME="$HOME" USER="$USER" /bin/bash -lc \
+    'command -v cargo just prek >/dev/null && [ -n "${DEVENV_ROOT:-}" ] && "$RUSTFMT" --version && cargo --version'
+}
+
+# Prebuild every target so an agent's first `just check` only compiles changes.
+build_targets() {
+  devenv --no-tui --quiet shell -- cargo build --locked --all-targets --all-features
+}
+
+# --prepare-hooks builds the hook environments into the snapshot too, so the
+# first commit doesn't download them.
+install_git_hooks() {
+  devenv --no-tui --quiet shell -- prek install --prepare-hooks
+}
+
+step "install nix" install_nix
+step "configure nix" configure_nix
+# The installer cannot update this running script's environment.
+# shellcheck disable=SC1091
+. "$nix_profile/etc/profile.d/nix.sh"
+step "install devenv" install_devenv
+# Amp resets shell profiles written during setup, so resume owns the hook.
+step "hook login shells" "$repo_root/.agents/resume"
+step "verify login shell" verify_login_shell
+step "build targets" build_targets
+step "install git hooks" install_git_hooks
