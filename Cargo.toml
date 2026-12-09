@@ -1,0 +1,71 @@
+[package]
+name = "backpressure"
+version = "0.1.0"
+edition = "2024"
+description = "Anti-slop code quality backpressure for coding agents across any language"
+license = "MIT"
+
+[[bin]]
+name = "bp"
+path = "src/main.rs"
+
+[dependencies]
+camino = { version = "1.2", features = ["serde1"] }
+clap = { version = "4.6", features = ["derive"] }
+globset = "0.4"
+ignore = "0.4"
+libloading = "0.9"
+num-bigint = { version = "0.4", features = ["serde"] }
+rayon = "1.12"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+toml = "1.2"
+tree-sitter = "0.27"
+tree-sitter-go = "0.25"
+tree-sitter-javascript = "0.25"
+tree-sitter-language = "0.1"
+tree-sitter-python = "0.25"
+tree-sitter-rust = "0.24"
+tree-sitter-typescript = "0.23"
+
+[dev-dependencies]
+insta = { version = "1.47", features = ["json"] }
+tempfile = "3.26"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+
+# pedantic
+missing_errors_doc = "allow"
+
+# restriction
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+clone_on_ref_ptr = "warn"
+dbg_macro = "warn"
+expect_used = "warn"
+get_unwrap = "warn"
+let_underscore_must_use = "warn"
+map_err_ignore = "warn"
+mem_forget = "warn"
+mod_module_files = "warn"
+multiple_unsafe_ops_per_block = "warn"
+panic_in_result_fn = "warn"
+todo = "warn"
+undocumented_unsafe_blocks = "warn"
+unimplemented = "warn"
+unreachable = "warn"
+unused_result_ok = "warn"
+unwrap_in_result = "warn"
+unwrap_used = "warn"
+wildcard_enum_match_arm = "warn"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package]
+insta.opt-level = 3
+
+[profile.test]
+debug = "line-tables-only"

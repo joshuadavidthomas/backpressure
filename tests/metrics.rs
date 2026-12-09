@@ -1,0 +1,439 @@
+use std::fmt::Write as _;
+
+use camino::Utf8Path;
+use num_bigint::BigUint;
+
+use backpressure::config::apply_config_file;
+use backpressure::lang::{LanguageRegistry, LanguageSpec};
+use backpressure::metrics::{FileMetrics, MetricKind, RepoReport, TestInclusion, analyze_source};
+use backpressure::report::{OutputFormat, RenderOptions, ViewMode, render};
+
+#[expect(clippy::expect_used, reason = "Integration test helper")]
+fn builtins() -> LanguageRegistry {
+    LanguageRegistry::with_builtins().expect("all builtin queries should compile")
+}
+
+#[expect(clippy::expect_used, reason = "Integration test helper")]
+fn analyze(path: &str, slug: &str, source: &str) -> FileMetrics {
+    let registry = builtins();
+    let spec = registry.get(slug).expect("builtin language should exist");
+    analyze_source(Utf8Path::new(path), spec, source).expect("sample should parse")
+}
+
+#[test]
+fn all_builtin_queries_compile() {
+    let registry = builtins();
+    let slugs: Vec<&str> = registry.iter().map(LanguageSpec::slug).collect();
+    assert_eq!(
+        slugs,
+        vec!["go", "javascript", "python", "rust", "tsx", "typescript"]
+    );
+}
+
+#[test]
+fn boundary_cognitive_example_rust() {
+    let source = r"
+fn cost_bad(paid: bool, in_stock: bool, express: bool) -> i32 {
+    if paid {
+        if in_stock {
+            if express {
+                20
+            } else {
+                5
+            }
+        } else {
+            0
+        }
+    } else {
+        0
+    }
+}
+
+fn cost_good(paid: bool, in_stock: bool, express: bool) -> i32 {
+    if !paid || !in_stock {
+        return 0;
+    }
+    if express {
+        20
+    } else {
+        5
+    }
+}
+";
+    let file = analyze("cost.rs", "rust", source);
+    assert_eq!(file.functions().len(), 2);
+
+    let bad = &file.functions()[0];
+    assert_eq!(bad.name(), "cost_bad");
+    assert_eq!(bad.cognitive(), 9);
+    assert_eq!(bad.cyclomatic(), 4);
+    assert_eq!(bad.nesting(), 3);
+    assert_eq!(bad.exits(), 1);
+
+    let good = &file.functions()[1];
+    assert_eq!(good.name(), "cost_good");
+    assert_eq!(good.cognitive(), 4);
+    assert_eq!(good.cyclomatic(), 4);
+    assert_eq!(good.nesting(), 1);
+    assert_eq!(good.exits(), 2);
+}
+
+#[test]
+fn boundary_cognitive_example_typescript() {
+    let source = r"
+function costBad(paid: boolean, inStock: boolean, express: boolean): number {
+  if (paid) {
+    if (inStock) {
+      if (express) {
+        return 20;
+      } else {
+        return 5;
+      }
+    } else {
+      return 0;
+    }
+  } else {
+    return 0;
+  }
+}
+
+const costGood = (paid: boolean, inStock: boolean, express: boolean): number => {
+  if (!paid || !inStock) {
+    return 0;
+  }
+  if (express) {
+    return 20;
+  } else {
+    return 5;
+  }
+};
+";
+    let file = analyze("cost.ts", "typescript", source);
+    assert_eq!(file.functions().len(), 2);
+
+    assert_eq!(file.functions()[0].name(), "costBad");
+    assert_eq!(file.functions()[0].cognitive(), 9);
+    assert_eq!(file.functions()[0].nesting(), 3);
+
+    assert_eq!(file.functions()[1].name(), "costGood");
+    assert_eq!(file.functions()[1].cognitive(), 4);
+    assert_eq!(file.functions()[1].nesting(), 1);
+}
+
+#[test]
+fn boundary_cognitive_example_python() {
+    let source = r"
+def cost_bad(paid: bool, in_stock: bool, express: bool) -> int:
+    if paid:
+        if in_stock:
+            if express:
+                return 20
+            else:
+                return 5
+        else:
+            return 0
+    else:
+        return 0
+
+def cost_good(paid: bool, in_stock: bool, express: bool) -> int:
+    if not paid or not in_stock:
+        return 0
+    if express:
+        return 20
+    else:
+        return 5
+";
+    let file = analyze("cost.py", "python", source);
+    assert_eq!(file.functions().len(), 2);
+
+    assert_eq!(file.functions()[0].cognitive(), 9);
+    assert_eq!(file.functions()[0].nesting(), 3);
+
+    assert_eq!(file.functions()[1].cognitive(), 4);
+    assert_eq!(file.functions()[1].nesting(), 1);
+}
+
+#[test]
+fn boundary_cognitive_example_go() {
+    let source = r"
+package cost
+
+func costBad(paid, inStock, express bool) int {
+	if paid {
+		if inStock {
+			if express {
+				return 20
+			} else {
+				return 5
+			}
+		} else {
+			return 0
+		}
+	} else {
+		return 0
+	}
+}
+
+func costGood(paid, inStock, express bool) int {
+	if !paid || !inStock {
+		return 0
+	}
+	if express {
+		return 20
+	} else {
+		return 5
+	}
+}
+";
+    let file = analyze("cost.go", "go", source);
+    assert_eq!(file.functions().len(), 2);
+
+    assert_eq!(file.functions()[0].cognitive(), 9);
+    assert_eq!(file.functions()[0].nesting(), 3);
+
+    assert_eq!(file.functions()[1].cognitive(), 4);
+    assert_eq!(file.functions()[1].nesting(), 1);
+}
+
+#[test]
+fn else_if_chains_do_not_double_nest_across_languages() {
+    let rust = r"
+fn classify(x: i32) -> i32 {
+    if x < 0 {
+        -1
+    } else if x == 0 {
+        0
+    } else {
+        1
+    }
+}
+";
+    let ts = r"
+function classify(x: number): number {
+  if (x < 0) {
+    return -1;
+  } else if (x === 0) {
+    return 0;
+  } else {
+    return 1;
+  }
+}
+";
+    let py = r"
+def classify(x: int) -> int:
+    if x < 0:
+        return -1
+    elif x == 0:
+        return 0
+    else:
+        return 1
+";
+    let go = r"
+package p
+func classify(x int) int {
+	if x < 0 {
+		return -1
+	} else if x == 0 {
+		return 0
+	} else {
+		return 1
+	}
+}
+";
+    for (path, slug, src) in [
+        ("c.rs", "rust", rust),
+        ("c.ts", "typescript", ts),
+        ("c.py", "python", py),
+        ("c.go", "go", go),
+    ] {
+        let file = analyze(path, slug, src);
+        let func = &file.functions()[0];
+        assert_eq!(func.cognitive(), 3, "cognitive for {path}");
+        assert_eq!(func.nesting(), 1, "nesting for {path}");
+        assert_eq!(func.npath(), &BigUint::from(3u8), "npath for {path}");
+    }
+}
+
+#[test]
+fn npath_multiplies_sequential_ifs_and_handles_u64_overflow() {
+    let mut source = String::from("fn huge(x: i32) -> i32 {\n    let mut n = 0;\n");
+    for i in 0..70 {
+        writeln!(source, "    if x == {i} {{ n += 1; }}").expect("string write");
+    }
+    source.push_str("    n\n}\n");
+
+    let file = analyze("huge.rs", "rust", &source);
+    let expected = BigUint::from(1u8) << 70usize;
+    assert_eq!(file.functions()[0].npath(), &expected);
+}
+
+#[test]
+fn npath_sequential_three_ifs_vs_functional_pipeline() {
+    let source = r"
+fn imperative(items: &[i32]) -> i32 {
+    let mut sum = 0;
+    if items.len() > 0 { sum += 1; }
+    if items.len() > 1 { sum += 2; }
+    if items.len() > 2 { sum += 4; }
+    sum
+}
+
+fn functional(items: &[i32]) -> i32 {
+    items.iter().copied().filter(|x| *x > 0).map(|x| x * 2).sum()
+}
+";
+    let file = analyze("pipe.rs", "rust", source);
+    assert_eq!(file.functions()[0].npath(), &BigUint::from(8u8));
+    assert_eq!(file.functions()[1].npath(), &BigUint::from(1u8));
+    assert_eq!(file.functions()[1].cognitive(), 0);
+}
+
+#[test]
+fn logical_operator_sequences_follow_sonar_rules() {
+    let source = r"
+fn same_ops(a: bool, b: bool, c: bool) -> bool {
+    a && b && c
+}
+
+fn mixed_ops(a: bool, b: bool, c: bool) -> bool {
+    a && b || c
+}
+";
+    let file = analyze("logic.rs", "rust", source);
+    assert_eq!(file.functions()[0].cognitive(), 1);
+    assert_eq!(file.functions()[1].cognitive(), 2);
+}
+
+#[test]
+fn match_counts_once_for_cognitive_complexity() {
+    let source = r#"
+fn label(n: u8) -> &'static str {
+    match n {
+        0 => "a",
+        1 => "b",
+        2 => "c",
+        _ => "d",
+    }
+}
+"#;
+    let file = analyze("m.rs", "rust", source);
+    assert_eq!(file.functions()[0].cognitive(), 1);
+    assert_eq!(file.functions()[0].cyclomatic(), 4);
+    assert_eq!(file.functions()[0].npath(), &BigUint::from(4u8));
+}
+
+#[test]
+fn rust_cfg_test_module_is_excluded_from_prod_complexity() {
+    let source = r"
+fn prod(x: i32) -> i32 {
+    if x > 0 { x } else { 0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn complicated_test() {
+        for i in 0..10 {
+            if i % 2 == 0 {
+                if i > 4 {
+                    assert!(prod(i) > 0);
+                }
+            }
+        }
+    }
+}
+";
+    let file = analyze("src/lib.rs", "rust", source);
+    let report = RepoReport::from_files(vec![file], TestInclusion::Exclude);
+    assert_eq!(report.functions(), 1);
+    assert_eq!(report.tests(), 1);
+    assert_eq!(report.cognitive().max(), "2");
+}
+
+#[test]
+fn config_can_override_builtin_language_query() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let query_path = dir.path().join("custom-rust.scm");
+    std::fs::write(
+        &query_path,
+        "(function_item name: (identifier) @function.name) @function\n",
+    )
+    .expect("write query");
+
+    let config_path = dir.path().join(".bp.toml");
+    std::fs::write(
+        &config_path,
+        "[languages.rust]\nquery = \"custom-rust.scm\"\n",
+    )
+    .expect("write config");
+
+    let mut registry = builtins();
+    let cfg_utf8 = camino::Utf8PathBuf::from_path_buf(config_path).expect("utf8 path");
+    apply_config_file(&mut registry, &cfg_utf8).expect("config override should succeed");
+
+    let spec = registry.get("rust").expect("rust still registered");
+    let file = analyze_source(
+        Utf8Path::new("x.rs"),
+        spec,
+        "fn f(x: i32) -> i32 { if x > 0 { 1 } else { 0 } }",
+    )
+    .expect("parse");
+    // Custom minimal query has no branch captures, proving the override took effect.
+    assert_eq!(file.functions().len(), 1);
+    assert_eq!(file.functions()[0].cognitive(), 0);
+}
+
+#[test]
+fn overview_and_json_rendering_format_cleanly() {
+    let source = r"
+fn alpha(x: i32) -> i32 {
+    if x > 0 {
+        if x > 10 {
+            return x;
+        }
+    }
+    0
+}
+";
+    let file = analyze("src/alpha.rs", "rust", source);
+    let report = RepoReport::from_files(vec![file], TestInclusion::Exclude);
+
+    let mut text = Vec::new();
+    render(
+        &report,
+        RenderOptions::new(
+            ViewMode::Overview,
+            OutputFormat::Text,
+            MetricKind::Cognitive,
+            None,
+            TestInclusion::Exclude,
+        ),
+        &mut text,
+    )
+    .expect("overview render should succeed");
+    let text_out = String::from_utf8(text).expect("utf8");
+    assert!(text_out.contains("Overview"));
+    assert!(text_out.contains("Complexity"));
+    assert!(text_out.contains("alpha"));
+    assert!(text_out.contains("src/alpha.rs:2"));
+
+    let mut json = Vec::new();
+    render(
+        &report,
+        RenderOptions::new(
+            ViewMode::Functions,
+            OutputFormat::Json,
+            MetricKind::Cognitive,
+            None,
+            TestInclusion::Exclude,
+        ),
+        &mut json,
+    )
+    .expect("json render should succeed");
+    let parsed: serde_json::Value = serde_json::from_slice(&json).expect("valid json");
+    assert_eq!(parsed["schema_version"], 1);
+    assert_eq!(parsed["functions"][0]["name"], "alpha");
+    assert_eq!(parsed["functions"][0]["cognitive"], 3);
+}
