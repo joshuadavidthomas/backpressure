@@ -723,6 +723,13 @@ fn compile_grammar(
     language_name: &str,
     src_dir: &Utf8Path,
     output_lib: &Utf8Path,
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(
+            unused_variables,
+            reason = "only the macOS install_name embeds the file name"
+        )
+    )]
     lib_file: &str,
 ) -> Result<(), Error> {
     let parser_c = src_dir.join("parser.c");
@@ -751,12 +758,10 @@ fn compile_grammar(
     }
     #[cfg(target_os = "windows")]
     {
-        let _unused = lib_file;
         cmd.arg("-shared");
     }
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
-        let _unused = lib_file;
         cmd.args(["-fPIC", "-shared"]);
     }
 
