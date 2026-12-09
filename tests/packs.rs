@@ -12,11 +12,9 @@ use backpressure::metrics::TestInclusion;
 use backpressure::pack::Catalog;
 use backpressure::pack::INSTALL_META_FILE;
 use backpressure::pack::InstallMetadata;
-use backpressure::pack::LangDownloads;
 use backpressure::pack::PACK_MANIFEST_FILE;
 use backpressure::pack::PackEntryStatus;
 use backpressure::pack::PackManifest;
-use backpressure::pack::git::Connectivity;
 use backpressure::pack::git::GIT_CACHE_BUCKET;
 use backpressure::pack::git::canonicalize_repo_url;
 use backpressure::pack::inspect_installed_packs;
@@ -26,7 +24,6 @@ use backpressure::pack::install::maintain_cache;
 use backpressure::pack::install::remove_pack;
 use backpressure::pack::load_installed_packs;
 use backpressure::report::ColorPreference;
-use backpressure::report::HintContext;
 use backpressure::report::OutputFormat;
 use backpressure::report::PackListScope;
 use backpressure::report::RenderOptions;
@@ -118,30 +115,6 @@ fn scan_and_suggest_reports_missing_packs_on_empty_registry() {
     let text = String::from_utf8(out).expect("utf8");
     assert!(text.contains("No language packs installed"));
     assert!(text.contains("bp lang add rust typescript"));
-
-    // Offline and Never policies tailor the hint accurately.
-    let mut offline_out = Vec::new();
-    render(
-        &report,
-        render_opts.with_hint_context(HintContext::new(
-            LangDownloads::Manual,
-            Connectivity::Offline,
-        )),
-        &mut offline_out,
-    )
-    .expect("render offline");
-    let offline_text = String::from_utf8(offline_out).expect("utf8");
-    assert!(offline_text.contains("Offline mode is enabled"));
-
-    let mut never_out = Vec::new();
-    render(
-        &report,
-        render_opts.with_hint_context(HintContext::new(LangDownloads::Never, Connectivity::Online)),
-        &mut never_out,
-    )
-    .expect("render never");
-    let never_text = String::from_utf8(never_out).expect("utf8");
-    assert!(never_text.contains("lang_downloads = \"never\""));
 
     let mut json_out = Vec::new();
     let json_opts = RenderOptions::new(

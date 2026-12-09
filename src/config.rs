@@ -11,7 +11,6 @@ use crate::lang::LanguageOrigin;
 use crate::lang::LanguageRegistry;
 use crate::lang::LanguageSpec;
 use crate::lang::dynamic::load_grammar;
-use crate::pack::LangDownloads;
 use crate::pack::load_installed_packs;
 use crate::pack::packs_dir;
 
@@ -19,9 +18,8 @@ use crate::pack::packs_dir;
 pub const PROJECT_CONFIG_FILE: &str = ".bp.toml";
 
 #[derive(Debug, Deserialize)]
+// ast-grep-ignore: rust-no-single-field-struct
 struct ConfigFile {
-    #[serde(default)]
-    lang_downloads: Option<LangDownloads>,
     #[serde(default)]
     languages: BTreeMap<String, LanguageConfigEntry>,
 }
@@ -180,35 +178,6 @@ fn register_config_language(
 
     registry.register(LanguageSpec::from_definition(def)?);
     Ok(())
-}
-
-/// Resolve the effective `lang_downloads` policy from `BP_LANG_DOWNLOADS` and layered configs.
-#[must_use]
-pub fn load_lang_downloads_policy(
-    search_start: &Utf8Path,
-    explicit_config: Option<&Utf8Path>,
-) -> LangDownloads {
-    if let Some(env_policy) = LangDownloads::from_env() {
-        return env_policy;
-    }
-
-    let mut policy = LangDownloads::default();
-    let candidates = [
-        discover_user_config(),
-        discover_project_config(search_start).filter(|cfg| explicit_config != Some(cfg.as_path())),
-        explicit_config.map(Utf8Path::to_owned),
-    ];
-
-    for path in candidates.into_iter().flatten() {
-        if let Ok(raw) = std::fs::read_to_string(&path)
-            && let Ok(parsed) = toml::from_str::<ConfigFile>(&raw)
-            && let Some(configured) = parsed.lang_downloads
-        {
-            policy = configured;
-        }
-    }
-
-    policy
 }
 
 fn discover_user_config() -> Option<Utf8PathBuf> {

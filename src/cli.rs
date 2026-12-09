@@ -10,8 +10,6 @@ use clap::ValueEnum;
 use crate::lang::LanguageRegistry;
 use crate::metrics::MetricKind;
 use crate::metrics::TestInclusion;
-use crate::pack::LangDownloads;
-use crate::pack::git::Connectivity;
 use crate::pack::install::CacheMaintenance;
 use crate::pack::install::ReinstallMode;
 use crate::report::ColorPreference;
@@ -116,14 +114,6 @@ pub struct Cli {
     /// Include test functions in complexity calculations.
     #[arg(long, action = ArgAction::Count)]
     include_tests: u8,
-
-    /// Automatically install missing official language packs detected during analysis.
-    #[arg(long, action = ArgAction::Count)]
-    auto_install: u8,
-
-    /// Disable network access for git fetches and pack downloads.
-    #[arg(long, global = true, action = ArgAction::Count)]
-    offline: u8,
 
     /// Control ANSI color output.
     #[arg(long, global = true, value_enum, default_value_t = ColorArg::Auto)]
@@ -297,26 +287,6 @@ impl Cli {
     #[must_use]
     pub fn config_path(&self) -> Option<&Utf8Path> {
         self.config.as_deref()
-    }
-
-    /// Requested network connectivity policy (`--offline`).
-    #[must_use]
-    pub const fn connectivity(&self) -> Connectivity {
-        if self.offline > 0 {
-            Connectivity::Offline
-        } else {
-            Connectivity::Online
-        }
-    }
-
-    /// Resolve effective language pack download policy (`--auto-install` overrides config/env).
-    #[must_use]
-    pub const fn resolve_downloads(&self, configured: LangDownloads) -> LangDownloads {
-        if self.auto_install > 0 {
-            LangDownloads::Automatic
-        } else {
-            configured
-        }
     }
 
     /// Requested color preference.

@@ -25,13 +25,6 @@ const STRIPPED_GIT_ENV_VARS: [&str; 6] = [
     "GIT_COMMON_DIR",
 ];
 
-/// Network connectivity policy for git fetches.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Connectivity {
-    Online,
-    Offline,
-}
-
 /// Classified Git revision target (modeled on `uv-git-types::GitReference`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum GitRefKind<'a> {
@@ -62,9 +55,8 @@ impl<'a> GitRefKind<'a> {
 /// Build a sanitized `git` [`Command`] modeled on `uv-git`:
 /// - strips `GIT_DIR` / `GIT_WORK_TREE` / etc. so running inside a git hook never leaks the outer repo
 /// - sets `GIT_TERMINAL_PROMPT=0` so auth failures never hang waiting on stdin
-/// - enforces `GIT_ALLOW_PROTOCOL=file` when offline
 #[must_use]
-pub fn git_command(cwd: Option<&Utf8Path>, connectivity: Connectivity) -> Command {
+pub fn git_command(cwd: Option<&Utf8Path>) -> Command {
     let mut cmd = Command::new("git");
     if let Some(dir) = cwd {
         cmd.current_dir(dir.as_std_path());
@@ -73,9 +65,6 @@ pub fn git_command(cwd: Option<&Utf8Path>, connectivity: Connectivity) -> Comman
         cmd.env_remove(var);
     }
     cmd.env("GIT_TERMINAL_PROMPT", "0");
-    if connectivity == Connectivity::Offline {
-        cmd.env("GIT_ALLOW_PROTOCOL", "file");
-    }
     cmd
 }
 
@@ -83,28 +72,15 @@ pub fn git_command(cwd: Option<&Utf8Path>, connectivity: Connectivity) -> Comman
 pub fn run_git_capture(
     cwd: Option<&Utf8Path>,
     args: &[&str],
-    connectivity: Connectivity,
     repo_for_redaction: Option<&str>,
 ) -> Result<String, Error> {
-    let output = git_command(cwd, connectivity)
-        .args(args)
-        .output()
-        .map_err(Error::GitIo)?;
+    let output = git_command(cwd).args(args).output().map_err(Error::GitIo)?;
 
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned());
     }
 
     let raw_stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-    if connectivity == Connectivity::Offline
-        && raw_stderr.contains("transport '")
-        && raw_stderr.contains("' not allowed")
-    {
-        return Err(Error::OfflineGitFetch {
-            repo: repo_for_redaction.map_or_else(|| String::from("remote repository"), redact_url),
-        });
-    }
-
     let detail = match repo_for_redaction {
         Some(repo) => scrub_credentials(&raw_stderr, repo),
         None => raw_stderr,
@@ -173,7 +149,6 @@ pub fn fetch_and_checkout_cached(
     cache_root: &Utf8Path,
     repo: &str,
     rev: &str,
-    connectivity: Connectivity,
 ) -> Result<(Utf8PathBuf, String), Error> {
     std::fs::create_dir_all(cache_root).map_err(|err| Error::Fs {
         path: cache_root.to_owned(),
@@ -191,7 +166,7 @@ pub fn fetch_and_checkout_cached(
     let _repo_lock = LockedFile::acquire(&lock_path, LockMode::Exclusive, &canonical)?;
 
     let db_dir = git_root.join("db").join(&digest);
-    let oid = fetch_into_db(&db_dir, repo, rev, connectivity)?;
+    let oid = fetch_into_db(&db_dir, repo, rev)?;
     let short_oid = rev_parse_short(&db_dir, &oid)?;
 
     let checkout_dir = git_root.join("checkouts").join(&digest).join(&short_oid);
@@ -200,7 +175,7 @@ pub fn fetch_and_checkout_cached(
         .join(&digest)
         .join(format!("{short_oid}.ok"));
 
-    ensure_checkout(&db_dir, &checkout_dir, &ok_marker, &oid, connectivity)?;
+    ensure_checkout(&db_dir, &checkout_dir, &ok_marker, &oid)?;
 
     Ok((checkout_dir, oid))
 }
@@ -211,7 +186,6 @@ pub fn sparse_fetch_pack(
     subdir: &str,
     name: &str,
     scratch: &Utf8Path,
-    connectivity: Connectivity,
 ) -> Result<Utf8PathBuf, Error> {
     let checkout_dir = scratch.join("registry");
     let rel_pack = if subdir.is_empty() {
@@ -231,26 +205,19 @@ pub fn sparse_fetch_pack(
             repo,
             checkout_dir.as_str(),
         ],
-        connectivity,
         Some(repo),
     )?;
     run_git_capture(
         Some(&checkout_dir),
         &["sparse-checkout", "set", "--cone", rel_pack.as_str()],
-        connectivity,
         Some(repo),
     )?;
-    run_git_capture(Some(&checkout_dir), &["checkout"], connectivity, Some(repo))?;
+    run_git_capture(Some(&checkout_dir), &["checkout"], Some(repo))?;
 
     Ok(checkout_dir.join(&rel_pack))
 }
 
-fn fetch_into_db(
-    db_dir: &Utf8Path,
-    repo: &str,
-    rev: &str,
-    connectivity: Connectivity,
-) -> Result<String, Error> {
+fn fetch_into_db(db_dir: &Utf8Path, repo: &str, rev: &str) -> Result<String, Error> {
     let ref_kind = GitRefKind::classify(rev);
 
     // Try existing DB first; short-circuit network fetch if a pinned 40-hex commit is already present.
@@ -260,7 +227,7 @@ fn fetch_into_db(
         {
             return Ok(sha.to_ascii_lowercase());
         }
-        if let Ok(oid) = fetch_and_resolve(db_dir, repo, &ref_kind, connectivity) {
+        if let Ok(oid) = fetch_and_resolve(db_dir, repo, &ref_kind) {
             return Ok(oid);
         }
         // Self-heal corrupt or diverged DB by wiping and re-initializing cleanly.
@@ -268,7 +235,7 @@ fn fetch_into_db(
     }
 
     init_db_dir(db_dir)?;
-    fetch_and_resolve(db_dir, repo, &ref_kind, connectivity)
+    fetch_and_resolve(db_dir, repo, &ref_kind)
 }
 
 fn init_db_dir(db_dir: &Utf8Path) -> Result<(), Error> {
@@ -276,7 +243,7 @@ fn init_db_dir(db_dir: &Utf8Path) -> Result<(), Error> {
         path: db_dir.to_owned(),
         source: err,
     })?;
-    let _ = run_git_capture(Some(db_dir), &["init", "-q"], Connectivity::Offline, None)?;
+    let _ = run_git_capture(Some(db_dir), &["init", "-q"], None)?;
     Ok(())
 }
 
@@ -286,7 +253,7 @@ fn is_valid_git_repo(dir: &Utf8Path) -> bool {
     if !dir.join(".git").exists() {
         return false;
     }
-    git_command(Some(dir), Connectivity::Offline)
+    git_command(Some(dir))
         .args(["--git-dir=.git", "rev-parse", "--git-dir"])
         .output()
         .is_ok_and(|out| out.status.success())
@@ -297,7 +264,6 @@ fn db_contains_commit(db_dir: &Utf8Path, sha: &str) -> bool {
     run_git_capture(
         Some(db_dir),
         &["--git-dir=.git", "rev-parse", "--verify", &peeled],
-        Connectivity::Offline,
         None,
     )
     .is_ok_and(|resolved| resolved.eq_ignore_ascii_case(sha))
@@ -307,38 +273,37 @@ fn fetch_and_resolve(
     db_dir: &Utf8Path,
     repo: &str,
     ref_kind: &GitRefKind<'_>,
-    connectivity: Connectivity,
 ) -> Result<String, Error> {
     match *ref_kind {
         GitRefKind::DefaultBranch => {
-            fetch_refspec(db_dir, repo, "+HEAD:refs/remotes/origin/HEAD", connectivity)?;
+            fetch_refspec(db_dir, repo, "+HEAD:refs/remotes/origin/HEAD")?;
             rev_parse_commit(db_dir, "refs/remotes/origin/HEAD")
         }
         GitRefKind::NamedRef(r) => {
             let spec = format!("+{r}:{r}");
-            fetch_refspec(db_dir, repo, &spec, connectivity)?;
+            fetch_refspec(db_dir, repo, &spec)?;
             rev_parse_commit(db_dir, r)
         }
         GitRefKind::FullCommit(sha) => {
             let spec = format!("+{sha}:refs/commit/{sha}");
-            if fetch_refspec(db_dir, repo, &spec, connectivity).is_err() {
+            if fetch_refspec(db_dir, repo, &spec).is_err() {
                 // Fallback for servers that disallow fetching unadvertised OIDs directly.
-                fetch_all_refs(db_dir, repo, connectivity)?;
+                fetch_all_refs(db_dir, repo)?;
             }
             rev_parse_commit(db_dir, sha)
         }
         GitRefKind::BranchOrTag(name) => {
             let tag_spec = format!("+refs/tags/{name}:refs/remotes/origin/tags/{name}");
             let branch_spec = format!("+refs/heads/{name}:refs/remotes/origin/{name}");
-            if fetch_refspec(db_dir, repo, &tag_spec, connectivity).is_ok() {
+            if fetch_refspec(db_dir, repo, &tag_spec).is_ok() {
                 rev_parse_commit(db_dir, &format!("refs/remotes/origin/tags/{name}"))
             } else {
-                fetch_refspec(db_dir, repo, &branch_spec, connectivity)?;
+                fetch_refspec(db_dir, repo, &branch_spec)?;
                 rev_parse_commit(db_dir, &format!("refs/remotes/origin/{name}"))
             }
         }
         GitRefKind::AmbiguousHex(short) => {
-            fetch_all_refs(db_dir, repo, connectivity)?;
+            fetch_all_refs(db_dir, repo)?;
             rev_parse_commit(db_dir, &format!("refs/remotes/origin/{short}"))
                 .or_else(|_| rev_parse_commit(db_dir, &format!("refs/remotes/origin/tags/{short}")))
                 .or_else(|_| rev_parse_commit(db_dir, short))
@@ -346,12 +311,7 @@ fn fetch_and_resolve(
     }
 }
 
-fn fetch_refspec(
-    db_dir: &Utf8Path,
-    repo: &str,
-    refspec: &str,
-    connectivity: Connectivity,
-) -> Result<(), Error> {
+fn fetch_refspec(db_dir: &Utf8Path, repo: &str, refspec: &str) -> Result<(), Error> {
     let _ = run_git_capture(
         Some(db_dir),
         &[
@@ -362,13 +322,12 @@ fn fetch_refspec(
             repo,
             refspec,
         ],
-        connectivity,
         Some(repo),
     )?;
     Ok(())
 }
 
-fn fetch_all_refs(db_dir: &Utf8Path, repo: &str, connectivity: Connectivity) -> Result<(), Error> {
+fn fetch_all_refs(db_dir: &Utf8Path, repo: &str) -> Result<(), Error> {
     let _ = run_git_capture(
         Some(db_dir),
         &[
@@ -380,7 +339,6 @@ fn fetch_all_refs(db_dir: &Utf8Path, repo: &str, connectivity: Connectivity) -> 
             "+refs/heads/*:refs/remotes/origin/*",
             "+HEAD:refs/remotes/origin/HEAD",
         ],
-        connectivity,
         Some(repo),
     )?;
     Ok(())
@@ -392,7 +350,6 @@ fn rev_parse_commit(db_dir: &Utf8Path, rev: &str) -> Result<String, Error> {
     run_git_capture(
         Some(db_dir),
         &["--git-dir=.git", "rev-parse", "--verify", &peeled],
-        Connectivity::Offline,
         None,
     )
 }
@@ -401,7 +358,6 @@ fn rev_parse_short(db_dir: &Utf8Path, oid: &str) -> Result<String, Error> {
     run_git_capture(
         Some(db_dir),
         &["--git-dir=.git", "rev-parse", "--short=12", oid],
-        Connectivity::Offline,
         None,
     )
 }
@@ -411,7 +367,6 @@ fn ensure_checkout(
     checkout_dir: &Utf8Path,
     ok_marker: &Utf8Path,
     oid: &str,
-    connectivity: Connectivity,
 ) -> Result<(), Error> {
     if ok_marker.is_file() && checkout_head_matches(checkout_dir, oid) {
         return Ok(());
@@ -439,7 +394,6 @@ fn ensure_checkout(
             db_dir.as_str(),
             checkout_dir.as_str(),
         ],
-        Connectivity::Offline,
         None,
     )
     .is_err()
@@ -454,17 +408,11 @@ fn ensure_checkout(
                 db_dir.as_str(),
                 checkout_dir.as_str(),
             ],
-            connectivity,
             None,
         )?;
     }
 
-    let _ = run_git_capture(
-        Some(checkout_dir),
-        &["reset", "--hard", "-q", oid],
-        Connectivity::Offline,
-        None,
-    )?;
+    let _ = run_git_capture(Some(checkout_dir), &["reset", "--hard", "-q", oid], None)?;
 
     write_atomic(ok_marker, oid.as_bytes())
 }
@@ -476,7 +424,6 @@ fn checkout_head_matches(checkout_dir: &Utf8Path, expected_oid: &str) -> bool {
     run_git_capture(
         Some(checkout_dir),
         &["--git-dir=.git", "rev-parse", "HEAD"],
-        Connectivity::Offline,
         None,
     )
     .is_ok_and(|head| head.eq_ignore_ascii_case(expected_oid))

@@ -35,55 +35,7 @@ pub const CACHE_DIR_ENV: &str = "BP_CACHE_DIR";
 /// Environment variable overriding the official pack registry URL or local directory.
 pub const PACK_REGISTRY_ENV: &str = "BP_LANG_REGISTRY";
 
-/// Environment variable controlling language pack download policy (`auto`, `manual`, `never`).
-pub const LANG_DOWNLOADS_ENV: &str = "BP_LANG_DOWNLOADS";
-
 const EMBEDDED_CATALOG_TOML: &str = include_str!("../langs/catalog.toml");
-
-/// Policy controlling when `bp` may fetch/compile missing language packs (modeled on `uv`'s
-/// `PythonDownloads`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum LangDownloads {
-    /// Automatically install missing official catalog packs during `bp` scans (when online).
-    #[serde(alias = "auto")]
-    Automatic,
-    /// Scan and suggest `bp lang add ...` during `bp`; allow explicit `bp lang add` (default).
-    #[default]
-    Manual,
-    /// Never download or install missing packs anywhere; already-installed packs still succeed.
-    Never,
-}
-
-impl LangDownloads {
-    /// Parse from a CLI/env string (`auto`, `automatic`, `manual`, `never`, `true`, `false`, `1`, `0`).
-    #[must_use]
-    pub fn parse_value(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "auto" | "automatic" | "true" | "1" => Some(Self::Automatic),
-            "manual" => Some(Self::Manual),
-            "never" | "false" | "0" => Some(Self::Never),
-            _ => None,
-        }
-    }
-
-    /// Read `BP_LANG_DOWNLOADS` from the environment if set to a recognized value.
-    #[must_use]
-    pub fn from_env() -> Option<Self> {
-        let raw = std::env::var(LANG_DOWNLOADS_ENV).ok()?;
-        Self::parse_value(&raw)
-    }
-
-    #[must_use]
-    pub const fn is_automatic(self) -> bool {
-        matches!(self, Self::Automatic)
-    }
-
-    #[must_use]
-    pub const fn is_never(self) -> bool {
-        matches!(self, Self::Never)
-    }
-}
 
 /// Host OS + architecture key for in-process `dlopen` compatibility.
 #[must_use]

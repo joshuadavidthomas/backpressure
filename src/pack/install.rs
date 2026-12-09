@@ -24,13 +24,11 @@ use crate::pack::GrammarBuildSpec;
 use crate::pack::INSTALL_META_FILE;
 use crate::pack::InstallMetadata;
 use crate::pack::InstalledLanguageRecord;
-use crate::pack::LangDownloads;
 use crate::pack::PACK_MANIFEST_FILE;
 use crate::pack::PACK_REGISTRY_ENV;
 use crate::pack::PackGrammarSource;
 use crate::pack::PackManifest;
 use crate::pack::cache_dir;
-use crate::pack::git::Connectivity;
 use crate::pack::git::GIT_CACHE_BUCKET;
 use crate::pack::git::canonicalize_repo_url;
 use crate::pack::git::fetch_and_checkout_cached;
@@ -48,54 +46,6 @@ use crate::pack::validate_pack_name;
 pub enum ReinstallMode {
     IfNeeded,
     Force,
-}
-
-/// Options controlling pack installation, updates, and network access.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct InstallOptions {
-    connectivity: Connectivity,
-    reinstall: ReinstallMode,
-    downloads: LangDownloads,
-}
-
-impl InstallOptions {
-    #[must_use]
-    pub const fn new(
-        connectivity: Connectivity,
-        reinstall: ReinstallMode,
-        downloads: LangDownloads,
-    ) -> Self {
-        Self {
-            connectivity,
-            reinstall,
-            downloads,
-        }
-    }
-
-    #[must_use]
-    pub const fn connectivity(self) -> Connectivity {
-        self.connectivity
-    }
-
-    #[must_use]
-    pub const fn reinstall(self) -> ReinstallMode {
-        self.reinstall
-    }
-
-    #[must_use]
-    pub const fn downloads(self) -> LangDownloads {
-        self.downloads
-    }
-}
-
-impl Default for InstallOptions {
-    fn default() -> Self {
-        Self {
-            connectivity: Connectivity::Online,
-            reinstall: ReinstallMode::IfNeeded,
-            downloads: LangDownloads::Manual,
-        }
-    }
 }
 
 /// Whether a pack was freshly installed/rebuilt or skipped as already up to date.
@@ -168,32 +118,18 @@ enum PackTarget {
     GitUrl(String),
 }
 
-/// Install a single language pack using default online, idempotent options.
+/// Install a single language pack idempotently (skipping rebuild if already up to date).
 pub fn install_pack(packs_root: &Utf8Path, target: &str) -> Result<InstalledPack, Error> {
-    install_pack_with_options(packs_root, target, InstallOptions::default())
+    install_pack_with_mode(packs_root, target, ReinstallMode::IfNeeded)
 }
 
-/// Install a single language pack with explicit connectivity, reinstall, and download policy.
-pub fn install_pack_with_options(
+/// Install a single language pack with an explicit [`ReinstallMode`].
+pub fn install_pack_with_mode(
     packs_root: &Utf8Path,
     target: &str,
-    options: InstallOptions,
+    reinstall: ReinstallMode,
 ) -> Result<InstalledPack, Error> {
     let resolved = resolve_target(target)?;
-
-    // Fast path for catalog packs under `IfNeeded` or `Never`: check existing healthy receipt
-    // before touching the network so repeated `bp lang add rust` is an instant no-op.
-    if let PackTarget::Catalog(ref catalog_name) = resolved
-        && let Some(existing) = try_short_circuit_catalog(packs_root, catalog_name, options)
-    {
-        return Ok(existing);
-    }
-
-    if options.downloads().is_never() && !matches!(resolved, PackTarget::LocalPath(_)) {
-        return Err(Error::DownloadsDisabled {
-            pack: target.to_owned(),
-        });
-    }
 
     let fetch_tmp = tempfile::tempdir().map_err(|err| Error::Fs {
         path: packs_root.to_owned(),
@@ -208,25 +144,24 @@ pub fn install_pack_with_options(
             let _ = run_git_capture(
                 None,
                 &["clone", "--depth", "1", url.as_str(), clone_dir.as_str()],
-                options.connectivity(),
                 Some(url.as_str()),
             )?;
             (clone_dir, format!("git:{url}"))
         }
         PackTarget::Catalog(name) => {
-            let dir = fetch_catalog_pack(&name, &fetch_root, options.connectivity())?;
+            let dir = fetch_catalog_pack(&name, &fetch_root)?;
             (dir, format!("catalog:{name}"))
         }
     };
 
-    install_from_source_dir(packs_root, &source_dir, &source_id, options)
+    install_from_source_dir(packs_root, &source_dir, &source_id, reinstall)
 }
 
 /// Install multiple language packs concurrently, collecting and sorting any per-target failures.
 pub fn install_packs_parallel(
     packs_root: &Utf8Path,
     targets: &[String],
-    options: InstallOptions,
+    reinstall: ReinstallMode,
 ) -> Result<Vec<InstalledPack>, Error> {
     let mut unique: Vec<String> = Vec::with_capacity(targets.len());
     for target in targets {
@@ -240,7 +175,7 @@ pub fn install_packs_parallel(
         .map(|target| {
             (
                 target.clone(),
-                install_pack_with_options(packs_root, target, options),
+                install_pack_with_mode(packs_root, target, reinstall),
             )
         })
         .collect();
@@ -268,7 +203,7 @@ pub fn remove_pack(packs_root: &Utf8Path, name: &str) -> Result<Utf8PathBuf, Err
 pub fn update_packs(
     packs_root: &Utf8Path,
     names: &[String],
-    options: InstallOptions,
+    reinstall: ReinstallMode,
 ) -> Result<Vec<InstalledPack>, Error> {
     let installed = list_installed_packs(packs_root)?;
     let targets: Vec<(String, String)> = if names.is_empty() {
@@ -301,7 +236,7 @@ pub fn update_packs(
                 .unwrap_or(name.as_str());
             (
                 name.clone(),
-                install_pack_with_options(packs_root, install_target, options),
+                install_pack_with_mode(packs_root, install_target, reinstall),
             )
         })
         .collect();
@@ -446,36 +381,6 @@ fn collect_batch_outcomes(
     Err(Error::BatchPack { details })
 }
 
-fn try_short_circuit_catalog(
-    packs_root: &Utf8Path,
-    catalog_name: &str,
-    options: InstallOptions,
-) -> Option<InstalledPack> {
-    if options.reinstall() == ReinstallMode::Force {
-        return None;
-    }
-    let dest = packs_root.join(catalog_name);
-    let receipt_path = dest.join(INSTALL_META_FILE);
-    let manifest_path = dest.join(PACK_MANIFEST_FILE);
-    if !receipt_path.is_file() || !manifest_path.is_file() {
-        return None;
-    }
-    let receipt = InstallMetadata::load(&receipt_path).ok()?;
-    let manifest = PackManifest::load(&manifest_path).ok()?;
-    let allow_cached =
-        options.downloads().is_never() || options.connectivity() == Connectivity::Offline;
-    if allow_cached && receipt_is_compatible(&dest, &receipt) {
-        return Some(InstalledPack {
-            name: catalog_name.to_owned(),
-            version: manifest.metadata().version().to_owned(),
-            languages: manifest.languages().keys().cloned().collect(),
-            dest,
-            action: InstallAction::AlreadyUpToDate,
-        });
-    }
-    None
-}
-
 fn receipt_is_compatible(pack_dir: &Utf8Path, receipt: &InstallMetadata) -> bool {
     if receipt.schema_version() != CURRENT_RECEIPT_SCHEMA {
         return false;
@@ -574,11 +479,7 @@ fn is_git_url(target: &str) -> bool {
         || target.starts_with("file://")
 }
 
-fn fetch_catalog_pack(
-    name: &str,
-    scratch: &Utf8Path,
-    connectivity: Connectivity,
-) -> Result<Utf8PathBuf, Error> {
+fn fetch_catalog_pack(name: &str, scratch: &Utf8Path) -> Result<Utf8PathBuf, Error> {
     if let Ok(override_reg) = std::env::var(PACK_REGISTRY_ENV)
         && !override_reg.is_empty()
     {
@@ -586,7 +487,7 @@ fn fetch_catalog_pack(
         if local_candidate.join(PACK_MANIFEST_FILE).is_file() {
             return Ok(local_candidate);
         }
-        let dir = sparse_fetch_pack(&override_reg, "langs", name, scratch, connectivity)?;
+        let dir = sparse_fetch_pack(&override_reg, "langs", name, scratch)?;
         if !dir.join(PACK_MANIFEST_FILE).is_file() {
             return Err(Error::UnknownPack {
                 name: name.to_owned(),
@@ -601,7 +502,6 @@ fn fetch_catalog_pack(
         catalog.registry_subdir(),
         name,
         scratch,
-        connectivity,
     )?;
     if !dir.join(PACK_MANIFEST_FILE).is_file() {
         return Err(Error::UnknownPack {
@@ -615,7 +515,7 @@ fn install_from_source_dir(
     packs_root: &Utf8Path,
     source_dir: &Utf8Path,
     source_id: &str,
-    options: InstallOptions,
+    reinstall: ReinstallMode,
 ) -> Result<InstalledPack, Error> {
     let manifest_path = source_dir.join(PACK_MANIFEST_FILE);
     let manifest = PackManifest::load(&manifest_path)?;
@@ -632,7 +532,7 @@ fn install_from_source_dir(
     let _pack_lock = LockedFile::acquire(&lock_path, LockMode::Exclusive, &pack_name)?;
 
     let dest = packs_root.join(&pack_name);
-    if options.reinstall() == ReinstallMode::IfNeeded {
+    if reinstall == ReinstallMode::IfNeeded {
         let receipt_path = dest.join(INSTALL_META_FILE);
         if receipt_path.is_file()
             && let Ok(existing_receipt) = InstallMetadata::load(&receipt_path)
@@ -672,7 +572,6 @@ fn install_from_source_dir(
             entry,
             source_dir,
             &stage_dir,
-            options.connectivity(),
             &mut fetched_repos,
         )?;
         pack_abi = record.abi_version();
@@ -715,7 +614,6 @@ fn stage_language_entry(
     entry: &crate::pack::PackLanguageEntry,
     source_dir: &Utf8Path,
     stage_dir: &Utf8Path,
-    connectivity: Connectivity,
     fetched_repos: &mut HashMap<(String, String), Utf8PathBuf>,
 ) -> Result<InstalledLanguageRecord, Error> {
     let display_name = entry.display_name(normalized_slug);
@@ -764,7 +662,7 @@ fn stage_language_entry(
             copy_file(&src_lib, &dst_lib)?;
         }
         PackGrammarSource::Build(spec) => {
-            let repo_dir = ensure_grammar_checkout(spec, connectivity, fetched_repos)?;
+            let repo_dir = ensure_grammar_checkout(spec, fetched_repos)?;
             let grammar_src = repo_dir.join(spec.path());
             compile_grammar(&display_name, &grammar_src, &dst_lib, &lib_file)?;
         }
@@ -801,7 +699,6 @@ fn validate_installed_language(
 
 fn ensure_grammar_checkout(
     spec: &GrammarBuildSpec,
-    connectivity: Connectivity,
     cache: &mut HashMap<(String, String), Utf8PathBuf>,
 ) -> Result<Utf8PathBuf, Error> {
     let key = (spec.repo().to_owned(), spec.rev().to_owned());
@@ -817,8 +714,7 @@ fn ensure_grammar_checkout(
     }
 
     let cache_root = cache_dir()?;
-    let (checkout_dir, _oid) =
-        fetch_and_checkout_cached(&cache_root, spec.repo(), spec.rev(), connectivity)?;
+    let (checkout_dir, _oid) = fetch_and_checkout_cached(&cache_root, spec.repo(), spec.rev())?;
     cache.insert(key, checkout_dir.clone());
     Ok(checkout_dir)
 }

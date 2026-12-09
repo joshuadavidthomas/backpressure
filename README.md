@@ -39,10 +39,6 @@ bp lang remove python
 bp lang cache prune
 bp lang cache clean
 
-# Opt-in auto-install during scans (or set `lang_downloads = "automatic"` / `BP_LANG_DOWNLOADS=auto`)
-bp --auto-install
-bp --offline
-
 # Scaffold a new custom language pack (pack.toml + starter .scm)
 bp lang init ./my-lang
 ```

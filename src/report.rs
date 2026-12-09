@@ -28,9 +28,7 @@ use crate::metrics::RepoReport;
 use crate::metrics::TestInclusion;
 use crate::metrics::UninstalledPackHint;
 use crate::pack::Catalog;
-use crate::pack::LangDownloads;
 use crate::pack::PackEntryStatus;
-use crate::pack::git::Connectivity;
 
 /// Which report view to render.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,32 +78,6 @@ impl ColorPreference {
     }
 }
 
-/// Policy context for rendering actionable missing-pack hints.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HintContext {
-    downloads: LangDownloads,
-    connectivity: Connectivity,
-}
-
-impl HintContext {
-    #[must_use]
-    pub const fn new(downloads: LangDownloads, connectivity: Connectivity) -> Self {
-        Self {
-            downloads,
-            connectivity,
-        }
-    }
-}
-
-impl Default for HintContext {
-    fn default() -> Self {
-        Self {
-            downloads: LangDownloads::Manual,
-            connectivity: Connectivity::Online,
-        }
-    }
-}
-
 /// Rendering options passed to the formatter.
 #[derive(Debug, Clone, Copy)]
 pub struct RenderOptions {
@@ -115,7 +87,6 @@ pub struct RenderOptions {
     top: Option<usize>,
     tests: TestInclusion,
     color: ColorPreference,
-    hint_context: HintContext,
 }
 
 impl RenderOptions {
@@ -134,22 +105,12 @@ impl RenderOptions {
             top,
             tests,
             color: ColorPreference::Never,
-            hint_context: HintContext {
-                downloads: LangDownloads::Manual,
-                connectivity: Connectivity::Online,
-            },
         }
     }
 
     #[must_use]
     pub const fn with_color(mut self, color: ColorPreference) -> Self {
         self.color = color;
-        self
-    }
-
-    #[must_use]
-    pub const fn with_hint_context(mut self, hint_context: HintContext) -> Self {
-        self.hint_context = hint_context;
         self
     }
 }
@@ -165,7 +126,7 @@ pub fn render<W: Write>(
         OutputFormat::Text => {
             let color = options.color.resolve();
             match options.view {
-                ViewMode::Overview => render_overview(report, options.hint_context, color, writer),
+                ViewMode::Overview => render_overview(report, color, writer),
                 ViewMode::Files => render_files(report, options, color, writer),
                 ViewMode::Functions => render_functions(report, options, color, writer),
             }
@@ -432,12 +393,11 @@ fn render_json<W: Write>(
 
 fn render_overview<W: Write>(
     report: &RepoReport,
-    hint_context: HintContext,
     color: ResolvedColor,
     writer: &mut W,
 ) -> Result<(), Error> {
     if report.files() == 0 && !report.uninstalled_packs().is_empty() {
-        return render_no_packs_suggestion(report.uninstalled_packs(), hint_context, color, writer);
+        return render_no_packs_suggestion(report.uninstalled_packs(), color, writer);
     }
 
     render_overview_counts(report, color, writer)?;
@@ -453,14 +413,13 @@ fn render_overview<W: Write>(
     writer.write_all(hint.as_slice()).map_err(Error::Write)?;
 
     if !report.uninstalled_packs().is_empty() {
-        render_skipped_packs_hint(report.uninstalled_packs(), hint_context, color, writer)?;
+        render_skipped_packs_hint(report.uninstalled_packs(), color, writer)?;
     }
     Ok(())
 }
 
 fn render_no_packs_suggestion<W: Write>(
     hints: &[UninstalledPackHint],
-    hint_context: HintContext,
     color: ResolvedColor,
     writer: &mut W,
 ) -> Result<(), Error> {
@@ -488,32 +447,12 @@ fn render_no_packs_suggestion<W: Write>(
         .map(UninstalledPackHint::pack)
         .collect::<Vec<_>>()
         .join(" ");
-    match (hint_context.connectivity, hint_context.downloads) {
-        (Connectivity::Offline, _) => {
-            writeln!(
-                writer,
-                "\nOffline mode is enabled; run without `--offline` to install:\n  bp lang add {install_args}"
-            )
-            .map_err(Error::Write)?;
-        }
-        (_, LangDownloads::Never) => {
-            writeln!(
-                writer,
-                "\nLanguage pack downloads are disabled (`lang_downloads = \"never\"`); change to `manual` or `automatic` to run:\n  bp lang add {install_args}"
-            )
-            .map_err(Error::Write)?;
-        }
-        (Connectivity::Online, LangDownloads::Manual | LangDownloads::Automatic) => {
-            writeln!(writer, "\nInstall with:\n  bp lang add {install_args}")
-                .map_err(Error::Write)?;
-        }
-    }
+    writeln!(writer, "\nInstall with:\n  bp lang add {install_args}").map_err(Error::Write)?;
     Ok(())
 }
 
 fn render_skipped_packs_hint<W: Write>(
     hints: &[UninstalledPackHint],
-    hint_context: HintContext,
     color: ResolvedColor,
     writer: &mut W,
 ) -> Result<(), Error> {
@@ -530,18 +469,14 @@ fn render_skipped_packs_hint<W: Write>(
 
     let total_files: usize = hints.iter().map(UninstalledPackHint::files).sum();
     let noun = if total_files == 1 { "file" } else { "files" };
-    let reason = match (hint_context.connectivity, hint_context.downloads) {
-        (Connectivity::Offline, _) => format!("offline mode — run: bp lang add {install_args}"),
-        (_, LangDownloads::Never) => {
-            String::from("no pack installed, `lang_downloads = \"never\"`")
-        }
-        (Connectivity::Online, LangDownloads::Manual | LangDownloads::Automatic) => {
-            format!("no pack installed — run: bp lang add {install_args}")
-        }
-    };
 
     let mut buf = new_buffer(color);
-    write_dim(&mut buf, &format!("Skipped {summary} {noun} ({reason})\n"))?;
+    write_dim(
+        &mut buf,
+        &format!(
+            "Skipped {summary} {noun} (no pack installed — run: bp lang add {install_args})\n"
+        ),
+    )?;
     writer.write_all(buf.as_slice()).map_err(Error::Write)?;
     Ok(())
 }

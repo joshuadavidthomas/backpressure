@@ -122,16 +122,6 @@ pub enum Error {
         supported: u32,
     },
 
-    #[error(
-        "language pack downloads are disabled (`lang_downloads = \"never\"`); change to `manual` or `automatic` to install `{pack}`"
-    )]
-    DownloadsDisabled { pack: String },
-
-    #[error(
-        "remote git fetch blocked in offline mode for `{repo}` (run without `--offline` to fetch)"
-    )]
-    OfflineGitFetch { repo: String },
-
     #[error("failed to acquire {mode} lock for `{resource}` at {path}: {source}")]
     LockFailed {
         mode: String,
