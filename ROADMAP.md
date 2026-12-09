@@ -22,12 +22,14 @@
 
 ## Up Next
 
+### Language Packs (All-Packs Architecture)
+- [ ] Replace baked-in grammars with a uniform **language pack** system (`pack.toml` + `metrics.scm` + Tree-sitter shared library) so `bp` ships as a tiny, language-neutral binary and every language is first-class.
+- [ ] Scan-and-suggest first-run UX: detect unconfigured extensions in the target repo and suggest the exact install command (e.g. `bp pack add rust typescript`) without surprise network calls.
+- [ ] `bp pack` management commands (`add`, `list`, `remove`, `update`, `init`) supporting prebuilt per-target binaries, local `cc` compilation fallback from a grammar repo, and local `.bp.toml` overrides (keeping dev-only grammars for offline tests/benchmarks).
+
 ### Packaging & `v0.1.0` Release
 - [ ] Cross-platform standalone binary builds (`linux x86_64/aarch64`, `macos x86_64/aarch64`, `windows x86_64`) with SHA256 checksums and GitHub attestations.
 - [ ] Automated release workflow (`build.yml` + `release.yml`), `CHANGELOG.md`, and distribution channels (GitHub Releases, crates.io, Homebrew / Nix package).
-
-### Optional Built-in Language Packs
-- [ ] Feature-flagged built-in grammars for additional common languages (C, C++, Java, C#, Ruby, Zig, PHP) without bloating default binary size.
 
 ### Evaluation & Optional Guardrails
 - [ ] Side-by-side coding-agent evals comparing skill alone vs. skill + `bp` to tune default output and `SKILL.md` guidance.
