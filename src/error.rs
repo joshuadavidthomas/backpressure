@@ -78,6 +78,12 @@ pub enum Error {
     #[error("failed to parse {path} as `{language}`")]
     ParseFailed { path: Utf8PathBuf, language: String },
 
+    #[error("git command `{command}` failed: {detail}")]
+    GitCommand { command: String, detail: String },
+
+    #[error("failed to run git: {0}")]
+    GitIo(std::io::Error),
+
     #[error("failed to serialize JSON output: {0}")]
     Json(#[from] serde_json::Error),
 

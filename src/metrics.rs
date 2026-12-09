@@ -805,35 +805,96 @@ fn compute_if_npath(node: Node<'_>, root_fn_id: usize, index: &QueryIndex) -> Bi
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BranchSide {
+    Then,
+    ElseTail,
+}
+
+struct IfChainState {
+    main_product: BigUint,
+    else_tail_product: BigUint,
+    alt_sum: BigUint,
+    termination: BranchTermination,
+    side: BranchSide,
+}
+
+impl IfChainState {
+    fn new() -> Self {
+        Self {
+            main_product: BigUint::from(1u8),
+            else_tail_product: BigUint::from(1u8),
+            alt_sum: BigUint::from(0u8),
+            termination: BranchTermination::Open,
+            side: BranchSide::Then,
+        }
+    }
+
+    fn absorb_child(&mut self, child: Node<'_>, root_fn_id: usize, index: &QueryIndex) {
+        match index.role(child) {
+            Some(ControlRole::ElseIf) => {
+                let (paths, term) = compute_if_chain_npath(child, root_fn_id, index);
+                self.alt_sum += paths;
+                self.merge_termination(term);
+            }
+            Some(ControlRole::Else) if child.named_child_count() == 0 => {
+                // Grammars like Swift emit a bare `else` marker node before sibling statements.
+                self.side = BranchSide::ElseTail;
+                self.termination = BranchTermination::HasElse;
+            }
+            Some(ControlRole::Else) => {
+                let (paths, term) = compute_else_chain_npath(child, root_fn_id, index);
+                self.alt_sum += paths;
+                self.merge_termination(term);
+            }
+            Some(
+                ControlRole::If
+                | ControlRole::Switch
+                | ControlRole::SwitchArm
+                | ControlRole::SwitchDefaultArm
+                | ControlRole::Ternary
+                | ControlRole::Catch
+                | ControlRole::Loop
+                | ControlRole::Lambda
+                | ControlRole::Logical(_)
+                | ControlRole::Exit
+                | ControlRole::LabeledJump,
+            )
+            | None => {
+                let child_np = compute_node_npath(child, root_fn_id, index);
+                match self.side {
+                    BranchSide::Then => self.main_product *= child_np,
+                    BranchSide::ElseTail => self.else_tail_product *= child_np,
+                }
+            }
+        }
+    }
+
+    fn merge_termination(&mut self, term: BranchTermination) {
+        if term == BranchTermination::HasElse {
+            self.termination = BranchTermination::HasElse;
+        }
+    }
+
+    fn finish(mut self) -> (BigUint, BranchTermination) {
+        if self.side == BranchSide::ElseTail {
+            self.alt_sum += self.else_tail_product;
+        }
+        (self.main_product + self.alt_sum, self.termination)
+    }
+}
+
 fn compute_if_chain_npath(
     node: Node<'_>,
     root_fn_id: usize,
     index: &QueryIndex,
 ) -> (BigUint, BranchTermination) {
-    let mut main_product = BigUint::from(1u8);
-    let mut alt_sum = BigUint::from(0u8);
-    let mut termination = BranchTermination::Open;
-
+    let mut state = IfChainState::new();
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
-        if index.role(child) == Some(ControlRole::ElseIf) {
-            let (child_paths, child_term) = compute_if_chain_npath(child, root_fn_id, index);
-            alt_sum += child_paths;
-            if child_term == BranchTermination::HasElse {
-                termination = BranchTermination::HasElse;
-            }
-        } else if index.role(child) == Some(ControlRole::Else) {
-            let (child_paths, child_term) = compute_else_chain_npath(child, root_fn_id, index);
-            alt_sum += child_paths;
-            if child_term == BranchTermination::HasElse {
-                termination = BranchTermination::HasElse;
-            }
-        } else {
-            main_product *= compute_node_npath(child, root_fn_id, index);
-        }
+        state.absorb_child(child, root_fn_id, index);
     }
-
-    (main_product + alt_sum, termination)
+    state.finish()
 }
 
 fn compute_else_npath(node: Node<'_>, root_fn_id: usize, index: &QueryIndex) -> BigUint {

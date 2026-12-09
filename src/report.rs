@@ -3,6 +3,7 @@ use std::io::Write;
 use num_bigint::BigUint;
 use serde::Serialize;
 
+use crate::diff::{DiffReport, DiffStatus, FunctionDiff, MetricSnapshot};
 use crate::error::Error;
 use crate::metrics::{
     FileMetrics, FunctionKind, FunctionMetrics, MetricKind, MetricSummary, RepoReport,
@@ -171,7 +172,7 @@ fn render_overview<W: Write>(report: &RepoReport, writer: &mut W) -> Result<(), 
     writeln!(writer).map_err(Error::Write)?;
     writeln!(
         writer,
-        "More detail: --files, --functions [PATHS...], --json"
+        "More detail: --files, --functions [PATHS...], --diff [REF], --json"
     )
     .map_err(Error::Write)?;
     Ok(())
@@ -431,6 +432,191 @@ fn summarize_file_row(file: &FileMetrics, tests: TestInclusion) -> (FileRow, Big
         max_exits,
     };
     (row, max_npath)
+}
+
+/// Render a `--diff` report into `writer` as compact text or structured JSON.
+pub fn render_diff<W: Write>(
+    report: &DiffReport,
+    options: RenderOptions,
+    writer: &mut W,
+) -> Result<(), Error> {
+    match options.format {
+        OutputFormat::Json => render_diff_json(report, options, writer),
+        OutputFormat::Text => render_diff_text(report, options, writer),
+    }
+}
+
+#[derive(Serialize)]
+struct DiffJsonEnvelope<'a> {
+    schema_version: u32,
+    base_ref: &'a str,
+    summary: &'a crate::diff::DiffSummary,
+    functions: Vec<&'a FunctionDiff>,
+}
+
+fn render_diff_json<W: Write>(
+    report: &DiffReport,
+    options: RenderOptions,
+    writer: &mut W,
+) -> Result<(), Error> {
+    let mut funcs = report.sorted_functions(options.sort);
+    if let Some(limit) = options.top {
+        funcs.truncate(limit);
+    }
+    let envelope = DiffJsonEnvelope {
+        schema_version: 1,
+        base_ref: report.base_ref(),
+        summary: report.summary(),
+        functions: funcs,
+    };
+    serde_json::to_writer_pretty(&mut *writer, &envelope)?;
+    writeln!(writer).map_err(Error::Write)?;
+    Ok(())
+}
+
+fn render_diff_text<W: Write>(
+    report: &DiffReport,
+    options: RenderOptions,
+    writer: &mut W,
+) -> Result<(), Error> {
+    let summary = report.summary();
+    let total_fns = summary.added() + summary.changed() + summary.removed();
+    if total_fns == 0 {
+        writeln!(
+            writer,
+            "Diff vs {}: no complexity changes.",
+            report.base_ref()
+        )
+        .map_err(Error::Write)?;
+        return Ok(());
+    }
+
+    writeln!(
+        writer,
+        "Diff vs {} ({} files, {} functions)",
+        report.base_ref(),
+        format_commas_usize(summary.files_changed()),
+        format_commas_usize(total_fns),
+    )
+    .map_err(Error::Write)?;
+    writeln!(
+        writer,
+        "  added: {} · changed: {} · removed: {}",
+        summary.added(),
+        summary.changed(),
+        summary.removed(),
+    )
+    .map_err(Error::Write)?;
+    writeln!(
+        writer,
+        "  cognitive: +{} / -{} (net {})   cyclomatic: +{} / -{} (net {})",
+        summary.cognitive_added(),
+        summary.cognitive_removed(),
+        format_signed(summary.cognitive_net()),
+        summary.cyclomatic_added(),
+        summary.cyclomatic_removed(),
+        format_signed(summary.cyclomatic_net()),
+    )
+    .map_err(Error::Write)?;
+    writeln!(writer).map_err(Error::Write)?;
+
+    let mut funcs = report.sorted_functions(options.sort);
+    if let Some(limit) = options.top {
+        funcs.truncate(limit);
+    }
+
+    let max_name_width = funcs
+        .iter()
+        .map(|f| f.name().len())
+        .max()
+        .unwrap_or(8)
+        .clamp(8, 36);
+
+    writeln!(
+        writer,
+        "  {:<8} {:>12} {:>12} {:>9} {:>11} {:>8}  {:<max_name_width$}  location",
+        "status", "cog", "cyc", "nest", "npath", "lines", "function",
+    )
+    .map_err(Error::Write)?;
+
+    for diff in funcs {
+        let status = match diff.status() {
+            DiffStatus::Added => "added",
+            DiffStatus::Changed => "changed",
+            DiffStatus::Removed => "removed",
+        };
+        let cog = format_u64_cell(
+            diff.before().map(MetricSnapshot::cognitive),
+            diff.after().map(MetricSnapshot::cognitive),
+            diff.cognitive_delta(),
+        );
+        let cyc = format_u64_cell(
+            diff.before().map(MetricSnapshot::cyclomatic),
+            diff.after().map(MetricSnapshot::cyclomatic),
+            diff.cyclomatic_delta(),
+        );
+        let nest = format_u64_cell(
+            diff.before().map(MetricSnapshot::nesting),
+            diff.after().map(MetricSnapshot::nesting),
+            diff.nesting_delta(),
+        );
+        let npath = format_npath_cell(
+            diff.before().map(MetricSnapshot::npath),
+            diff.after().map(MetricSnapshot::npath),
+        );
+        let lines = format_lines_cell(
+            diff.before().map(MetricSnapshot::lines),
+            diff.after().map(MetricSnapshot::lines),
+        );
+        writeln!(
+            writer,
+            "  {status:<8} {cog:>12} {cyc:>12} {nest:>9} {npath:>11} {lines:>8}  {:<max_name_width$}  {}:{}",
+            diff.name(),
+            diff.file(),
+            diff.display_line(),
+        )
+        .map_err(Error::Write)?;
+    }
+
+    Ok(())
+}
+
+fn format_u64_cell(before: Option<u64>, after: Option<u64>, delta: i128) -> String {
+    match (before, after) {
+        (Some(b), Some(a)) if b == a => a.to_string(),
+        (Some(b), Some(a)) => format!("{b}->{a} ({})", format_signed(delta)),
+        (None, Some(a)) => format!("+{a}"),
+        (Some(b), None) => format!("-{b}"),
+        (None, None) => String::from("-"),
+    }
+}
+
+fn format_npath_cell(before: Option<&str>, after: Option<&str>) -> String {
+    match (before, after) {
+        (Some(b), Some(a)) if b == a => format_big_decimal(a),
+        (Some(b), Some(a)) => format!("{}->{}", format_big_decimal(b), format_big_decimal(a)),
+        (None, Some(a)) => format!("+{}", format_big_decimal(a)),
+        (Some(b), None) => format!("-{}", format_big_decimal(b)),
+        (None, None) => String::from("-"),
+    }
+}
+
+fn format_lines_cell(before: Option<usize>, after: Option<usize>) -> String {
+    match (before, after) {
+        (Some(b), Some(a)) if b == a => a.to_string(),
+        (Some(b), Some(a)) => format!("{b}->{a}"),
+        (None, Some(a)) => format!("+{a}"),
+        (Some(b), None) => format!("-{b}"),
+        (None, None) => String::from("-"),
+    }
+}
+
+fn format_signed(value: i128) -> String {
+    if value > 0 {
+        format!("+{value}")
+    } else {
+        value.to_string()
+    }
 }
 
 fn format_avg(value: f64) -> String {

@@ -26,8 +26,13 @@ impl WalkOptions {
         self.tests
     }
 
+    #[must_use]
+    pub fn allows_slug(&self, slug: &str) -> bool {
+        self.languages.is_empty() || self.languages.contains(slug)
+    }
+
     fn allows_language(&self, spec: &LanguageSpec) -> bool {
-        self.languages.is_empty() || self.languages.contains(spec.slug())
+        self.allows_slug(spec.slug())
     }
 }
 

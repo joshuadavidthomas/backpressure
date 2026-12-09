@@ -102,6 +102,20 @@ pub fn register_all(registry: &mut LanguageRegistry) -> Result<(), Error> {
         .with_extensions(vec![String::from("go")])
         .with_aliases(vec![String::from("golang")])
         .with_test_patterns(vec![String::from("*_test.go")]),
+        LanguageDefinition::new(
+            String::from("swift"),
+            String::from("Swift"),
+            LanguageOrigin::Builtin,
+            tree_sitter_swift::LANGUAGE.into(),
+            String::from(include_str!("queries/swift.scm")),
+        )
+        .with_extensions(vec![String::from("swift")])
+        .with_test_patterns(vec![
+            String::from("Tests/**"),
+            String::from("**/Tests/**"),
+            String::from("*Tests.swift"),
+            String::from("*Test.swift"),
+        ]),
     ];
 
     for def in builtins {

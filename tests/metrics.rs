@@ -26,7 +26,15 @@ fn all_builtin_queries_compile() {
     let slugs: Vec<&str> = registry.iter().map(LanguageSpec::slug).collect();
     assert_eq!(
         slugs,
-        vec!["go", "javascript", "python", "rust", "tsx", "typescript"]
+        vec![
+            "go",
+            "javascript",
+            "python",
+            "rust",
+            "swift",
+            "tsx",
+            "typescript"
+        ]
     );
 }
 
@@ -196,6 +204,48 @@ func costGood(paid, inStock, express bool) int {
 }
 
 #[test]
+fn boundary_cognitive_example_swift() {
+    let source = r"
+func costBad(paid: Bool, inStock: Bool, express: Bool) -> Int {
+    if paid {
+        if inStock {
+            if express {
+                return 20
+            } else {
+                return 5
+            }
+        } else {
+            return 0
+        }
+    } else {
+        return 0
+    }
+}
+
+func costGood(paid: Bool, inStock: Bool, express: Bool) -> Int {
+    if !paid || !inStock {
+        return 0
+    }
+    if express {
+        return 20
+    } else {
+        return 5
+    }
+}
+";
+    let file = analyze("Cost.swift", "swift", source);
+    assert_eq!(file.functions().len(), 2);
+
+    assert_eq!(file.functions()[0].name(), "costBad");
+    assert_eq!(file.functions()[0].cognitive(), 9);
+    assert_eq!(file.functions()[0].nesting(), 3);
+
+    assert_eq!(file.functions()[1].name(), "costGood");
+    assert_eq!(file.functions()[1].cognitive(), 4);
+    assert_eq!(file.functions()[1].nesting(), 1);
+}
+
+#[test]
 fn else_if_chains_do_not_double_nest_across_languages() {
     let rust = r"
 fn classify(x: i32) -> i32 {
@@ -240,11 +290,23 @@ func classify(x int) int {
 	}
 }
 ";
+    let swift = r"
+func classify(_ x: Int) -> Int {
+    if x < 0 {
+        return -1
+    } else if x == 0 {
+        return 0
+    } else {
+        return 1
+    }
+}
+";
     for (path, slug, src) in [
         ("c.rs", "rust", rust),
         ("c.ts", "typescript", ts),
         ("c.py", "python", py),
         ("c.go", "go", go),
+        ("c.swift", "swift", swift),
     ] {
         let file = analyze(path, slug, src);
         let func = &file.functions()[0];

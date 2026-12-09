@@ -9,9 +9,10 @@ use crate::report::{OutputFormat, RenderOptions, ViewMode};
 use crate::walk::WalkOptions;
 
 /// Top-level command mode requested by the CLI flags.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandMode {
     Analyze,
+    Diff(String),
     ListLanguages,
 }
 
@@ -30,6 +31,16 @@ pub struct Cli {
     /// List all active built-in and configured plugin languages and exit.
     #[arg(long, action = ArgAction::Count)]
     list_languages: u8,
+
+    /// Compare working tree against a git ref (default: HEAD), showing per-function deltas.
+    #[arg(
+        long,
+        value_name = "REF",
+        num_args = 0..=1,
+        default_missing_value = "HEAD",
+        conflicts_with_all = ["files", "functions", "list_languages"]
+    )]
+    diff: Option<String>,
 
     /// Show per-file complexity summary.
     #[arg(long, action = ArgAction::Count, conflicts_with = "functions")]
@@ -84,11 +95,13 @@ impl From<SortKey> for MetricKind {
 }
 
 impl Cli {
-    /// Whether the user requested `--list-languages` or standard analysis.
+    /// Whether the user requested `--list-languages`, `--diff`, or standard analysis.
     #[must_use]
-    pub const fn command_mode(&self) -> CommandMode {
+    pub fn command_mode(&self) -> CommandMode {
         if self.list_languages > 0 {
             CommandMode::ListLanguages
+        } else if let Some(base_ref) = &self.diff {
+            CommandMode::Diff(base_ref.clone())
         } else {
             CommandMode::Analyze
         }

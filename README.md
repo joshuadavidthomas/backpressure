@@ -11,6 +11,7 @@ Anti-slop backpressure for coding agents: a fast, single-binary, Tree-sitter-pow
 - JavaScript / JSX (`.js`, `.jsx`, `.mjs`, `.cjs`)
 - Python (`.py`, `.pyi`)
 - Go (`.go`)
+- Swift (`.swift`)
 
 ## Pluggable External Languages (`.bp.toml`)
 
@@ -47,6 +48,11 @@ bp --files
 bp --functions
 bp --functions src/metrics.rs --sort cognitive --top 20
 
+# Per-function before/after complexity deltas against git
+bp --diff
+bp --diff main --top 20
+bp --diff --json
+
 # Machine-readable JSON for agents
 bp --json
 bp --functions --json
@@ -55,5 +61,9 @@ bp --functions --json
 bp --list-languages
 bp --config examples/exact/bp.toml --list-languages
 ```
+
+## Companion Agent Skill
+
+A ready-to-use agent skill lives in [skills/backpressure/SKILL.md](skills/backpressure/SKILL.md).
 
 `bp` is **advisory by design** and exits `0` on successful analysis. Treat the scores as directional signals, not targets to hill-climb.
