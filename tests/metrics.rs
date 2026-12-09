@@ -486,43 +486,41 @@ fn alpha(x: i32) -> i32 {
 ";
     let file = analyze("src/alpha.rs", "rust", source);
     let report = RepoReport::from_files(vec![file], TestInclusion::Exclude);
+    let empty = RepoReport::from_files(Vec::new(), TestInclusion::Exclude);
 
-    let mut text = Vec::new();
-    render(
-        &report,
-        RenderOptions::new(
-            ViewMode::Overview,
-            OutputFormat::Text,
-            MetricKind::Cognitive,
-            None,
-            TestInclusion::Exclude,
-        ),
-        &mut text,
-    )
-    .expect("overview render should succeed");
-    let text_out = String::from_utf8(text).expect("utf8");
-    assert!(text_out.contains("Overview"));
-    assert!(text_out.contains("Complexity"));
-    assert!(text_out.contains("alpha"));
-    assert!(text_out.contains("src/alpha.rs:2"));
+    let render_to_string = |report: &RepoReport, view: ViewMode, format: OutputFormat| {
+        let mut out = Vec::new();
+        render(
+            report,
+            RenderOptions::new(
+                view,
+                format,
+                MetricKind::Cognitive,
+                None,
+                TestInclusion::Exclude,
+            ),
+            &mut out,
+        )
+        .expect("render should succeed");
+        String::from_utf8(out).expect("utf8")
+    };
 
-    let mut json = Vec::new();
-    render(
-        &report,
-        RenderOptions::new(
-            ViewMode::Functions,
-            OutputFormat::Json,
-            MetricKind::Cognitive,
-            None,
-            TestInclusion::Exclude,
-        ),
-        &mut json,
-    )
-    .expect("json render should succeed");
-    let parsed: serde_json::Value = serde_json::from_slice(&json).expect("valid json");
-    assert_eq!(parsed["schema_version"], 1);
-    assert_eq!(parsed["functions"][0]["name"], "alpha");
-    assert_eq!(parsed["functions"][0]["cognitive"], 3);
+    insta::assert_snapshot!(
+        "overview_text",
+        render_to_string(&report, ViewMode::Overview, OutputFormat::Text)
+    );
+    insta::assert_snapshot!(
+        "functions_json",
+        render_to_string(&report, ViewMode::Functions, OutputFormat::Json)
+    );
+    insta::assert_snapshot!(
+        "empty_overview_text",
+        render_to_string(&empty, ViewMode::Overview, OutputFormat::Text)
+    );
+    insta::assert_snapshot!(
+        "empty_overview_json",
+        render_to_string(&empty, ViewMode::Overview, OutputFormat::Json)
+    );
 }
 
 #[test]

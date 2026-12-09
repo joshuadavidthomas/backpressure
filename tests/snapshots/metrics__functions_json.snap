@@ -1,0 +1,83 @@
+---
+source: tests/metrics.rs
+expression: "render_to_string(&report, ViewMode::Functions, OutputFormat::Json)"
+---
+{
+  "schema_version": 1,
+  "overview": {
+    "functions": 1,
+    "files": 1,
+    "lines": 9,
+    "tests": 0,
+    "test_lines": 0,
+    "languages": [
+      {
+        "language": "rust",
+        "display_name": "Rust",
+        "files": 1,
+        "functions": 1,
+        "lines": 9,
+        "tests": 0,
+        "test_lines": 0
+      }
+    ]
+  },
+  "complexity": {
+    "cognitive": {
+      "total": 3,
+      "avg": 3.0,
+      "max": "3",
+      "worst_function": "alpha",
+      "worst_file": "src/alpha.rs",
+      "worst_line": 2
+    },
+    "cyclomatic": {
+      "total": 3,
+      "avg": 3.0,
+      "max": "3",
+      "worst_function": "alpha",
+      "worst_file": "src/alpha.rs",
+      "worst_line": 2
+    },
+    "nesting": {
+      "total": null,
+      "avg": 2.0,
+      "max": "2",
+      "worst_function": "alpha",
+      "worst_file": "src/alpha.rs",
+      "worst_line": 2
+    },
+    "npath": {
+      "total": null,
+      "avg": 3.0,
+      "max": "3",
+      "worst_function": "alpha",
+      "worst_file": "src/alpha.rs",
+      "worst_line": 2
+    },
+    "exits": {
+      "total": 2,
+      "avg": 2.0,
+      "max": "2",
+      "worst_function": "alpha",
+      "worst_file": "src/alpha.rs",
+      "worst_line": 2
+    }
+  },
+  "functions": [
+    {
+      "name": "alpha",
+      "file": "src/alpha.rs",
+      "language": "rust",
+      "line": 2,
+      "end_line": 9,
+      "lines": 8,
+      "kind": "production",
+      "cognitive": 3,
+      "cyclomatic": 3,
+      "nesting": 2,
+      "npath": 3,
+      "exits": 2
+    }
+  ]
+}

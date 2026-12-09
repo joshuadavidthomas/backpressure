@@ -1,0 +1,12 @@
+---
+source: tests/diff.rs
+expression: "render_to_string(OutputFormat::Text)"
+---
+Diff vs HEAD (2 files, 3 functions)
+  added: 1 · changed: 1 · removed: 1
+  cognitive: +3 / -7 (net -4)   cyclomatic: +3 / -2 (net +1)
+
+  status   cog        cyc  nest       npath  lines  function    location
+  added    +3         +3   +2         +3     +8     new_fn      extra.rs:2
+  removed  -2         -2   -1         -2     -3     old_helper  cost.rs:18
+  changed  9->4 (-5)  4    3->1 (-2)  4      11->6  cost        cost.rs:6
