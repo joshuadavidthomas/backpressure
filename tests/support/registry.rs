@@ -1,132 +1,59 @@
+#![allow(
+    dead_code,
+    reason = "Shared test/bench helper module included via #[path]"
+)]
+
 use backpressure::error::Error;
-use backpressure::lang::LanguageDefinition;
-use backpressure::lang::LanguageOrigin;
 use backpressure::lang::LanguageRegistry;
-use backpressure::lang::LanguageSpec;
+use backpressure::pack::Catalog;
+use backpressure::pack::CatalogPack;
+use backpressure::pack::PACKS_DIR_ENV;
+use backpressure::pack::install::ReinstallMode;
+use backpressure::pack::install::install_packs_parallel;
+use backpressure::pack::load_pack_dir;
+use camino::Utf8PathBuf;
 
-/// Build a [`LanguageRegistry`] populated from the dev-only Tree-sitter grammars and the
-/// real `.scm` query files under `langs/`, keeping tests and benchmarks 100% offline.
-pub fn dev_registry() -> Result<LanguageRegistry, Error> {
-    let mut registry = LanguageRegistry::new();
-
-    let defs = [
-        LanguageDefinition::new(
-            String::from("rust"),
-            String::from("Rust"),
-            LanguageOrigin::Pack,
-            tree_sitter_rust::LANGUAGE.into(),
-            String::from(include_str!("../../langs/rust/rust.scm")),
-        )
-        .with_extensions(vec![String::from("rs")])
-        .with_aliases(vec![String::from("rs")])
-        .with_test_patterns(vec![
-            String::from("tests/**"),
-            String::from("**/tests/**"),
-            String::from("*_test.rs"),
-        ]),
-        LanguageDefinition::new(
-            String::from("typescript"),
-            String::from("TypeScript"),
-            LanguageOrigin::Pack,
-            tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
-            String::from(include_str!("../../langs/typescript/typescript.scm")),
-        )
-        .with_extensions(vec![
-            String::from("ts"),
-            String::from("mts"),
-            String::from("cts"),
-        ])
-        .with_aliases(vec![String::from("ts")])
-        .with_test_patterns(vec![
-            String::from("tests/**"),
-            String::from("**/tests/**"),
-            String::from("**/__tests__/**"),
-            String::from("*.test.*"),
-            String::from("*.spec.*"),
-            String::from("*_test.ts"),
-        ]),
-        LanguageDefinition::new(
-            String::from("tsx"),
-            String::from("TSX"),
-            LanguageOrigin::Pack,
-            tree_sitter_typescript::LANGUAGE_TSX.into(),
-            String::from(include_str!("../../langs/typescript/typescript.scm")),
-        )
-        .with_extensions(vec![String::from("tsx")])
-        .with_test_patterns(vec![
-            String::from("tests/**"),
-            String::from("**/tests/**"),
-            String::from("**/__tests__/**"),
-            String::from("*.test.*"),
-            String::from("*.spec.*"),
-        ]),
-        LanguageDefinition::new(
-            String::from("javascript"),
-            String::from("JavaScript"),
-            LanguageOrigin::Pack,
-            tree_sitter_javascript::LANGUAGE.into(),
-            String::from(include_str!("../../langs/javascript/javascript.scm")),
-        )
-        .with_extensions(vec![
-            String::from("js"),
-            String::from("jsx"),
-            String::from("mjs"),
-            String::from("cjs"),
-        ])
-        .with_aliases(vec![String::from("js"), String::from("jsx")])
-        .with_test_patterns(vec![
-            String::from("tests/**"),
-            String::from("**/tests/**"),
-            String::from("**/__tests__/**"),
-            String::from("*.test.*"),
-            String::from("*.spec.*"),
-            String::from("*_test.js"),
-        ]),
-        LanguageDefinition::new(
-            String::from("python"),
-            String::from("Python"),
-            LanguageOrigin::Pack,
-            tree_sitter_python::LANGUAGE.into(),
-            String::from(include_str!("../../langs/python/python.scm")),
-        )
-        .with_extensions(vec![String::from("py"), String::from("pyi")])
-        .with_aliases(vec![String::from("py")])
-        .with_test_patterns(vec![
-            String::from("tests/**"),
-            String::from("**/tests/**"),
-            String::from("test_*.py"),
-            String::from("*_test.py"),
-            String::from("conftest.py"),
-        ]),
-        LanguageDefinition::new(
-            String::from("go"),
-            String::from("Go"),
-            LanguageOrigin::Pack,
-            tree_sitter_go::LANGUAGE.into(),
-            String::from(include_str!("../../langs/go/go.scm")),
-        )
-        .with_extensions(vec![String::from("go")])
-        .with_aliases(vec![String::from("golang")])
-        .with_test_patterns(vec![String::from("*_test.go")]),
-        LanguageDefinition::new(
-            String::from("swift"),
-            String::from("Swift"),
-            LanguageOrigin::Pack,
-            tree_sitter_swift::LANGUAGE.into(),
-            String::from(include_str!("../../langs/swift/swift.scm")),
-        )
-        .with_extensions(vec![String::from("swift")])
-        .with_test_patterns(vec![
-            String::from("Tests/**"),
-            String::from("**/Tests/**"),
-            String::from("*Tests.swift"),
-            String::from("*Test.swift"),
-        ]),
-    ];
-
-    for def in defs {
-        registry.register(LanguageSpec::from_definition(def)?);
+/// Directory where integration tests and benchmarks install/load compiled language packs.
+///
+/// Respects `BP_LANGS_DIR` when set (used by CI to point at cached packs), otherwise defaults
+/// to `<repo>/target/test-langs` so local runs stay fast and self-contained.
+pub fn test_packs_root() -> Utf8PathBuf {
+    if let Ok(raw) = std::env::var(PACKS_DIR_ENV)
+        && !raw.is_empty()
+    {
+        return Utf8PathBuf::from(raw);
     }
+    Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("test-langs")
+}
 
+/// Ensure the named official packs from `langs/` are installed (idempotently) and load only
+/// those packs into a [`LanguageRegistry`].
+pub fn pack_registry(pack_names: &[&str]) -> Result<LanguageRegistry, Error> {
+    let packs_root = test_packs_root();
+    let repo_langs = Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("langs");
+    let targets: Vec<String> = pack_names
+        .iter()
+        .map(|name| repo_langs.join(name).into_string())
+        .collect();
+
+    let installed = install_packs_parallel(&packs_root, &targets, ReinstallMode::IfNeeded)?;
+
+    let mut registry = LanguageRegistry::new();
+    for pack in &installed {
+        load_pack_dir(&mut registry, pack.dest())?;
+    }
     Ok(registry)
+}
+
+/// Ensure every official pack in `langs/catalog.toml` is installed and loaded into a
+/// [`LanguageRegistry`].
+pub fn all_packs_registry() -> Result<LanguageRegistry, Error> {
+    let names: Vec<&str> = Catalog::embedded()
+        .packs()
+        .iter()
+        .map(CatalogPack::name)
+        .collect();
+    pack_registry(&names)
 }

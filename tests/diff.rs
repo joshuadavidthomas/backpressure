@@ -105,7 +105,7 @@ fn diff_reports_added_changed_and_removed_functions() {
     let dir = init_sample_repo();
     let root = dir.path();
 
-    let registry = support::dev_registry().expect("dev registry");
+    let registry = support::pack_registry(&["rust"]).expect("rust pack");
     let root_utf8 = Utf8PathBuf::from_path_buf(root.to_path_buf()).expect("utf8 path");
     let options = WalkOptions::new(HashSet::new(), TestInclusion::Exclude);
 

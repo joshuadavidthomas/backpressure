@@ -21,7 +21,7 @@ jobs:
   test:
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -36,5 +36,22 @@ jobs:
           shared-key: test-${{ matrix.os }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bp-cache
+          key: bp-git-cache-1-${{ matrix.os }}-${{ hashFiles('langs/*/pack.toml') }}
+          restore-keys: |
+            bp-git-cache-1-${{ matrix.os }}-
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bp-langs
+          key: bp-langs-1-${{ matrix.os }}-${{ hashFiles('langs/**', 'Cargo.lock') }}
+          restore-keys: |
+            bp-langs-1-${{ matrix.os }}-
+
       - name: Run tests
+        env:
+          BP_CACHE_DIR: ${{ runner.temp }}/bp-cache
+          BP_LANGS_DIR: ${{ runner.temp }}/bp-langs
         run: cargo test --all-targets --all-features

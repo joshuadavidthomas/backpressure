@@ -175,7 +175,7 @@ pub fn fetch_and_checkout_cached(
         .join(&digest)
         .join(format!("{short_oid}.ok"));
 
-    ensure_checkout(&db_dir, &checkout_dir, &ok_marker, &oid)?;
+    ensure_checkout(&db_dir, &digest, &checkout_dir, &ok_marker, &oid)?;
 
     Ok((checkout_dir, oid))
 }
@@ -380,6 +380,7 @@ fn rev_parse_short(db_dir: &Utf8Path, oid: &str) -> Result<String, Error> {
 
 fn ensure_checkout(
     db_dir: &Utf8Path,
+    digest: &str,
     checkout_dir: &Utf8Path,
     ok_marker: &Utf8Path,
     oid: &str,
@@ -398,15 +399,15 @@ fn ensure_checkout(
     })?;
     let _ = run_git_capture(Some(checkout_dir), &["init", "-q"], None)?;
 
-    // Point the checkout at `db_dir`'s object store via Git alternates (works for both shallow
-    // and full DBs, including refs outside `refs/heads` / `refs/tags`, with zero object copies).
-    let db_objects = db_dir.join(".git").join("objects");
+    // Point the checkout at `db_dir`'s object store via a relative forward-slash Git alternates
+    // path (resolved from `<git_root>/checkouts/<digest>/<short_oid>/.git/objects`), so checkouts
+    // stay relocatable across CI cache restores and portable on Windows.
     let alternates_path = checkout_dir
         .join(".git")
         .join("objects")
         .join("info")
         .join("alternates");
-    let alternates_line = format!("{db_objects}\n");
+    let alternates_line = format!("../../../../../db/{digest}/.git/objects\n");
     write_atomic(&alternates_path, alternates_line.as_bytes())?;
 
     let db_shallow = db_dir.join(".git").join("shallow");

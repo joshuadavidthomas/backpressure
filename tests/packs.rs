@@ -184,22 +184,7 @@ fn partial_pack_coverage_renders_normal_metrics_plus_skipped_hint() {
     std::fs::write(root.join("script.py"), "def run():\n    return 1\n").expect("write py");
 
     // Register only Rust, leaving Python uninstalled.
-    let full = support::dev_registry().expect("dev registry");
-    let mut rust_only = LanguageRegistry::new();
-    let rust_spec = full.get("rust").expect("rust");
-    let def = backpressure::lang::LanguageDefinition::new(
-        String::from("rust"),
-        String::from("Rust"),
-        backpressure::lang::LanguageOrigin::Pack,
-        rust_spec
-            .compiled()
-            .expect("compiled rust")
-            .ts_language()
-            .clone(),
-        String::from(include_str!("../langs/rust/rust.scm")),
-    )
-    .with_extensions(vec![String::from("rs")]);
-    rust_only.register(backpressure::lang::LanguageSpec::from_definition(def).expect("rust spec"));
+    let rust_only = support::pack_registry(&["rust"]).expect("rust pack");
 
     let options = WalkOptions::new(HashSet::new(), TestInclusion::Exclude);
     let report = analyze_paths(&[root], &rust_only, &options).expect("walk");

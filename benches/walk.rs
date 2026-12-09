@@ -112,15 +112,16 @@ func scoreItems(_ items: [Int], limit: Int) -> Int {
 ";
 
 #[expect(clippy::expect_used, reason = "Benchmark setup helper")]
-fn builtins() -> LanguageRegistry {
-    support::dev_registry().expect("dev registry")
+fn pack_registry() -> LanguageRegistry {
+    support::pack_registry(&["rust", "typescript", "python", "go", "swift"])
+        .expect("benchmark language packs")
 }
 
 /// End-to-end parallel scan of `backpressure`'s own `src/` directory.
 #[divan::bench]
 #[expect(clippy::expect_used, reason = "Benchmark setup")]
 fn walk_self_src(bencher: Bencher<'_, '_>) {
-    let registry = builtins();
+    let registry = pack_registry();
     let root = Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
     let options = WalkOptions::new(HashSet::new(), TestInclusion::Exclude);
 
@@ -154,7 +155,7 @@ fn walk_synthetic_100_files(bencher: Bencher<'_, '_>) {
         std::fs::write(subdir.join(format!("mod_{i}.{ext}")), body).expect("write");
     }
 
-    let registry = builtins();
+    let registry = pack_registry();
     let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 path");
     let options = WalkOptions::new(HashSet::new(), TestInclusion::Exclude);
 

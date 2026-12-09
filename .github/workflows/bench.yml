@@ -5,6 +5,7 @@ on:
     paths:
       - ".github/workflows/bench.yml"
       - "benches/**"
+      - "langs/**"
       - "src/**"
       - "Cargo.lock"
       - "Cargo.toml"
@@ -15,6 +16,7 @@ on:
     paths:
       - ".github/workflows/bench.yml"
       - "benches/**"
+      - "langs/**"
       - "src/**"
       - "Cargo.lock"
       - "Cargo.toml"
@@ -54,6 +56,28 @@ jobs:
           shared-key: bench-${{ matrix.mode }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bp-cache
+          key: bp-bench-git-cache-1-ubuntu-latest-${{ hashFiles('langs/rust/pack.toml', 'langs/typescript/pack.toml', 'langs/python/pack.toml', 'langs/go/pack.toml', 'langs/swift/pack.toml') }}
+          restore-keys: |
+            bp-bench-git-cache-1-ubuntu-latest-
+            bp-git-cache-1-ubuntu-latest-
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bp-langs
+          key: bp-bench-langs-1-ubuntu-latest-${{ hashFiles('langs/rust/**', 'langs/typescript/**', 'langs/python/**', 'langs/go/**', 'langs/swift/**', 'Cargo.lock') }}
+          restore-keys: |
+            bp-bench-langs-1-ubuntu-latest-
+            bp-langs-1-ubuntu-latest-
+
+      - name: Prepare benchmark language packs
+        env:
+          BP_CACHE_DIR: ${{ runner.temp }}/bp-cache
+          BP_LANGS_DIR: ${{ runner.temp }}/bp-langs
+        run: cargo run --bin bp -- lang add langs/rust langs/typescript langs/python langs/go langs/swift
+
       - name: Install cargo-codspeed
         run: cargo install cargo-codspeed --locked
 
@@ -63,6 +87,8 @@ jobs:
       - name: Run benchmarks
         uses: CodSpeedHQ/action@af75f77f17a054769abefaa42fe8dc2975469b5f # v5.6.3
         env:
+          BP_CACHE_DIR: ${{ runner.temp }}/bp-cache
+          BP_LANGS_DIR: ${{ runner.temp }}/bp-langs
           # Use the same glibc memcmp path on Intel and AMD simulation runners.
           # https://codspeed.io/blog/why-glibc-faster-github-actions
           GLIBC_TUNABLES: glibc.cpu.hwcaps=-AVX2

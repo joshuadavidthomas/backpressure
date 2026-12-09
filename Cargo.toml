@@ -37,12 +37,6 @@ tree-sitter-language = "0.1"
 divan = { package = "codspeed-divan-compat", version = "4.3" }
 insta = { version = "1.49", features = ["json"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
-tree-sitter-go = "0.25"
-tree-sitter-javascript = "0.25"
-tree-sitter-python = "0.25"
-tree-sitter-rust = "0.24"
-tree-sitter-swift = "0.7"
-tree-sitter-typescript = "0.23"
 
 [[bench]]
 name = "pipeline"

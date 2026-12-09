@@ -129,15 +129,16 @@ func evaluateScore(values: [Int], threshold: Int, bonus: Bool) -> Int {
 ";
 
 #[expect(clippy::expect_used, reason = "Benchmark setup helper")]
-fn builtins() -> LanguageRegistry {
-    support::dev_registry().expect("dev registry")
+fn pack_registry() -> LanguageRegistry {
+    support::pack_registry(&["rust", "typescript", "python", "go", "swift"])
+        .expect("benchmark language packs")
 }
 
 /// Baseline: Tree-sitter parsing alone on `src/metrics.rs`.
 #[divan::bench]
 #[expect(clippy::expect_used, reason = "Benchmark setup")]
 fn stage_1_parse_only(bencher: Bencher<'_, '_>) {
-    let registry = builtins();
+    let registry = pack_registry();
     let spec = registry.get("rust").expect("rust");
     let compiled = spec.compiled().expect("compiled rust");
     let bytes = RUST_SAMPLE.as_bytes();
@@ -158,7 +159,7 @@ fn stage_1_parse_only(bencher: Bencher<'_, '_>) {
 #[divan::bench]
 #[expect(clippy::expect_used, reason = "Benchmark setup")]
 fn stage_2_query_index(bencher: Bencher<'_, '_>) {
-    let registry = builtins();
+    let registry = pack_registry();
     let spec = registry.get("rust").expect("rust");
     let compiled = spec.compiled().expect("compiled rust");
     let bytes = RUST_SAMPLE.as_bytes();
@@ -180,7 +181,7 @@ fn stage_2_query_index(bencher: Bencher<'_, '_>) {
 #[divan::bench]
 #[expect(clippy::expect_used, reason = "Benchmark setup")]
 fn stage_3_analyze_rust_large(bencher: Bencher<'_, '_>) {
-    let registry = builtins();
+    let registry = pack_registry();
     let spec = registry.get("rust").expect("rust");
     let bytes = RUST_SAMPLE.as_bytes();
     let path = Utf8Path::new("src/metrics.rs");
@@ -197,8 +198,8 @@ fn stage_3_analyze_rust_large(bencher: Bencher<'_, '_>) {
 #[divan::bench(args = ["rust", "typescript", "python", "go", "swift"])]
 #[expect(clippy::expect_used, reason = "Benchmark setup")]
 fn analyze_by_language(bencher: Bencher<'_, '_>, lang: &str) {
-    let registry = builtins();
-    let spec = registry.get(lang).expect("builtin lang");
+    let registry = pack_registry();
+    let spec = registry.get(lang).expect("pack lang");
     let (path, sample) = match lang {
         "typescript" => ("sample.ts", TS_SAMPLE),
         "python" => ("sample.py", PYTHON_SAMPLE),
@@ -226,7 +227,7 @@ fn analyze_by_language(bencher: Bencher<'_, '_>, lang: &str) {
 #[divan::bench(args = [32, 128, 512])]
 #[expect(clippy::expect_used, reason = "Benchmark setup")]
 fn npath_biguint_chain(bencher: Bencher<'_, '_>, branch_count: usize) {
-    let registry = builtins();
+    let registry = pack_registry();
     let spec = registry.get("rust").expect("rust");
     let mut source = String::from("fn chain(x: i32) -> i32 {\n    let mut n = 0;\n");
     for i in 0..branch_count {
@@ -248,7 +249,7 @@ fn npath_biguint_chain(bencher: Bencher<'_, '_>, branch_count: usize) {
 #[divan::bench(args = ["overview", "functions_text", "functions_ansi", "functions_json"])]
 #[expect(clippy::expect_used, reason = "Benchmark setup")]
 fn report_render(bencher: Bencher<'_, '_>, mode: &str) {
-    let registry = builtins();
+    let registry = pack_registry();
     let spec = registry.get("rust").expect("rust");
     let base = analyze_bytes(
         Utf8Path::new("src/metrics.rs"),

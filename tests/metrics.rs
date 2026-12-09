@@ -1,15 +1,17 @@
 use std::collections::HashSet;
 use std::fmt::Write as _;
+use std::sync::LazyLock;
 
 use backpressure::config::apply_config_file;
+use backpressure::error::Error;
 use backpressure::lang::LanguageRegistry;
-use backpressure::lang::LanguageSpec;
 use backpressure::metrics::FileMetrics;
 use backpressure::metrics::MetricKind;
 use backpressure::metrics::RepoReport;
 use backpressure::metrics::TestInclusion;
 use backpressure::metrics::analyze_bytes;
 use backpressure::metrics::analyze_source;
+use backpressure::pack::Catalog;
 use backpressure::report::ColorPreference;
 use backpressure::report::OutputFormat;
 use backpressure::report::RenderOptions;
@@ -24,33 +26,40 @@ use num_bigint::BigUint;
 #[path = "support/registry.rs"]
 mod support;
 
+static ALL_PACKS: LazyLock<Result<LanguageRegistry, Error>> =
+    LazyLock::new(support::all_packs_registry);
+
 #[expect(clippy::expect_used, reason = "Integration test helper")]
-fn builtins() -> LanguageRegistry {
-    support::dev_registry().expect("all pack queries should compile")
+fn registry() -> &'static LanguageRegistry {
+    ALL_PACKS
+        .as_ref()
+        .expect("all official language packs should install and load")
 }
 
 #[expect(clippy::expect_used, reason = "Integration test helper")]
 fn analyze(path: &str, slug: &str, source: &str) -> FileMetrics {
-    let registry = builtins();
-    let spec = registry.get(slug).expect("builtin language should exist");
+    let spec = registry().get(slug).expect("pack language should exist");
     analyze_source(Utf8Path::new(path), spec, source).expect("sample should parse")
 }
 
 #[test]
-fn all_builtin_queries_compile() {
-    let registry = builtins();
-    let slugs: Vec<&str> = registry.iter().map(LanguageSpec::slug).collect();
-    assert_eq!(
-        slugs,
-        vec![
-            "go",
-            "javascript",
-            "python",
-            "rust",
-            "swift",
-            "tsx",
-            "typescript"
-        ]
+fn all_catalog_pack_queries_compile() {
+    let reg = registry();
+    let mut compiled_count = 0usize;
+    for spec in reg.iter() {
+        let compiled = spec.compiled().unwrap_or_else(|err| {
+            panic!(
+                "pack language `{}` should dlopen and compile its query: {err}",
+                spec.slug()
+            )
+        });
+        assert!(compiled.ts_language().abi_version() > 0);
+        compiled_count += 1;
+    }
+    assert!(
+        compiled_count >= Catalog::embedded().packs().len(),
+        "expected at least {} compiled pack languages, got {compiled_count}",
+        Catalog::embedded().packs().len()
     );
 }
 
@@ -431,7 +440,7 @@ mod tests {
 }
 
 #[test]
-fn config_can_override_builtin_language_query() {
+fn config_can_override_pack_language_query() {
     let dir = tempfile::tempdir().expect("tempdir");
     let query_path = dir.path().join("custom-rust.scm");
     std::fs::write(
@@ -447,11 +456,11 @@ fn config_can_override_builtin_language_query() {
     )
     .expect("write config");
 
-    let mut registry = builtins();
+    let mut reg = support::pack_registry(&["rust"]).expect("rust pack");
     let cfg_utf8 = camino::Utf8PathBuf::from_path_buf(config_path).expect("utf8 path");
-    apply_config_file(&mut registry, &cfg_utf8).expect("config override should succeed");
+    apply_config_file(&mut reg, &cfg_utf8).expect("config override should succeed");
 
-    let spec = registry.get("rust").expect("rust still registered");
+    let spec = reg.get("rust").expect("rust still registered");
     let file = analyze_source(
         Utf8Path::new("x.rs"),
         spec,
@@ -518,8 +527,7 @@ fn alpha(x: i32) -> i32 {
 
 #[test]
 fn non_utf8_source_bytes_parse_cleanly() {
-    let registry = builtins();
-    let spec = registry.get("python").expect("python builtin");
+    let spec = registry().get("python").expect("python pack");
     // Latin-1 comment byte 0xe9 ("café") is invalid UTF-8 but valid raw source bytes.
     let bytes = b"# caf\xe9\ndef check(x):\n    if x > 0:\n        return 1\n    return 0\n";
     let file = analyze_bytes(Utf8Path::new("legacy.py"), spec, bytes).expect("parse bytes");
@@ -544,12 +552,12 @@ fn parallel_walk_respects_exclude_glob_overrides() {
     )
     .expect("write");
 
-    let registry = builtins();
+    let reg = registry();
     let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 path");
     let options = WalkOptions::new(HashSet::new(), TestInclusion::Exclude)
         .with_globs(vec![String::from("!vendor/**")]);
 
-    let report = analyze_paths(&[root], &registry, &options).expect("walk");
+    let report = analyze_paths(&[root], reg, &options).expect("walk");
     assert_eq!(report.files(), 1);
     assert_eq!(report.functions(), 1);
     assert_eq!(report.cognitive().worst_function(), Some("kept"));

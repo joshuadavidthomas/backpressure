@@ -12,7 +12,8 @@ use proptest::prelude::*;
 #[path = "support/registry.rs"]
 mod support;
 
-static REGISTRY: LazyLock<Result<LanguageRegistry, Error>> = LazyLock::new(support::dev_registry);
+static REGISTRY: LazyLock<Result<LanguageRegistry, Error>> =
+    LazyLock::new(support::all_packs_registry);
 
 fn assert_file_invariants(metrics: &FileMetrics) {
     assert!(metrics.blank_lines() <= metrics.lines());
@@ -103,30 +104,26 @@ fn wrap_rust_fn(body: &str) -> String {
 proptest! {
     #[test]
     fn arbitrary_bytes_never_panic_and_hold_invariants(
-        lang_idx in 0usize..7,
+        lang_idx in 0usize..1024,
         bytes in prop::collection::vec(any::<u8>(), 0..=512),
     ) {
-        let cases = [
-            ("rust", "fuzz.rs"),
-            ("typescript", "fuzz.ts"),
-            ("tsx", "fuzz.tsx"),
-            ("javascript", "fuzz.js"),
-            ("python", "fuzz.py"),
-            ("go", "fuzz.go"),
-            ("swift", "fuzz.swift"),
-        ];
-        let registry = REGISTRY.as_ref().expect("built-in registry should load");
-        let (slug, file_name) = cases[lang_idx];
-        let spec = registry.get(slug).expect("built-in language must exist");
-        let path = Utf8Path::new(file_name);
+        let registry = REGISTRY.as_ref().expect("pack registry should load");
+        let specs: Vec<_> = registry.iter().collect();
+        assert!(
+            specs.len() >= 2,
+            "at least two pack languages must be loaded"
+        );
+        let spec = specs[lang_idx % specs.len()];
+        let ext = spec.extensions().first().map_or("src", String::as_str);
+        let file_name = format!("fuzz.{ext}");
+        let path = Utf8Path::new(&file_name);
 
         let first = analyze_bytes(path, spec, &bytes).expect("analyze_bytes should succeed");
         assert_file_invariants(&first);
 
         // Interleave a different language on the same thread to exercise CachedParser switching,
         // then re-analyze to confirm deterministic output.
-        let other_slug = if slug == "rust" { "python" } else { "rust" };
-        let other_spec = registry.get(other_slug).expect("other built-in language must exist");
+        let other_spec = specs[(lang_idx + 1) % specs.len()];
         let _ = analyze_bytes(Utf8Path::new("other.src"), other_spec, b"").expect("empty parse");
 
         let second = analyze_bytes(path, spec, &bytes).expect("second analyze_bytes should succeed");
