@@ -74,7 +74,7 @@ bp --lang rust --exclude 'vendor/**' --exclude 'generated/**'
 bp -g 'src/**' --functions
 ```
 
-`--sort` accepts `cognitive` (default), `cyclomatic`, `nesting`, `npath`, `exits`, or `lines`. Test functions are counted separately and excluded from complexity totals unless you pass `--include-tests`.
+`--sort` accepts `cognitive` (default), `cyclomatic`, `nesting`, `npath`, `exits`, or `lines`. Test functions are counted separately and excluded from complexity totals unless you pass `--include-tests`. `bp` analyzes files in parallel with a thread count chosen from your CPU cores; `-j N` (`--threads N`) sets it explicitly.
 
 ### Check complexity deltas against git
 

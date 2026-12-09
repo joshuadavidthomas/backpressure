@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::collections::HashSet;
+use std::num::NonZeroUsize;
 use std::sync::Mutex;
 
 use camino::Utf8Path;
@@ -27,6 +28,7 @@ pub struct WalkOptions {
     languages: HashSet<String>,
     globs: Vec<String>,
     tests: TestInclusion,
+    threads: Option<NonZeroUsize>,
 }
 
 impl WalkOptions {
@@ -36,6 +38,7 @@ impl WalkOptions {
             languages,
             globs: Vec::new(),
             tests,
+            threads: None,
         }
     }
 
@@ -44,6 +47,19 @@ impl WalkOptions {
     pub fn with_globs(mut self, globs: Vec<String>) -> Self {
         self.globs = globs;
         self
+    }
+
+    /// Walk directories with exactly `threads` workers instead of one per available core.
+    #[must_use]
+    pub const fn with_threads(mut self, threads: NonZeroUsize) -> Self {
+        self.threads = Some(threads);
+        self
+    }
+
+    /// Worker thread count set with [`Self::with_threads`]; `None` picks it from available cores.
+    #[must_use]
+    pub const fn threads(&self) -> Option<NonZeroUsize> {
+        self.threads
     }
 
     #[must_use]
@@ -204,6 +220,7 @@ fn analyze_directory_parallel(
     let walker = WalkBuilder::new(root)
         .standard_filters(true)
         .overrides(overrides)
+        .threads(options.threads().map_or(0, NonZeroUsize::get))
         .build_parallel();
 
     walker.run(|| {

@@ -318,10 +318,23 @@ pub fn analyze_diff(
 
     let changed_files = collect_changed_files(&repo_root, base_ref, &pathspecs, registry, options)?;
 
-    let per_file: Result<Vec<Vec<FunctionDiff>>, Error> = changed_files
-        .par_iter()
-        .map(|entry| diff_single_file(&repo_root, base_ref, entry, options.tests()))
-        .collect();
+    let diff_files = || -> Result<Vec<Vec<FunctionDiff>>, Error> {
+        changed_files
+            .par_iter()
+            .map(|entry| diff_single_file(&repo_root, base_ref, entry, options.tests()))
+            .collect()
+    };
+    let per_file = match options.threads() {
+        Some(threads) => rayon::ThreadPoolBuilder::new()
+            .num_threads(threads.get())
+            .build()
+            .map_err(|source| Error::ThreadPool {
+                threads: threads.get(),
+                source,
+            })?
+            .install(diff_files),
+        None => diff_files(),
+    };
 
     let mut all_diffs = Vec::new();
     let mut files_with_changes = 0usize;

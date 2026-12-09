@@ -166,6 +166,13 @@ pub enum Error {
     #[error("failed to run git: {0}")]
     GitIo(std::io::Error),
 
+    #[error("failed to start {threads} worker threads: {source}")]
+    ThreadPool {
+        threads: usize,
+        #[source]
+        source: rayon::ThreadPoolBuildError,
+    },
+
     #[error("failed to serialize JSON output: {0}")]
     Json(#[from] serde_json::Error),
 

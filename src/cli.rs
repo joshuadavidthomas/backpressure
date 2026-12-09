@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::num::NonZeroUsize;
 
 use camino::Utf8Path;
 use camino::Utf8PathBuf;
@@ -132,6 +133,10 @@ pub struct Cli {
     /// Exclude files matching a glob pattern (shorthand for `--glob '!PATTERN'`).
     #[arg(long = "exclude", value_name = "GLOB")]
     excludes: Vec<String>,
+
+    /// Number of threads used to analyze files (default: chosen from available CPU cores).
+    #[arg(short = 'j', long, value_name = "N")]
+    threads: Option<NonZeroUsize>,
 
     /// Include test functions in complexity calculations.
     #[arg(long, action = ArgAction::Count)]
@@ -371,7 +376,11 @@ impl Cli {
             }
         }
 
-        Ok(WalkOptions::new(selected, tests).with_globs(globs))
+        let options = WalkOptions::new(selected, tests).with_globs(globs);
+        Ok(match self.threads {
+            Some(threads) => options.with_threads(threads),
+            None => options,
+        })
     }
 
     /// Build output rendering options.

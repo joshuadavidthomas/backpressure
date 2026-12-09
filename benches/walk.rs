@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::num::NonZeroUsize;
 
 use backpressure::lang::LanguageRegistry;
 use backpressure::metrics::TestInclusion;
@@ -123,13 +124,19 @@ fn pack_registry() -> LanguageRegistry {
     registry
 }
 
-/// End-to-end parallel scan of `backpressure`'s own `src/` directory.
+// One walker thread: with one per core, peak memory depends on how many files are in flight at
+// once, which changes with scheduling and runner core count.
+fn walk_options() -> WalkOptions {
+    WalkOptions::new(HashSet::new(), TestInclusion::Exclude).with_threads(NonZeroUsize::MIN)
+}
+
+/// End-to-end single-threaded scan of `backpressure`'s own `src/` directory.
 #[divan::bench]
 #[expect(clippy::expect_used, reason = "Benchmark setup")]
 fn walk_self_src(bencher: Bencher<'_, '_>) {
     let registry = pack_registry();
     let root = Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
-    let options = WalkOptions::new(HashSet::new(), TestInclusion::Exclude);
+    let options = walk_options();
 
     bencher.bench_local(move || {
         let report = analyze_paths(black_box(std::slice::from_ref(&root)), &registry, &options)
@@ -138,7 +145,7 @@ fn walk_self_src(bencher: Bencher<'_, '_>) {
     });
 }
 
-/// End-to-end parallel scan of a 100-file mixed-language synthetic repository.
+/// End-to-end single-threaded scan of a 100-file mixed-language synthetic repository.
 #[divan::bench]
 #[expect(clippy::expect_used, reason = "Benchmark setup")]
 fn walk_synthetic_100_files(bencher: Bencher<'_, '_>) {
@@ -163,7 +170,7 @@ fn walk_synthetic_100_files(bencher: Bencher<'_, '_>) {
 
     let registry = pack_registry();
     let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 path");
-    let options = WalkOptions::new(HashSet::new(), TestInclusion::Exclude);
+    let options = walk_options();
 
     bencher
         .counter(BytesCount::new(total_bytes))
