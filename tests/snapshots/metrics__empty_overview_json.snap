@@ -3,7 +3,7 @@ source: tests/metrics.rs
 expression: "render_to_string(&empty, ViewMode::Overview, OutputFormat::Json)"
 ---
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "overview": {
     "functions": 0,
     "files": 0,

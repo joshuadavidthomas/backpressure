@@ -365,7 +365,7 @@ fn render_json<W: Write>(
     };
 
     let envelope = JsonEnvelope {
-        schema_version: 1,
+        schema_version: 2,
         overview: JsonOverview {
             functions: report.functions(),
             files: report.files(),

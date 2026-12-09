@@ -19,6 +19,7 @@ use crate::metrics::FunctionMetrics;
 use crate::metrics::MetricKind;
 use crate::metrics::TestInclusion;
 use crate::metrics::analyze_bytes;
+use crate::metrics::serialize_npath;
 use crate::walk::WalkOptions;
 
 /// Snapshot of a single function's metrics on one side of a diff.
@@ -29,7 +30,7 @@ pub struct MetricSnapshot {
     cognitive: u64,
     cyclomatic: u64,
     nesting: u64,
-    #[serde(serialize_with = "serialize_npath_string")]
+    #[serde(serialize_with = "serialize_npath")]
     npath: BigUint,
     exits: u64,
 }
@@ -708,13 +709,6 @@ fn npath_signed_rank(diff: &FunctionDiff) -> (i8, BigUint) {
         Ordering::Equal => (0, BigUint::ZERO),
         Ordering::Less => (-1, before - after),
     }
-}
-
-fn serialize_npath_string<S: Serializer>(
-    value: &BigUint,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serializer.collect_str(value)
 }
 
 fn run_git_bytes(dir: &Utf8Path, args: &[&str]) -> Result<Vec<u8>, Error> {

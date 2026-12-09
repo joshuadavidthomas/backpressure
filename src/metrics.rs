@@ -69,7 +69,7 @@ pub struct FunctionMetrics {
     cognitive: u64,
     cyclomatic: u64,
     nesting: u64,
-    #[serde(serialize_with = "serialize_biguint")]
+    #[serde(serialize_with = "serialize_npath")]
     npath: BigUint,
     exits: u64,
 }
@@ -1390,13 +1390,10 @@ fn usize_to_f64(value: usize) -> f64 {
     value as f64
 }
 
-fn serialize_biguint<S>(value: &BigUint, serializer: S) -> Result<S::Ok, S::Error>
+/// Serialize an npath count as a decimal string, since it can exceed what JSON numbers hold exactly.
+pub(crate) fn serialize_npath<S>(value: &BigUint, serializer: S) -> Result<S::Ok, S::Error>
 where
     S: serde::Serializer,
 {
-    if let Ok(small) = u64::try_from(value) {
-        serializer.serialize_u64(small)
-    } else {
-        serializer.serialize_str(&value.to_string())
-    }
+    serializer.collect_str(value)
 }
