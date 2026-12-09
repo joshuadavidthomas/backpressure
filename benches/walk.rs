@@ -111,10 +111,16 @@ func scoreItems(_ items: [Int], limit: Int) -> Int {
 }
 ";
 
+// Load every grammar and query up front: CodSpeed measures a single call with no warmup, so a
+// lazy load would otherwise land inside the measurement.
 #[expect(clippy::expect_used, reason = "Benchmark setup helper")]
 fn pack_registry() -> LanguageRegistry {
-    support::pack_registry(&["rust", "typescript", "python", "go", "swift"])
-        .expect("benchmark language packs")
+    let registry = support::pack_registry(&["rust", "typescript", "python", "go", "swift"])
+        .expect("benchmark language packs");
+    for spec in registry.iter() {
+        spec.compiled().expect("load grammar");
+    }
+    registry
 }
 
 /// End-to-end parallel scan of `backpressure`'s own `src/` directory.
