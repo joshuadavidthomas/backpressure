@@ -98,7 +98,7 @@ Pass `--json` to any overview, `--files`, `--functions`, or `--diff` command for
 2. Make edits, then run `bp --diff` (or `bp --diff --json`) to see whether complexity increased on the functions you touched.
 3. Read high-scoring functions directly and simplify nesting or control flow where it makes the code clearer.
 
-A companion agent skill with workflow commands and refactoring habits lives in [skills/backpressure/SKILL.md](skills/backpressure/SKILL.md).
+`bp --help` carries the full triage workflow, metric definitions, and refactoring moves so any agent with `bp` installed can discover them directly; a lightweight companion skill that points to `bp --help` lives in [skills/backpressure/SKILL.md](skills/backpressure/SKILL.md).
 
 `bp` exits `0` whenever analysis succeeds. Metrics are advisory signals for deciding which functions to inspect; parsers and state machines often score high even when written cleanly, and splitting straightforward linear code into tiny wrappers to lower a number usually hurts readability.
 

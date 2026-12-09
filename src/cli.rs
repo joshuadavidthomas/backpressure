@@ -54,9 +54,31 @@ pub enum LangCommand {
     },
 }
 
-/// Anti-slop code quality backpressure for coding agents.
+const LONG_ABOUT: &str = "\
+Code complexity backpressure via Tree-sitter.
+
+bp is triage, not a score to chase: judge clarity from the code itself. Inherently algorithmic code (parsers, state machines, layout engines) legitimately scores high—leave it intact when it reads cleanly.";
+
+const AFTER_LONG_HELP: &str = "\
+Workflow:
+  1. Triage hotspots (when auditing or refactoring): run `bp` or `bp --functions --top 20 [PATH]`, then read the flagged functions to separate accidental from inherent complexity.
+  2. Simplify accidental complexity using the moves below.
+  3. Verify as you go (after each refactor, feature, or optimization): run `bp --diff` (or `bp --diff <ref>`). Every touched function with a sharp complexity jump is either simplified or surfaced to the user with the tradeoff.
+
+Refactoring moves:
+  - Flatten nesting with guard clauses and early returns; a higher `exits` count is expected and healthy.
+  - Collapse branching state into enums, unions, or structs with exhaustive `match`/`switch` dispatch.
+  - Use declarative pipelines (`filter`, `map`, iterators) for collection transforms.
+  - Extract a cohesive sub-operation at `nesting >= 4` or high cognitive complexity; leave clear linear code inline.";
+
 #[derive(Debug, Parser)]
-#[command(name = "bp", version, about)]
+#[command(
+    name = "bp",
+    version,
+    about = "Code complexity backpressure via Tree-sitter",
+    long_about = LONG_ABOUT,
+    after_long_help = AFTER_LONG_HELP,
+)]
 pub struct Cli {
     #[command(subcommand)]
     command: Option<Subcommands>,
@@ -190,11 +212,17 @@ enum CacheSubcommand {
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum SortKey {
+    /// Sonar-style control-flow complexity weighted by nesting depth.
     Cognitive,
+    /// Decision points plus 1 (branches, loops, cases, catches, logical operators).
     Cyclomatic,
+    /// Maximum control-flow nesting depth inside a function.
     Nesting,
+    /// Distinct acyclic execution paths through a function (sequential branches multiply).
     Npath,
+    /// Explicit return/throw/raise exits (minimum 1 per function).
     Exits,
+    /// Total line span.
     Lines,
 }
 
