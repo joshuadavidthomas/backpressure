@@ -102,6 +102,9 @@ pub enum Error {
     #[error("language pack `{name}` is not installed")]
     PackNotInstalled { name: String },
 
+    #[error("unrecognized pack source `{value}`: expected `catalog:`, `path:`, or `git:`")]
+    InvalidPackSource { value: String },
+
     #[error("invalid language pack name `{name}`: use ASCII letters, digits, `-`, or `_`")]
     InvalidPackName { name: String },
 

@@ -2,6 +2,7 @@ pub mod git;
 pub mod install;
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::sync::LazyLock;
 
 use camino::Utf8Path;
@@ -415,12 +416,55 @@ impl InstalledLanguageRecord {
     }
 }
 
+/// Where an installed pack came from, so `bp lang update` reinstalls from the same place.
+///
+/// Receipts store it as `catalog:<name>`, `path:<dir>`, or `git:<url>`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum PackSource {
+    Catalog(String),
+    Path(Utf8PathBuf),
+    Git(String),
+}
+
+impl fmt::Display for PackSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Catalog(name) => write!(f, "catalog:{name}"),
+            Self::Path(dir) => write!(f, "path:{dir}"),
+            Self::Git(url) => write!(f, "git:{url}"),
+        }
+    }
+}
+
+impl TryFrom<String> for PackSource {
+    type Error = Error;
+
+    fn try_from(value: String) -> Result<Self, Error> {
+        if let Some(name) = value.strip_prefix("catalog:") {
+            Ok(Self::Catalog(name.to_owned()))
+        } else if let Some(dir) = value.strip_prefix("path:") {
+            Ok(Self::Path(Utf8PathBuf::from(dir)))
+        } else if let Some(url) = value.strip_prefix("git:") {
+            Ok(Self::Git(url.to_owned()))
+        } else {
+            Err(Error::InvalidPackSource { value })
+        }
+    }
+}
+
+impl From<PackSource> for String {
+    fn from(source: PackSource) -> Self {
+        source.to_string()
+    }
+}
+
 /// Wire format for `installed.toml`, supporting both v1 structured receipts and v0 legacy receipts.
 #[derive(Debug, Deserialize, Serialize)]
 struct ReceiptWire {
     #[serde(default)]
     schema_version: u32,
-    source: String,
+    source: PackSource,
     #[serde(default)]
     pack_version: String,
     #[serde(default)]
@@ -438,7 +482,7 @@ struct ReceiptWire {
 #[derive(Debug, Clone)]
 pub struct InstallMetadata {
     schema_version: u32,
-    source: String,
+    source: PackSource,
     pack_version: String,
     target: String,
     abi_version: usize,
@@ -448,7 +492,7 @@ pub struct InstallMetadata {
 impl InstallMetadata {
     #[must_use]
     pub const fn new(
-        source: String,
+        source: PackSource,
         pack_version: String,
         target: String,
         abi_version: usize,
@@ -470,7 +514,7 @@ impl InstallMetadata {
     }
 
     #[must_use]
-    pub fn source(&self) -> &str {
+    pub const fn source(&self) -> &PackSource {
         &self.source
     }
 
@@ -580,7 +624,7 @@ pub struct InstalledPackSummary {
     name: String,
     version: String,
     description: String,
-    source: String,
+    source: Option<PackSource>,
     languages: Vec<String>,
     extensions: Vec<String>,
     path: Utf8PathBuf,
@@ -602,9 +646,10 @@ impl InstalledPackSummary {
         &self.description
     }
 
+    /// Where the pack was installed from, or `None` when it has no install receipt.
     #[must_use]
-    pub fn source(&self) -> &str {
-        &self.source
+    pub const fn source(&self) -> Option<&PackSource> {
+        self.source.as_ref()
     }
 
     #[must_use]
@@ -860,9 +905,9 @@ fn inspect_single_pack(pack_dir: &Utf8Path) -> Result<InstalledPackSummary, Erro
     let manifest = PackManifest::load(&manifest_path)?;
     let meta_path = pack_dir.join(INSTALL_META_FILE);
     let source = if meta_path.is_file() {
-        InstallMetadata::load(&meta_path)?.source().to_owned()
+        Some(InstallMetadata::load(&meta_path)?.source)
     } else {
-        String::from("local")
+        None
     };
 
     let mut languages = Vec::new();

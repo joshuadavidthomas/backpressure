@@ -15,6 +15,7 @@ use backpressure::pack::InstallMetadata;
 use backpressure::pack::PACK_MANIFEST_FILE;
 use backpressure::pack::PackEntryStatus;
 use backpressure::pack::PackManifest;
+use backpressure::pack::PackSource;
 use backpressure::pack::git::GIT_CACHE_BUCKET;
 use backpressure::pack::git::canonicalize_repo_url;
 use backpressure::pack::inspect_installed_packs;
@@ -22,6 +23,7 @@ use backpressure::pack::install::CacheMaintenance;
 use backpressure::pack::install::init_pack;
 use backpressure::pack::install::maintain_cache;
 use backpressure::pack::install::remove_pack;
+use backpressure::pack::list_installed_packs;
 use backpressure::pack::load_installed_packs;
 use backpressure::report::ColorPreference;
 use backpressure::report::OutputFormat;
@@ -290,6 +292,7 @@ fn receipt_supports_legacy_v0_and_rejects_future_schema_cleanly() {
     .expect("write v0");
     let v0 = InstallMetadata::load(&v0_path).expect("v0 should load");
     assert_eq!(v0.schema_version(), 0);
+    assert_eq!(v0.source(), &PackSource::Catalog(String::from("rust")));
     assert_eq!(
         v0.library_for("rust"),
         Some("lib/libtree_sitter_rust.dylib")
@@ -307,6 +310,65 @@ fn receipt_supports_legacy_v0_and_rejects_future_schema_cleanly() {
         Error::UnsupportedReceiptSchema { found: 99, .. }
     ));
     assert!(err.to_string().contains("upgrade bp"));
+}
+
+/// Write a Lua pack that reuses an already compiled grammar, so installing it needs no compiler.
+#[expect(clippy::expect_used, reason = "Integration test helper")]
+fn write_prebuilt_lua_pack(dir: &Utf8Path, version: &str, library: &Utf8Path) {
+    std::fs::create_dir_all(dir).expect("create pack dir");
+    let repo_lua = Utf8Path::new(env!("CARGO_MANIFEST_DIR")).join("langs/lua");
+    std::fs::copy(repo_lua.join("lua.scm"), dir.join("lua.scm")).expect("copy query");
+    std::fs::write(
+        dir.join(PACK_MANIFEST_FILE),
+        format!(
+            "[pack]\nname = \"lua\"\nversion = \"{version}\"\n\n\
+             [languages.lua]\nname = \"Lua\"\nextensions = [\"lua\"]\nquery = \"lua.scm\"\n\
+             grammar = '{library}'\n"
+        ),
+    )
+    .expect("write pack.toml");
+}
+
+#[test]
+fn update_reinstalls_catalog_pack_from_catalog_even_when_cwd_has_same_named_dir() {
+    support::pack_registry(&["lua"]).expect("lua pack");
+    let compiled = support::test_packs_root().join("lua");
+    let receipt = InstallMetadata::load(&compiled.join(INSTALL_META_FILE)).expect("lua receipt");
+    let library = compiled.join(receipt.library_for("lua").expect("lua library"));
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+    let packs = root.join("packs");
+    write_prebuilt_lua_pack(&root.join("registry").join("lua"), "0.1.0", &library);
+    // An unrelated `lua/` directory where `bp lang update` runs.
+    let work = root.join("work");
+    write_prebuilt_lua_pack(&work.join("lua"), "9.9.9-shadow", &library);
+
+    let bp = |cwd: &Utf8Path, args: &[&str]| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_bp"))
+            .args(args)
+            .current_dir(cwd)
+            .env("BP_LANGS_DIR", &packs)
+            .env("BP_LANG_REGISTRY", root.join("registry"))
+            .env("BP_CACHE_DIR", root.join("cache"))
+            .output()
+            .expect("run bp");
+        assert!(
+            output.status.success(),
+            "bp {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    bp(&root, &["lang", "add", "lua"]);
+    bp(&work, &["lang", "update", "lua", "--reinstall"]);
+
+    let installed = list_installed_packs(&packs).expect("list packs");
+    assert_eq!(installed.len(), 1);
+    assert_eq!(installed[0].version(), "0.1.0");
+    assert_eq!(
+        installed[0].source(),
+        Some(&PackSource::Catalog(String::from("lua")))
+    );
 }
 
 #[test]

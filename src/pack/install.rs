@@ -24,10 +24,12 @@ use crate::pack::GrammarBuildSpec;
 use crate::pack::INSTALL_META_FILE;
 use crate::pack::InstallMetadata;
 use crate::pack::InstalledLanguageRecord;
+use crate::pack::InstalledPackSummary;
 use crate::pack::PACK_MANIFEST_FILE;
 use crate::pack::PACK_REGISTRY_ENV;
 use crate::pack::PackGrammarSource;
 use crate::pack::PackManifest;
+use crate::pack::PackSource;
 use crate::pack::cache_dir;
 use crate::pack::git::GIT_CACHE_BUCKET;
 use crate::pack::git::canonicalize_repo_url;
@@ -112,12 +114,6 @@ impl CacheMaintenanceReport {
     }
 }
 
-enum PackTarget {
-    Catalog(String),
-    LocalPath(Utf8PathBuf),
-    GitUrl(String),
-}
-
 /// Install a single language pack idempotently (skipping rebuild if already up to date).
 pub fn install_pack(packs_root: &Utf8Path, target: &str) -> Result<InstalledPack, Error> {
     install_pack_with_mode(packs_root, target, ReinstallMode::IfNeeded)
@@ -129,32 +125,35 @@ pub fn install_pack_with_mode(
     target: &str,
     reinstall: ReinstallMode,
 ) -> Result<InstalledPack, Error> {
-    let resolved = resolve_target(target)?;
+    install_from_source(packs_root, resolve_target(target)?, reinstall)
+}
 
+fn install_from_source(
+    packs_root: &Utf8Path,
+    source: PackSource,
+    reinstall: ReinstallMode,
+) -> Result<InstalledPack, Error> {
     let fetch_tmp = tempfile::tempdir().map_err(|err| Error::Fs {
         path: packs_root.to_owned(),
         source: err,
     })?;
     let fetch_root = utf8_temp_path(&fetch_tmp)?;
 
-    let (source_dir, source_id) = match resolved {
-        PackTarget::LocalPath(dir) => (dir.clone(), format!("path:{dir}")),
-        PackTarget::GitUrl(url) => {
+    let source_dir = match &source {
+        PackSource::Path(dir) => dir.clone(),
+        PackSource::Git(url) => {
             let clone_dir = fetch_root.join("pack-repo");
             let _ = run_git_capture(
                 None,
                 &["clone", "--depth", "1", url.as_str(), clone_dir.as_str()],
                 Some(url.as_str()),
             )?;
-            (clone_dir, format!("git:{url}"))
+            clone_dir
         }
-        PackTarget::Catalog(name) => {
-            let dir = fetch_catalog_pack(&name, &fetch_root)?;
-            (dir, format!("catalog:{name}"))
-        }
+        PackSource::Catalog(name) => fetch_catalog_pack(name, &fetch_root)?,
     };
 
-    install_from_source_dir(packs_root, &source_dir, &source_id, reinstall)
+    install_from_source_dir(packs_root, &source_dir, source, reinstall)
 }
 
 /// Install multiple language packs concurrently, collecting and sorting any per-target failures.
@@ -206,11 +205,8 @@ pub fn update_packs(
     reinstall: ReinstallMode,
 ) -> Result<Vec<InstalledPack>, Error> {
     let installed = list_installed_packs(packs_root)?;
-    let targets: Vec<(String, String)> = if names.is_empty() {
-        installed
-            .into_iter()
-            .map(|pack| (pack.name().to_owned(), pack.source().to_owned()))
-            .collect()
+    let selected: Vec<&InstalledPackSummary> = if names.is_empty() {
+        installed.iter().collect()
     } else {
         let mut out = Vec::with_capacity(names.len());
         for raw_name in names {
@@ -218,25 +214,23 @@ pub fn update_packs(
             let found = installed
                 .iter()
                 .find(|pack| pack.name() == normalized)
-                .ok_or_else(|| Error::PackNotInstalled {
-                    name: normalized.clone(),
-                })?;
-            out.push((found.name().to_owned(), found.source().to_owned()));
+                .ok_or(Error::PackNotInstalled { name: normalized })?;
+            out.push(found);
         }
         out
     };
 
-    let outcomes: Vec<(String, Result<InstalledPack, Error>)> = targets
+    let outcomes: Vec<(String, Result<InstalledPack, Error>)> = selected
         .par_iter()
-        .map(|(name, source)| {
-            let install_target = source
-                .strip_prefix("catalog:")
-                .or_else(|| source.strip_prefix("path:"))
-                .or_else(|| source.strip_prefix("git:"))
-                .unwrap_or(name.as_str());
+        .map(|pack| {
+            // A pack without an install receipt was copied in by hand; update it from the catalog.
+            let source = pack
+                .source()
+                .cloned()
+                .unwrap_or_else(|| PackSource::Catalog(pack.name().to_owned()));
             (
-                name.clone(),
-                install_pack_with_mode(packs_root, install_target, reinstall),
+                pack.name().to_owned(),
+                install_from_source(packs_root, source, reinstall),
             )
         })
         .collect();
@@ -446,9 +440,9 @@ fn installed_matches_manifest(
     true
 }
 
-fn resolve_target(target: &str) -> Result<PackTarget, Error> {
+fn resolve_target(target: &str) -> Result<PackSource, Error> {
     if is_git_url(target) {
-        return Ok(PackTarget::GitUrl(target.to_owned()));
+        return Ok(PackSource::Git(target.to_owned()));
     }
 
     let candidate = Utf8Path::new(target);
@@ -459,11 +453,11 @@ fn resolve_target(target: &str) -> Result<PackTarget, Error> {
         })?;
         let utf8 =
             Utf8PathBuf::from_path_buf(canonical).map_err(|path| Error::NonUtf8Path { path })?;
-        return Ok(PackTarget::LocalPath(utf8));
+        return Ok(PackSource::Path(utf8));
     }
 
     if let Some(pack) = Catalog::embedded().find(target) {
-        return Ok(PackTarget::Catalog(pack.name().to_owned()));
+        return Ok(PackSource::Catalog(pack.name().to_owned()));
     }
 
     Err(Error::UnknownPack {
@@ -514,7 +508,7 @@ fn fetch_catalog_pack(name: &str, scratch: &Utf8Path) -> Result<Utf8PathBuf, Err
 fn install_from_source_dir(
     packs_root: &Utf8Path,
     source_dir: &Utf8Path,
-    source_id: &str,
+    source: PackSource,
     reinstall: ReinstallMode,
 ) -> Result<InstalledPack, Error> {
     let manifest_path = source_dir.join(PACK_MANIFEST_FILE);
@@ -581,7 +575,7 @@ fn install_from_source_dir(
 
     // Write receipt LAST inside staging dir via atomic write.
     let meta = InstallMetadata::new(
-        source_id.to_owned(),
+        source,
         manifest.metadata().version().to_owned(),
         host_target(),
         pack_abi,

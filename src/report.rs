@@ -233,7 +233,11 @@ fn render_installed_pack_table<W: Write>(
                 write_cyan(&mut table, pack.name())?;
                 write!(table, "\t{}\t", pack.version()).map_err(Error::Write)?;
                 write_extensions(&mut table, pack.extensions())?;
-                writeln!(table, "\t{}", pack.source()).map_err(Error::Write)?;
+                match pack.source() {
+                    Some(source) => writeln!(table, "\t{source}"),
+                    None => writeln!(table, "\tlocal"),
+                }
+                .map_err(Error::Write)?;
             }
             PackEntryStatus::Corrupt(corrupt) => {
                 write!(table, "  ").map_err(Error::Write)?;
