@@ -7,8 +7,8 @@ use clap::Parser;
 use backpressure::cli::{Cli, CommandMode};
 use backpressure::config::load_registry;
 use backpressure::diff::analyze_diff;
-use backpressure::lang::{LanguageOrigin, LanguageRegistry};
-use backpressure::report::{render, render_diff};
+use backpressure::lang::LanguageRegistry;
+use backpressure::report::{render, render_diff, render_languages};
 use backpressure::walk::analyze_paths;
 
 fn main() -> ExitCode {
@@ -30,7 +30,13 @@ fn main() -> ExitCode {
     let mut writer = BufWriter::new(stdout.lock());
 
     match cli.command_mode() {
-        CommandMode::ListLanguages => print_languages(&registry, &mut writer),
+        CommandMode::ListLanguages => {
+            if let Err(err) = render_languages(&registry, cli.color_preference(), &mut writer) {
+                eprintln!("error: {err}");
+                return ExitCode::FAILURE;
+            }
+            ExitCode::SUCCESS
+        }
         CommandMode::Diff(base_ref) => run_diff(&cli, &paths, &base_ref, &registry, &mut writer),
         CommandMode::Analyze => run_analyze(&cli, &paths, &registry, &mut writer),
     }
@@ -88,43 +94,5 @@ fn run_analyze<W: Write>(
         eprintln!("error: {err}");
         return ExitCode::FAILURE;
     }
-    ExitCode::SUCCESS
-}
-
-fn print_languages<W: Write>(registry: &LanguageRegistry, writer: &mut W) -> ExitCode {
-    if writeln!(
-        writer,
-        "  {:<14} {:<10} {:<14} extensions",
-        "language", "origin", "display"
-    )
-    .is_err()
-    {
-        return ExitCode::FAILURE;
-    }
-
-    for spec in registry.iter() {
-        let origin = match spec.origin() {
-            LanguageOrigin::Builtin => "builtin",
-            LanguageOrigin::Plugin => "plugin",
-        };
-        let exts = spec
-            .extensions()
-            .iter()
-            .map(|ext| format!(".{ext}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        if writeln!(
-            writer,
-            "  {:<14} {:<10} {:<14} {exts}",
-            spec.slug(),
-            origin,
-            spec.display_name(),
-        )
-        .is_err()
-        {
-            return ExitCode::FAILURE;
-        }
-    }
-
     ExitCode::SUCCESS
 }

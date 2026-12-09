@@ -1,6 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
+use bstr::ByteSlice;
 use camino::{Utf8Path, Utf8PathBuf};
 use num_bigint::BigUint;
 use serde::Serialize;
@@ -452,11 +453,23 @@ impl RepoReport {
     }
 }
 
-/// Analyze a single source string for a known path and language specification.
+/// Analyze a UTF-8 source string for a known path and language specification.
 pub fn analyze_source(
     path: &Utf8Path,
     spec: &LanguageSpec,
     source: &str,
+) -> Result<FileMetrics, Error> {
+    analyze_bytes(path, spec, source.as_bytes())
+}
+
+/// Analyze raw source bytes for a known path and language specification.
+///
+/// Accepts arbitrary bytes without requiring valid UTF-8 so legacy files with non-UTF-8
+/// comments or string literals still parse cleanly via Tree-sitter.
+pub fn analyze_bytes(
+    path: &Utf8Path,
+    spec: &LanguageSpec,
+    source: &[u8],
 ) -> Result<FileMetrics, Error> {
     let mut parser = Parser::new();
     parser
@@ -473,7 +486,7 @@ pub fn analyze_source(
             language: spec.display_name().to_owned(),
         })?;
 
-    let index = QueryIndex::build(spec, &tree, source.as_bytes());
+    let index = QueryIndex::build(spec, &tree, source);
     let line_stats = count_lines(source, index.comment_line_count());
     let file_role = spec.file_role(path);
 
@@ -514,7 +527,7 @@ struct LineStats {
     blanks: usize,
 }
 
-fn count_lines(source: &str, comment_lines: usize) -> LineStats {
+fn count_lines(source: &[u8], comment_lines: usize) -> LineStats {
     if source.is_empty() {
         return LineStats {
             total: 0,

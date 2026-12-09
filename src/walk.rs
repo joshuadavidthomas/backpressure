@@ -1,24 +1,37 @@
 use std::collections::HashSet;
+use std::sync::Mutex;
 
 use camino::{Utf8Path, Utf8PathBuf};
-use ignore::WalkBuilder;
-use rayon::prelude::*;
+use ignore::overrides::{Override, OverrideBuilder};
+use ignore::{WalkBuilder, WalkState};
 
 use crate::error::Error;
 use crate::lang::{LanguageRegistry, LanguageSpec};
-use crate::metrics::{FileMetrics, RepoReport, TestInclusion, analyze_source};
+use crate::metrics::{FileMetrics, RepoReport, TestInclusion, analyze_bytes};
 
-/// Options controlling file discovery and filtering.
+/// Options controlling file discovery, glob overrides, and test filtering.
 #[derive(Debug, Clone)]
 pub struct WalkOptions {
     languages: HashSet<String>,
+    globs: Vec<String>,
     tests: TestInclusion,
 }
 
 impl WalkOptions {
     #[must_use]
     pub const fn new(languages: HashSet<String>, tests: TestInclusion) -> Self {
-        Self { languages, tests }
+        Self {
+            languages,
+            globs: Vec::new(),
+            tests,
+        }
+    }
+
+    /// Attach ripgrep-style include/exclude globs (prefix with `!` to exclude).
+    #[must_use]
+    pub fn with_globs(mut self, globs: Vec<String>) -> Self {
+        self.globs = globs;
+        self
     }
 
     #[must_use]
@@ -31,86 +44,64 @@ impl WalkOptions {
         self.languages.is_empty() || self.languages.contains(slug)
     }
 
+    /// Build compiled `ignore::overrides::Override` rules rooted at `root`.
+    pub fn build_overrides(&self, root: &Utf8Path) -> Result<Override, Error> {
+        let mut builder = OverrideBuilder::new(root.as_std_path());
+        for pattern in &self.globs {
+            builder.add(pattern).map_err(|err| Error::InvalidOverride {
+                pattern: pattern.clone(),
+                source: err,
+            })?;
+        }
+        builder.build().map_err(|err| Error::InvalidOverride {
+            pattern: self.globs.join(", "),
+            source: err,
+        })
+    }
+
     fn allows_language(&self, spec: &LanguageSpec) -> bool {
         self.allows_slug(spec.slug())
     }
 }
 
-struct DiscoveredFile<'a> {
-    disk_path: Utf8PathBuf,
-    display_path: Utf8PathBuf,
-    spec: &'a LanguageSpec,
-}
-
-/// Discover and analyze all supported source files under `paths` in parallel.
+/// Discover and analyze all supported source files under `paths` using parallel traversal.
 pub fn analyze_paths(
     paths: &[Utf8PathBuf],
     registry: &LanguageRegistry,
     options: &WalkOptions,
 ) -> Result<RepoReport, Error> {
-    let targets = discover_files(paths, registry, options);
-
-    let file_metrics: Result<Vec<FileMetrics>, Error> = targets
-        .par_iter()
-        .map(|target| {
-            let source =
-                std::fs::read_to_string(&target.disk_path).map_err(|err| Error::ReadFile {
-                    path: target.display_path.clone(),
-                    source: err,
-                })?;
-            analyze_source(&target.display_path, target.spec, &source)
-        })
-        .collect();
-
-    Ok(RepoReport::from_files(file_metrics?, options.tests()))
-}
-
-fn discover_files<'a>(
-    paths: &[Utf8PathBuf],
-    registry: &'a LanguageRegistry,
-    options: &WalkOptions,
-) -> Vec<DiscoveredFile<'a>> {
-    let mut seen: HashSet<Utf8PathBuf> = HashSet::new();
-    let mut files: Vec<DiscoveredFile<'a>> = Vec::new();
+    let collected: Mutex<Vec<Result<FileMetrics, Error>>> = Mutex::new(Vec::new());
 
     for root in paths {
         if root.is_file() {
-            push_if_matched(root, root, registry, options, &mut seen, &mut files);
+            analyze_single_file(root, root, registry, options, &collected);
         } else {
-            discover_directory(root, registry, options, &mut seen, &mut files);
+            analyze_directory_parallel(root, registry, options, &collected)?;
         }
     }
 
-    files.sort_by(|a, b| a.display_path.cmp(&b.display_path));
-    files
-}
+    let raw_results = collected
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-fn discover_directory<'a>(
-    root: &Utf8Path,
-    registry: &'a LanguageRegistry,
-    options: &WalkOptions,
-    seen: &mut HashSet<Utf8PathBuf>,
-    files: &mut Vec<DiscoveredFile<'a>>,
-) {
-    let walker = WalkBuilder::new(root).standard_filters(true).build();
-    for entry in walker.flatten() {
-        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
-            continue;
+    let mut seen: HashSet<Utf8PathBuf> = HashSet::new();
+    let mut files = Vec::with_capacity(raw_results.len());
+    for item in raw_results {
+        let metrics = item?;
+        if seen.insert(metrics.path().to_owned()) {
+            files.push(metrics);
         }
-        let Ok(disk_path) = Utf8PathBuf::from_path_buf(entry.into_path()) else {
-            continue;
-        };
-        push_if_matched(root, &disk_path, registry, options, seen, files);
     }
+
+    Ok(RepoReport::from_files(files, options.tests()))
 }
 
-fn push_if_matched<'a>(
+fn analyze_single_file(
     root: &Utf8Path,
     disk_path: &Utf8Path,
-    registry: &'a LanguageRegistry,
+    registry: &LanguageRegistry,
     options: &WalkOptions,
-    seen: &mut HashSet<Utf8PathBuf>,
-    files: &mut Vec<DiscoveredFile<'a>>,
+    collected: &Mutex<Vec<Result<FileMetrics, Error>>>,
 ) {
     let Some(spec) = registry.for_path(disk_path) else {
         return;
@@ -119,13 +110,54 @@ fn push_if_matched<'a>(
         return;
     }
     let display_path = display_relative_to(root, disk_path);
-    if seen.insert(display_path.clone()) {
-        files.push(DiscoveredFile {
-            disk_path: disk_path.to_owned(),
-            display_path,
-            spec,
-        });
-    }
+    let result = read_and_analyze(disk_path, &display_path, spec);
+    collected
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(result);
+}
+
+fn analyze_directory_parallel(
+    root: &Utf8Path,
+    registry: &LanguageRegistry,
+    options: &WalkOptions,
+    collected: &Mutex<Vec<Result<FileMetrics, Error>>>,
+) -> Result<(), Error> {
+    let overrides = options.build_overrides(root)?;
+    let walker = WalkBuilder::new(root)
+        .standard_filters(true)
+        .overrides(overrides)
+        .build_parallel();
+
+    walker.run(|| {
+        Box::new(move |entry_result| {
+            let Ok(entry) = entry_result else {
+                return WalkState::Continue;
+            };
+            if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+                return WalkState::Continue;
+            }
+            let Ok(disk_path) = Utf8PathBuf::from_path_buf(entry.into_path()) else {
+                return WalkState::Continue;
+            };
+            analyze_single_file(root, &disk_path, registry, options, collected);
+            WalkState::Continue
+        })
+    });
+
+    Ok(())
+}
+
+fn read_and_analyze(
+    disk_path: &Utf8Path,
+    display_path: &Utf8Path,
+    spec: &LanguageSpec,
+) -> Result<FileMetrics, Error> {
+    let bytes = std::fs::read(disk_path).map_err(|err| Error::ReadFile {
+        path: display_path.to_owned(),
+        source: err,
+    })?;
+    analyze_bytes(display_path, spec, &bytes)
 }
 
 fn display_relative_to(root: &Utf8Path, path: &Utf8Path) -> Utf8PathBuf {

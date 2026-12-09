@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use crate::error::Error;
 use crate::lang::{LanguageRegistry, LanguageSpec};
-use crate::metrics::{FunctionKind, FunctionMetrics, MetricKind, TestInclusion, analyze_source};
+use crate::metrics::{FunctionKind, FunctionMetrics, MetricKind, TestInclusion, analyze_bytes};
 use crate::walk::WalkOptions;
 
 /// Lifecycle status of a function in a diff report.
@@ -427,12 +427,20 @@ fn collect_changed_files<'a>(
         }
     }
 
+    let overrides = options.build_overrides(repo_root)?;
     let mut files = Vec::new();
     for (rel_path, kind) in by_path {
         let Some(spec) = registry.for_path(&rel_path) else {
             continue;
         };
         if !options.allows_slug(spec.slug()) {
+            continue;
+        }
+        let is_dir = false;
+        if overrides
+            .matched(rel_path.as_std_path(), is_dir)
+            .is_ignore()
+        {
             continue;
         }
         files.push(ChangedFile {
@@ -454,8 +462,8 @@ fn diff_single_file(
         FileChangeKind::Added => Vec::new(),
         FileChangeKind::Modified | FileChangeKind::Deleted => {
             let spec_arg = format!("{base_ref}:{}", entry.rel_path);
-            let source = run_git(repo_root, &["show", &spec_arg])?;
-            let metrics = analyze_source(&entry.rel_path, entry.spec, &source)?;
+            let source = run_git_bytes(repo_root, &["show", &spec_arg])?;
+            let metrics = analyze_bytes(&entry.rel_path, entry.spec, &source)?;
             filter_functions(metrics.functions(), tests)
         }
     };
@@ -464,11 +472,11 @@ fn diff_single_file(
         FileChangeKind::Deleted => Vec::new(),
         FileChangeKind::Added | FileChangeKind::Modified => {
             let disk_path = repo_root.join(&entry.rel_path);
-            let source = std::fs::read_to_string(&disk_path).map_err(|err| Error::ReadFile {
+            let source = std::fs::read(&disk_path).map_err(|err| Error::ReadFile {
                 path: entry.rel_path.clone(),
                 source: err,
             })?;
-            let metrics = analyze_source(&entry.rel_path, entry.spec, &source)?;
+            let metrics = analyze_bytes(&entry.rel_path, entry.spec, &source)?;
             filter_functions(metrics.functions(), tests)
         }
     };
@@ -652,7 +660,7 @@ fn npath_signed_rank(diff: &FunctionDiff) -> (i8, BigUint) {
     }
 }
 
-fn run_git(dir: &Utf8Path, args: &[&str]) -> Result<String, Error> {
+fn run_git_bytes(dir: &Utf8Path, args: &[&str]) -> Result<Vec<u8>, Error> {
     let output = Command::new("git")
         .arg("-C")
         .arg(dir.as_std_path())
@@ -668,7 +676,12 @@ fn run_git(dir: &Utf8Path, args: &[&str]) -> Result<String, Error> {
         });
     }
 
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    Ok(output.stdout)
+}
+
+fn run_git(dir: &Utf8Path, args: &[&str]) -> Result<String, Error> {
+    let stdout = run_git_bytes(dir, args)?;
+    Ok(String::from_utf8_lossy(&stdout).into_owned())
 }
 
 fn usize_to_i128(value: usize) -> i128 {

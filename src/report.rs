@@ -1,10 +1,14 @@
-use std::io::Write;
+use std::cmp::Ordering;
+use std::io::{IsTerminal, Write};
 
 use num_bigint::BigUint;
 use serde::Serialize;
+use tabwriter::TabWriter;
+use termcolor::{Buffer, Color, ColorSpec, WriteColor};
 
 use crate::diff::{DiffReport, DiffStatus, FunctionDiff, MetricSnapshot};
 use crate::error::Error;
+use crate::lang::{LanguageOrigin, LanguageRegistry};
 use crate::metrics::{
     FileMetrics, FunctionKind, FunctionMetrics, MetricKind, MetricSummary, RepoReport,
     TestInclusion,
@@ -25,6 +29,39 @@ pub enum OutputFormat {
     Json,
 }
 
+/// ANSI color output preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorPreference {
+    Auto,
+    Always,
+    Never,
+}
+
+/// Resolved color state after inspecting TTY and `NO_COLOR`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResolvedColor {
+    Ansi,
+    Plain,
+}
+
+impl ColorPreference {
+    fn resolve(self) -> ResolvedColor {
+        match self {
+            Self::Always => ResolvedColor::Ansi,
+            Self::Never => ResolvedColor::Plain,
+            Self::Auto => {
+                let no_color = std::env::var_os("NO_COLOR").is_some_and(|val| !val.is_empty());
+                let dumb_term = std::env::var_os("TERM").is_some_and(|val| val == "dumb");
+                if !no_color && !dumb_term && std::io::stdout().is_terminal() {
+                    ResolvedColor::Ansi
+                } else {
+                    ResolvedColor::Plain
+                }
+            }
+        }
+    }
+}
+
 /// Rendering options passed to the formatter.
 #[derive(Debug, Clone, Copy)]
 pub struct RenderOptions {
@@ -33,6 +70,7 @@ pub struct RenderOptions {
     sort: MetricKind,
     top: Option<usize>,
     tests: TestInclusion,
+    color: ColorPreference,
 }
 
 impl RenderOptions {
@@ -50,7 +88,14 @@ impl RenderOptions {
             sort,
             top,
             tests,
+            color: ColorPreference::Never,
         }
+    }
+
+    #[must_use]
+    pub const fn with_color(mut self, color: ColorPreference) -> Self {
+        self.color = color;
+        self
     }
 }
 
@@ -62,12 +107,57 @@ pub fn render<W: Write>(
 ) -> Result<(), Error> {
     match options.format {
         OutputFormat::Json => render_json(report, options, writer),
-        OutputFormat::Text => match options.view {
-            ViewMode::Overview => render_overview(report, writer),
-            ViewMode::Files => render_files(report, options, writer),
-            ViewMode::Functions => render_functions(report, options, writer),
-        },
+        OutputFormat::Text => {
+            let color = options.color.resolve();
+            match options.view {
+                ViewMode::Overview => render_overview(report, color, writer),
+                ViewMode::Files => render_files(report, options, color, writer),
+                ViewMode::Functions => render_functions(report, options, color, writer),
+            }
+        }
     }
+}
+
+/// Render a `--diff` report into `writer` as compact text or structured JSON.
+pub fn render_diff<W: Write>(
+    report: &DiffReport,
+    options: RenderOptions,
+    writer: &mut W,
+) -> Result<(), Error> {
+    match options.format {
+        OutputFormat::Json => render_diff_json(report, options, writer),
+        OutputFormat::Text => render_diff_text(report, options, options.color.resolve(), writer),
+    }
+}
+
+/// Render the `--list-languages` table using elastic tab alignment and optional colors.
+pub fn render_languages<W: Write>(
+    registry: &LanguageRegistry,
+    color_pref: ColorPreference,
+    writer: &mut W,
+) -> Result<(), Error> {
+    let color = color_pref.resolve();
+    let mut table = new_buffer(color);
+    write_dim(&mut table, "  language\torigin\tdisplay\textensions\n")?;
+
+    for spec in registry.iter() {
+        let origin = match spec.origin() {
+            LanguageOrigin::Builtin => "builtin",
+            LanguageOrigin::Plugin => "plugin",
+        };
+        let exts = spec
+            .extensions()
+            .iter()
+            .map(|ext| format!(".{ext}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+
+        write!(table, "  ").map_err(Error::Write)?;
+        write_cyan(&mut table, spec.slug())?;
+        writeln!(table, "\t{origin}\t{}\t{exts}", spec.display_name()).map_err(Error::Write)?;
+    }
+
+    flush_aligned_table(&table, writer)
 }
 
 #[derive(Serialize)]
@@ -164,22 +254,35 @@ fn render_json<W: Write>(
     Ok(())
 }
 
-fn render_overview<W: Write>(report: &RepoReport, writer: &mut W) -> Result<(), Error> {
-    render_overview_counts(report, writer)?;
-    render_language_breakdown(report, writer)?;
-    render_complexity_table(report, writer)?;
+fn render_overview<W: Write>(
+    report: &RepoReport,
+    color: ResolvedColor,
+    writer: &mut W,
+) -> Result<(), Error> {
+    render_overview_counts(report, color, writer)?;
+    render_language_breakdown(report, color, writer)?;
+    render_complexity_table(report, color, writer)?;
 
     writeln!(writer).map_err(Error::Write)?;
-    writeln!(
-        writer,
-        "More detail: --files, --functions [PATHS...], --diff [REF], --json"
-    )
-    .map_err(Error::Write)?;
+    let mut hint = new_buffer(color);
+    write_dim(
+        &mut hint,
+        "More detail: --files, --functions [PATHS...], --diff [REF], --json\n",
+    )?;
+    writer.write_all(hint.as_slice()).map_err(Error::Write)?;
     Ok(())
 }
 
-fn render_overview_counts<W: Write>(report: &RepoReport, writer: &mut W) -> Result<(), Error> {
-    writeln!(writer, "Overview").map_err(Error::Write)?;
+fn render_overview_counts<W: Write>(
+    report: &RepoReport,
+    color: ResolvedColor,
+    writer: &mut W,
+) -> Result<(), Error> {
+    let mut header = new_buffer(color);
+    write_heading(&mut header, "Overview\n")?;
+    writer.write_all(header.as_slice()).map_err(Error::Write)?;
+
+    let mut table = new_buffer(color);
     let counts = [
         ("functions", report.functions()),
         ("files", report.files()),
@@ -188,27 +291,27 @@ fn render_overview_counts<W: Write>(report: &RepoReport, writer: &mut W) -> Resu
         ("test lines", report.test_lines()),
     ];
     for (label, value) in counts {
-        writeln!(writer, "  {label:<12} {:>8}", format_commas_usize(value))
-            .map_err(Error::Write)?;
+        writeln!(table, "  {label}\t{}", format_commas_usize(value)).map_err(Error::Write)?;
     }
-    Ok(())
+    flush_aligned_table(&table, writer)
 }
 
-fn render_language_breakdown<W: Write>(report: &RepoReport, writer: &mut W) -> Result<(), Error> {
+fn render_language_breakdown<W: Write>(
+    report: &RepoReport,
+    color: ResolvedColor,
+    writer: &mut W,
+) -> Result<(), Error> {
     if report.languages().len() <= 1 {
         return Ok(());
     }
     writeln!(writer).map_err(Error::Write)?;
-    writeln!(
-        writer,
-        "  {:<12} {:>6} {:>7} {:>9} {:>6}",
-        "language", "files", "fns", "lines", "tests"
-    )
-    .map_err(Error::Write)?;
+
+    let mut table = new_buffer(color);
+    write_dim(&mut table, "  language\tfiles\tfns\tlines\ttests\n")?;
     for lang in report.languages() {
         writeln!(
-            writer,
-            "  {:<12} {:>6} {:>7} {:>9} {:>6}",
+            table,
+            "  {}\t{}\t{}\t{}\t{}",
             lang.display_name(),
             format_commas_usize(lang.files()),
             format_commas_usize(lang.functions()),
@@ -217,12 +320,18 @@ fn render_language_breakdown<W: Write>(report: &RepoReport, writer: &mut W) -> R
         )
         .map_err(Error::Write)?;
     }
-    Ok(())
+    flush_aligned_table(&table, writer)
 }
 
-fn render_complexity_table<W: Write>(report: &RepoReport, writer: &mut W) -> Result<(), Error> {
+fn render_complexity_table<W: Write>(
+    report: &RepoReport,
+    color: ResolvedColor,
+    writer: &mut W,
+) -> Result<(), Error> {
     writeln!(writer).map_err(Error::Write)?;
-    writeln!(writer, "Complexity").map_err(Error::Write)?;
+    let mut header = new_buffer(color);
+    write_heading(&mut header, "Complexity\n")?;
+    writer.write_all(header.as_slice()).map_err(Error::Write)?;
 
     let rows = [
         ("cognitive", report.cognitive()),
@@ -232,19 +341,8 @@ fn render_complexity_table<W: Write>(report: &RepoReport, writer: &mut W) -> Res
         ("exits", report.exits()),
     ];
 
-    let max_fn_width = rows
-        .iter()
-        .filter_map(|(_, summary)| summary.worst_function().map(str::len))
-        .max()
-        .unwrap_or(5)
-        .max(5);
-
-    writeln!(
-        writer,
-        "  {:<12} {:>8} {:>7} {:>9}   {:<max_fn_width$}",
-        "", "total", "avg", "max", "worst",
-    )
-    .map_err(Error::Write)?;
+    let mut table = new_buffer(color);
+    write_dim(&mut table, "  \ttotal\tavg\tmax\tworst\t\n")?;
 
     for (label, summary) in rows {
         let total_str = summary
@@ -253,48 +351,43 @@ fn render_complexity_table<W: Write>(report: &RepoReport, writer: &mut W) -> Res
         let avg_str = format_avg(summary.avg());
         let max_str = format_big_decimal(summary.max());
 
+        write!(table, "  {label}\t{total_str}\t{avg_str}\t{max_str}\t").map_err(Error::Write)?;
         match (
             summary.worst_function(),
             summary.worst_file(),
             summary.worst_line(),
         ) {
             (Some(func), Some(file), Some(line)) => {
-                writeln!(
-                    writer,
-                    "  {label:<12} {total_str:>8} {avg_str:>7} {max_str:>9}   {func:<max_fn_width$}  {file}:{line}",
-                )
-                .map_err(Error::Write)?;
+                write_cyan(&mut table, func)?;
+                write!(table, "\t").map_err(Error::Write)?;
+                write_dim(&mut table, &format!("{file}:{line}\n"))?;
             }
             _ => {
-                writeln!(
-                    writer,
-                    "  {label:<12} {total_str:>8} {avg_str:>7} {max_str:>9}   -",
-                )
-                .map_err(Error::Write)?;
+                writeln!(table, "-\t").map_err(Error::Write)?;
             }
         }
     }
-    Ok(())
+
+    flush_aligned_table(&table, writer)
 }
 
 fn render_files<W: Write>(
     report: &RepoReport,
     options: RenderOptions,
+    color: ResolvedColor,
     writer: &mut W,
 ) -> Result<(), Error> {
     let rows = build_file_rows(report, options);
-
-    writeln!(
-        writer,
-        "  {:>5} {:>5} {:>4} {:>9} {:>5} {:>6} {:>6}  file",
-        "cog", "cyc", "nest", "npath", "exits", "fns", "lines"
-    )
-    .map_err(Error::Write)?;
+    let mut table = new_buffer(color);
+    write_dim(
+        &mut table,
+        "  cog\tcyc\tnest\tnpath\texits\tfns\tlines\tfile\n",
+    )?;
 
     for row in rows {
         writeln!(
-            writer,
-            "  {:>5} {:>5} {:>4} {:>9} {:>5} {:>6} {:>6}  {}",
+            table,
+            "  {}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             format_commas_u64(row.max_cognitive),
             format_commas_u64(row.max_cyclomatic),
             format_commas_u64(row.max_nesting),
@@ -306,12 +399,14 @@ fn render_files<W: Write>(
         )
         .map_err(Error::Write)?;
     }
-    Ok(())
+
+    flush_aligned_table(&table, writer)
 }
 
 fn render_functions<W: Write>(
     report: &RepoReport,
     options: RenderOptions,
+    color: ResolvedColor,
     writer: &mut W,
 ) -> Result<(), Error> {
     let mut funcs = report.sorted_functions(options.tests, options.sort);
@@ -319,45 +414,30 @@ fn render_functions<W: Write>(
         funcs.truncate(limit);
     }
 
-    let max_name_width = funcs
-        .iter()
-        .map(|func| func.name().len())
-        .max()
-        .unwrap_or(8)
-        .clamp(8, 36);
-
-    writeln!(
-        writer,
-        "  {:>5} {:>5} {:>4} {:>9} {:>5} {:>5}  {:<width$}  location",
-        "cog",
-        "cyc",
-        "nest",
-        "npath",
-        "exits",
-        "lines",
-        "function",
-        width = max_name_width,
-    )
-    .map_err(Error::Write)?;
+    let mut table = new_buffer(color);
+    write_dim(
+        &mut table,
+        "  cog\tcyc\tnest\tnpath\texits\tlines\tfunction\tlocation\n",
+    )?;
 
     for func in funcs {
-        writeln!(
-            writer,
-            "  {:>5} {:>5} {:>4} {:>9} {:>5} {:>5}  {:<width$}  {}:{}",
+        write!(
+            table,
+            "  {}\t{}\t{}\t{}\t{}\t{}\t",
             format_commas_u64(func.cognitive()),
             format_commas_u64(func.cyclomatic()),
             format_commas_u64(func.nesting()),
             format_big_decimal(&func.npath().to_string()),
             format_commas_u64(func.exits()),
             format_commas_usize(func.lines()),
-            func.name(),
-            func.file(),
-            func.line(),
-            width = max_name_width,
         )
         .map_err(Error::Write)?;
+        write_cyan(&mut table, func.name())?;
+        write!(table, "\t").map_err(Error::Write)?;
+        write_dim(&mut table, &format!("{}:{}\n", func.file(), func.line()))?;
     }
-    Ok(())
+
+    flush_aligned_table(&table, writer)
 }
 
 fn build_file_rows(report: &RepoReport, options: RenderOptions) -> Vec<FileRow> {
@@ -434,18 +514,6 @@ fn summarize_file_row(file: &FileMetrics, tests: TestInclusion) -> (FileRow, Big
     (row, max_npath)
 }
 
-/// Render a `--diff` report into `writer` as compact text or structured JSON.
-pub fn render_diff<W: Write>(
-    report: &DiffReport,
-    options: RenderOptions,
-    writer: &mut W,
-) -> Result<(), Error> {
-    match options.format {
-        OutputFormat::Json => render_diff_json(report, options, writer),
-        OutputFormat::Text => render_diff_text(report, options, writer),
-    }
-}
-
 #[derive(Serialize)]
 struct DiffJsonEnvelope<'a> {
     schema_version: u32,
@@ -477,6 +545,7 @@ fn render_diff_json<W: Write>(
 fn render_diff_text<W: Write>(
     report: &DiffReport,
     options: RenderOptions,
+    color: ResolvedColor,
     writer: &mut W,
 ) -> Result<(), Error> {
     let summary = report.summary();
@@ -491,93 +560,166 @@ fn render_diff_text<W: Write>(
         return Ok(());
     }
 
+    let mut header = new_buffer(color);
+    write_heading(
+        &mut header,
+        &format!(
+            "Diff vs {} ({} files, {} functions)\n",
+            report.base_ref(),
+            format_commas_usize(summary.files_changed()),
+            format_commas_usize(total_fns),
+        ),
+    )?;
     writeln!(
-        writer,
-        "Diff vs {} ({} files, {} functions)",
-        report.base_ref(),
-        format_commas_usize(summary.files_changed()),
-        format_commas_usize(total_fns),
-    )
-    .map_err(Error::Write)?;
-    writeln!(
-        writer,
+        header,
         "  added: {} · changed: {} · removed: {}",
         summary.added(),
         summary.changed(),
         summary.removed(),
     )
     .map_err(Error::Write)?;
-    writeln!(
-        writer,
-        "  cognitive: +{} / -{} (net {})   cyclomatic: +{} / -{} (net {})",
+    write!(
+        header,
+        "  cognitive: +{} / -{} (net ",
         summary.cognitive_added(),
         summary.cognitive_removed(),
-        format_signed(summary.cognitive_net()),
-        summary.cyclomatic_added(),
-        summary.cyclomatic_removed(),
-        format_signed(summary.cyclomatic_net()),
     )
     .map_err(Error::Write)?;
-    writeln!(writer).map_err(Error::Write)?;
+    write_signed_delta(&mut header, summary.cognitive_net())?;
+    write!(
+        header,
+        ")   cyclomatic: +{} / -{} (net ",
+        summary.cyclomatic_added(),
+        summary.cyclomatic_removed(),
+    )
+    .map_err(Error::Write)?;
+    write_signed_delta(&mut header, summary.cyclomatic_net())?;
+    writeln!(header, ")\n").map_err(Error::Write)?;
+    writer.write_all(header.as_slice()).map_err(Error::Write)?;
 
     let mut funcs = report.sorted_functions(options.sort);
     if let Some(limit) = options.top {
         funcs.truncate(limit);
     }
 
-    let max_name_width = funcs
-        .iter()
-        .map(|f| f.name().len())
-        .max()
-        .unwrap_or(8)
-        .clamp(8, 36);
-
-    writeln!(
-        writer,
-        "  {:<8} {:>12} {:>12} {:>9} {:>11} {:>8}  {:<max_name_width$}  location",
-        "status", "cog", "cyc", "nest", "npath", "lines", "function",
-    )
-    .map_err(Error::Write)?;
+    let mut table = new_buffer(color);
+    write_dim(
+        &mut table,
+        "  status\tcog\tcyc\tnest\tnpath\tlines\tfunction\tlocation\n",
+    )?;
 
     for diff in funcs {
-        let status = match diff.status() {
-            DiffStatus::Added => "added",
-            DiffStatus::Changed => "changed",
-            DiffStatus::Removed => "removed",
-        };
-        let cog = format_u64_cell(
-            diff.before().map(MetricSnapshot::cognitive),
-            diff.after().map(MetricSnapshot::cognitive),
-            diff.cognitive_delta(),
-        );
-        let cyc = format_u64_cell(
-            diff.before().map(MetricSnapshot::cyclomatic),
-            diff.after().map(MetricSnapshot::cyclomatic),
-            diff.cyclomatic_delta(),
-        );
-        let nest = format_u64_cell(
-            diff.before().map(MetricSnapshot::nesting),
-            diff.after().map(MetricSnapshot::nesting),
-            diff.nesting_delta(),
-        );
-        let npath = format_npath_cell(
-            diff.before().map(MetricSnapshot::npath),
-            diff.after().map(MetricSnapshot::npath),
-        );
-        let lines = format_lines_cell(
-            diff.before().map(MetricSnapshot::lines),
-            diff.after().map(MetricSnapshot::lines),
-        );
-        writeln!(
-            writer,
-            "  {status:<8} {cog:>12} {cyc:>12} {nest:>9} {npath:>11} {lines:>8}  {:<max_name_width$}  {}:{}",
-            diff.name(),
-            diff.file(),
-            diff.display_line(),
-        )
-        .map_err(Error::Write)?;
+        write_diff_row(&mut table, diff)?;
     }
 
+    flush_aligned_table(&table, writer)
+}
+
+fn write_diff_row(table: &mut Buffer, diff: &FunctionDiff) -> Result<(), Error> {
+    let status = match diff.status() {
+        DiffStatus::Added => "added",
+        DiffStatus::Changed => "changed",
+        DiffStatus::Removed => "removed",
+    };
+    let cog = format_u64_cell(
+        diff.before().map(MetricSnapshot::cognitive),
+        diff.after().map(MetricSnapshot::cognitive),
+        diff.cognitive_delta(),
+    );
+    let cyc = format_u64_cell(
+        diff.before().map(MetricSnapshot::cyclomatic),
+        diff.after().map(MetricSnapshot::cyclomatic),
+        diff.cyclomatic_delta(),
+    );
+    let nest = format_u64_cell(
+        diff.before().map(MetricSnapshot::nesting),
+        diff.after().map(MetricSnapshot::nesting),
+        diff.nesting_delta(),
+    );
+    let npath = format_npath_cell(
+        diff.before().map(MetricSnapshot::npath),
+        diff.after().map(MetricSnapshot::npath),
+    );
+    let lines = format_lines_cell(
+        diff.before().map(MetricSnapshot::lines),
+        diff.after().map(MetricSnapshot::lines),
+    );
+
+    write!(table, "  {status}\t").map_err(Error::Write)?;
+    write_delta_colored(table, &cog, diff.cognitive_delta())?;
+    write!(table, "\t").map_err(Error::Write)?;
+    write_delta_colored(table, &cyc, diff.cyclomatic_delta())?;
+    write!(table, "\t").map_err(Error::Write)?;
+    write_delta_colored(table, &nest, diff.nesting_delta())?;
+    write!(table, "\t{npath}\t{lines}\t").map_err(Error::Write)?;
+    write_cyan(table, diff.name())?;
+    write!(table, "\t").map_err(Error::Write)?;
+    write_dim(table, &format!("{}:{}\n", diff.file(), diff.display_line()))?;
+    Ok(())
+}
+
+fn new_buffer(color: ResolvedColor) -> Buffer {
+    match color {
+        ResolvedColor::Ansi => Buffer::ansi(),
+        ResolvedColor::Plain => Buffer::no_color(),
+    }
+}
+
+fn flush_aligned_table<W: Write>(buffer: &Buffer, writer: &mut W) -> Result<(), Error> {
+    let mut tw = TabWriter::new(Vec::new()).padding(2).ansi(true);
+    tw.write_all(buffer.as_slice()).map_err(Error::Write)?;
+    tw.flush().map_err(Error::Write)?;
+    let aligned = tw
+        .into_inner()
+        .map_err(|err| Error::Write(std::io::Error::new(err.error().kind(), err.to_string())))?;
+    writer.write_all(&aligned).map_err(Error::Write)?;
+    Ok(())
+}
+
+fn write_heading(buf: &mut Buffer, text: &str) -> Result<(), Error> {
+    let mut spec = ColorSpec::new();
+    spec.set_fg(Some(Color::Magenta)).set_bold(true);
+    write_styled(buf, &spec, text)
+}
+
+fn write_cyan(buf: &mut Buffer, text: &str) -> Result<(), Error> {
+    let mut spec = ColorSpec::new();
+    spec.set_fg(Some(Color::Cyan));
+    write_styled(buf, &spec, text)
+}
+
+fn write_dim(buf: &mut Buffer, text: &str) -> Result<(), Error> {
+    let mut spec = ColorSpec::new();
+    spec.set_dimmed(true);
+    write_styled(buf, &spec, text)
+}
+
+fn write_signed_delta(buf: &mut Buffer, delta: i128) -> Result<(), Error> {
+    let text = format_signed(delta);
+    write_delta_colored(buf, &text, delta)
+}
+
+fn write_delta_colored(buf: &mut Buffer, text: &str, delta: i128) -> Result<(), Error> {
+    let mut spec = ColorSpec::new();
+    match delta.cmp(&0) {
+        Ordering::Greater => {
+            spec.set_fg(Some(Color::Red));
+        }
+        Ordering::Less => {
+            spec.set_fg(Some(Color::Green));
+        }
+        Ordering::Equal => {
+            write!(buf, "{text}").map_err(Error::Write)?;
+            return Ok(());
+        }
+    }
+    write_styled(buf, &spec, text)
+}
+
+fn write_styled(buf: &mut Buffer, spec: &ColorSpec, text: &str) -> Result<(), Error> {
+    buf.set_color(spec).map_err(Error::Write)?;
+    buf.write_all(text.as_bytes()).map_err(Error::Write)?;
+    buf.reset().map_err(Error::Write)?;
     Ok(())
 }
 

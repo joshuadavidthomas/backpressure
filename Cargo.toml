@@ -13,6 +13,7 @@ name = "bp"
 path = "src/main.rs"
 
 [dependencies]
+bstr = "1.14"
 camino = { version = "1.2", features = ["serde1"] }
 clap = { version = "4.6", features = ["derive"] }
 globset = "0.4"
@@ -22,6 +23,8 @@ num-bigint = { version = "0.5", features = ["serde"] }
 rayon = "1.12"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+tabwriter = { version = "1.4", features = ["ansi_formatting"] }
+termcolor = "1.4"
 thiserror = "2.0"
 toml = "1.2"
 tree-sitter = "0.27"

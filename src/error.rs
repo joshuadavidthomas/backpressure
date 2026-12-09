@@ -61,6 +61,13 @@ pub enum Error {
         source: globset::Error,
     },
 
+    #[error("invalid path glob override `{pattern}`: {source}")]
+    InvalidOverride {
+        pattern: String,
+        #[source]
+        source: ignore::Error,
+    },
+
     #[error("failed to configure parser for `{language}`: {source}")]
     LanguageSetup {
         language: String,

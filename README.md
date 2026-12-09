@@ -48,10 +48,17 @@ bp --files
 bp --functions
 bp --functions src/metrics.rs --sort cognitive --top 20
 
+# Filter with ripgrep-style globs or excludes
+bp --exclude 'vendor/**' --exclude 'generated/**'
+bp -g 'src/**' --functions
+
 # Per-function before/after complexity deltas against git
 bp --diff
 bp --diff main --top 20
 bp --diff --json
+
+# Control ANSI color output (auto disables color when piped or NO_COLOR is set)
+bp --color never
 
 # Machine-readable JSON for agents
 bp --json

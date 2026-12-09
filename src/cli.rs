@@ -5,7 +5,7 @@ use clap::{ArgAction, Parser, ValueEnum};
 
 use crate::lang::LanguageRegistry;
 use crate::metrics::{MetricKind, TestInclusion};
-use crate::report::{OutputFormat, RenderOptions, ViewMode};
+use crate::report::{ColorPreference, OutputFormat, RenderOptions, ViewMode};
 use crate::walk::WalkOptions;
 
 /// Top-level command mode requested by the CLI flags.
@@ -50,11 +50,11 @@ pub struct Cli {
     #[arg(long, action = ArgAction::Count, conflicts_with = "files")]
     functions: u8,
 
-    /// Sort key for --files and --functions views.
+    /// Sort key for --files, --functions, and --diff views.
     #[arg(long, value_enum, default_value_t = SortKey::Cognitive)]
     sort: SortKey,
 
-    /// Limit number of rows shown in --files and --functions views.
+    /// Limit number of rows shown in --files, --functions, and --diff views.
     #[arg(long, value_name = "N")]
     top: Option<usize>,
 
@@ -62,9 +62,21 @@ pub struct Cli {
     #[arg(long = "lang", value_name = "LANG", value_delimiter = ',')]
     languages: Vec<String>,
 
+    /// Include or exclude files using ripgrep-style globs (prefix with `!` to exclude).
+    #[arg(short = 'g', long = "glob", value_name = "GLOB")]
+    globs: Vec<String>,
+
+    /// Exclude files matching a glob pattern (shorthand for `--glob '!PATTERN'`).
+    #[arg(long = "exclude", value_name = "GLOB")]
+    excludes: Vec<String>,
+
     /// Include test functions in complexity calculations.
     #[arg(long, action = ArgAction::Count)]
     include_tests: u8,
+
+    /// Control ANSI color output.
+    #[arg(long, value_enum, default_value_t = ColorArg::Auto)]
+    color: ColorArg,
 
     /// Output machine-readable JSON.
     #[arg(long, action = ArgAction::Count)]
@@ -94,6 +106,23 @@ impl From<SortKey> for MetricKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum ColorArg {
+    Auto,
+    Always,
+    Never,
+}
+
+impl From<ColorArg> for ColorPreference {
+    fn from(arg: ColorArg) -> Self {
+        match arg {
+            ColorArg::Auto => Self::Auto,
+            ColorArg::Always => Self::Always,
+            ColorArg::Never => Self::Never,
+        }
+    }
+}
+
 impl Cli {
     /// Whether the user requested `--list-languages`, `--diff`, or standard analysis.
     #[must_use]
@@ -111,6 +140,12 @@ impl Cli {
     #[must_use]
     pub fn config_path(&self) -> Option<&Utf8Path> {
         self.config.as_deref()
+    }
+
+    /// Requested color preference.
+    #[must_use]
+    pub fn color_preference(&self) -> ColorPreference {
+        self.color.into()
     }
 
     /// Target paths to scan (defaults to `.`).
@@ -146,7 +181,16 @@ impl Cli {
             TestInclusion::Exclude
         };
 
-        Ok(WalkOptions::new(selected, tests))
+        let mut globs = self.globs.clone();
+        for exclude in &self.excludes {
+            if exclude.starts_with('!') {
+                globs.push(exclude.clone());
+            } else {
+                globs.push(format!("!{exclude}"));
+            }
+        }
+
+        Ok(WalkOptions::new(selected, tests).with_globs(globs))
     }
 
     /// Build output rendering options.
@@ -173,5 +217,6 @@ impl Cli {
         };
 
         RenderOptions::new(view, format, self.sort.into(), self.top, tests)
+            .with_color(self.color.into())
     }
 }

@@ -1,12 +1,16 @@
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
-use camino::Utf8Path;
+use camino::{Utf8Path, Utf8PathBuf};
 use num_bigint::BigUint;
 
 use backpressure::config::apply_config_file;
 use backpressure::lang::{LanguageRegistry, LanguageSpec};
-use backpressure::metrics::{FileMetrics, MetricKind, RepoReport, TestInclusion, analyze_source};
-use backpressure::report::{OutputFormat, RenderOptions, ViewMode, render};
+use backpressure::metrics::{
+    FileMetrics, MetricKind, RepoReport, TestInclusion, analyze_bytes, analyze_source,
+};
+use backpressure::report::{ColorPreference, OutputFormat, RenderOptions, ViewMode, render};
+use backpressure::walk::{WalkOptions, analyze_paths};
 
 #[expect(clippy::expect_used, reason = "Integration test helper")]
 fn builtins() -> LanguageRegistry {
@@ -498,4 +502,85 @@ fn alpha(x: i32) -> i32 {
     assert_eq!(parsed["schema_version"], 1);
     assert_eq!(parsed["functions"][0]["name"], "alpha");
     assert_eq!(parsed["functions"][0]["cognitive"], 3);
+}
+
+#[test]
+fn non_utf8_source_bytes_parse_cleanly() {
+    let registry = builtins();
+    let spec = registry.get("python").expect("python builtin");
+    // Latin-1 comment byte 0xe9 ("café") is invalid UTF-8 but valid raw source bytes.
+    let bytes = b"# caf\xe9\ndef check(x):\n    if x > 0:\n        return 1\n    return 0\n";
+    let file = analyze_bytes(Utf8Path::new("legacy.py"), spec, bytes).expect("parse bytes");
+    assert_eq!(file.functions().len(), 1);
+    assert_eq!(file.functions()[0].name(), "check");
+    assert_eq!(file.functions()[0].cognitive(), 1);
+    assert_eq!(file.lines(), 5);
+}
+
+#[test]
+fn parallel_walk_respects_exclude_glob_overrides() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src_dir = dir.path().join("src");
+    let vendor_dir = dir.path().join("vendor");
+    std::fs::create_dir_all(&src_dir).expect("mkdir src");
+    std::fs::create_dir_all(&vendor_dir).expect("mkdir vendor");
+
+    std::fs::write(src_dir.join("keep.rs"), "fn kept(x: i32) -> i32 { x }\n").expect("write");
+    std::fs::write(
+        vendor_dir.join("skip.rs"),
+        "fn skipped(x: i32) -> i32 { if x > 0 { 1 } else { 0 } }\n",
+    )
+    .expect("write");
+
+    let registry = builtins();
+    let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 path");
+    let options = WalkOptions::new(HashSet::new(), TestInclusion::Exclude)
+        .with_globs(vec![String::from("!vendor/**")]);
+
+    let report = analyze_paths(&[root], &registry, &options).expect("walk");
+    assert_eq!(report.files(), 1);
+    assert_eq!(report.functions(), 1);
+    assert_eq!(report.cognitive().worst_function(), Some("kept"));
+}
+
+#[test]
+fn color_preference_controls_ansi_escape_sequences() {
+    let file = analyze(
+        "src/a.rs",
+        "rust",
+        "fn alpha(x: i32) -> i32 { if x > 0 { 1 } else { 0 } }",
+    );
+    let report = RepoReport::from_files(vec![file], TestInclusion::Exclude);
+
+    let mut plain = Vec::new();
+    render(
+        &report,
+        RenderOptions::new(
+            ViewMode::Overview,
+            OutputFormat::Text,
+            MetricKind::Cognitive,
+            None,
+            TestInclusion::Exclude,
+        )
+        .with_color(ColorPreference::Never),
+        &mut plain,
+    )
+    .expect("plain render");
+    assert!(!String::from_utf8_lossy(&plain).contains('\x1b'));
+
+    let mut colored = Vec::new();
+    render(
+        &report,
+        RenderOptions::new(
+            ViewMode::Overview,
+            OutputFormat::Text,
+            MetricKind::Cognitive,
+            None,
+            TestInclusion::Exclude,
+        )
+        .with_color(ColorPreference::Always),
+        &mut colored,
+    )
+    .expect("ansi render");
+    assert!(String::from_utf8_lossy(&colored).contains('\x1b'));
 }
