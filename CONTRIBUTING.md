@@ -49,6 +49,6 @@ bp lang add ./my-lang
 You can also point `.bp.toml` directly at a prebuilt `.dylib`/`.so` and `.scm` file without installing a pack (see `README.md`).
 
 ### Adding to the Official Pack Catalog
-1. Add `langs/<name>/pack.toml` (with a pinned Tree-sitter grammar `repo` + `rev`) and `langs/<name>/<name>.scm`.
-2. Add the pack entry to `langs/catalog.toml`.
-3. Add golden metric tests in `tests/metrics.rs` (nested vs. flattened cognitive complexity, `else if` chains, test detection) and verify `just check` and `bp lang add ./langs/<name>`.
+1. Add `langs/<name>/pack.toml` (pinned to a tag or full commit SHA with committed `src/parser.c`) and `langs/<name>/<name>.scm`.
+2. Add the pack entry to `langs/catalog.toml` and update the table in `README.md`.
+3. Run `just check` (which compiles, ABI-checks, query-validates, and property-fuzzes every pack in `langs/catalog.toml`) and verify `bp --functions` on representative sample code for the language.
