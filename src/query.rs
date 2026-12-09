@@ -1,7 +1,12 @@
 use std::cell::RefCell;
 
-use rustc_hash::{FxHashMap, FxHashSet};
-use tree_sitter::{Node, Query, QueryCursor, StreamingIterator, Tree};
+use rustc_hash::FxHashMap;
+use rustc_hash::FxHashSet;
+use tree_sitter::Node;
+use tree_sitter::Query;
+use tree_sitter::QueryCursor;
+use tree_sitter::StreamingIterator;
+use tree_sitter::Tree;
 
 use crate::lang::LanguageSpec;
 

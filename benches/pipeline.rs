@@ -1,14 +1,22 @@
 use std::fmt::Write as _;
 
-use camino::Utf8Path;
-use divan::counter::BytesCount;
-use divan::{AllocProfiler, Bencher, black_box};
-use tree_sitter::Parser;
-
 use backpressure::lang::LanguageRegistry;
-use backpressure::metrics::{MetricKind, RepoReport, TestInclusion, analyze_bytes};
+use backpressure::metrics::MetricKind;
+use backpressure::metrics::RepoReport;
+use backpressure::metrics::TestInclusion;
+use backpressure::metrics::analyze_bytes;
 use backpressure::query::QueryIndex;
-use backpressure::report::{ColorPreference, OutputFormat, RenderOptions, ViewMode, render};
+use backpressure::report::ColorPreference;
+use backpressure::report::OutputFormat;
+use backpressure::report::RenderOptions;
+use backpressure::report::ViewMode;
+use backpressure::report::render;
+use camino::Utf8Path;
+use divan::AllocProfiler;
+use divan::Bencher;
+use divan::black_box;
+use divan::counter::BytesCount;
+use tree_sitter::Parser;
 
 #[global_allocator]
 static ALLOC: AllocProfiler = AllocProfiler::system();

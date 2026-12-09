@@ -7,11 +7,15 @@ use bstr::ByteSlice;
 use camino::Utf8Path;
 use num_bigint::BigUint;
 use serde::Serialize;
-use tree_sitter::{Node, Parser};
+use tree_sitter::Node;
+use tree_sitter::Parser;
 
 use crate::error::Error;
-use crate::lang::{FileRole, LanguageSpec};
-use crate::query::{ControlRole, LogicalOp, QueryIndex};
+use crate::lang::FileRole;
+use crate::lang::LanguageSpec;
+use crate::query::ControlRole;
+use crate::query::LogicalOp;
+use crate::query::QueryIndex;
 
 struct CachedParser {
     language: Option<tree_sitter::Language>,

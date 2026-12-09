@@ -1,5 +1,8 @@
 use crate::error::Error;
-use crate::lang::{LanguageDefinition, LanguageOrigin, LanguageRegistry, LanguageSpec};
+use crate::lang::LanguageDefinition;
+use crate::lang::LanguageOrigin;
+use crate::lang::LanguageRegistry;
+use crate::lang::LanguageSpec;
 
 /// Register all first-party built-in languages.
 pub fn register_all(registry: &mut LanguageRegistry) -> Result<(), Error> {

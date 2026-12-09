@@ -1,11 +1,15 @@
 use std::collections::BTreeMap;
 
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8Path;
+use camino::Utf8PathBuf;
 use serde::Deserialize;
 
 use crate::error::Error;
+use crate::lang::LanguageDefinition;
+use crate::lang::LanguageOrigin;
+use crate::lang::LanguageRegistry;
+use crate::lang::LanguageSpec;
 use crate::lang::dynamic::load_grammar;
-use crate::lang::{LanguageDefinition, LanguageOrigin, LanguageRegistry, LanguageSpec};
 
 /// Default project-local config file name.
 pub const PROJECT_CONFIG_FILE: &str = ".bp.toml";

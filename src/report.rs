@@ -1,20 +1,31 @@
 use std::cmp::Ordering;
 use std::fmt;
-use std::io::{IsTerminal, Write};
+use std::io::IsTerminal;
+use std::io::Write;
 
 use camino::Utf8Path;
 use num_bigint::BigUint;
 use serde::Serialize;
 use tabwriter::TabWriter;
-use termcolor::{Buffer, Color, ColorSpec, WriteColor};
+use termcolor::Buffer;
+use termcolor::Color;
+use termcolor::ColorSpec;
+use termcolor::WriteColor;
 
-use crate::diff::{DiffReport, DiffStatus, FunctionDiff, MetricSnapshot};
+use crate::diff::DiffReport;
+use crate::diff::DiffStatus;
+use crate::diff::FunctionDiff;
+use crate::diff::MetricSnapshot;
 use crate::error::Error;
-use crate::lang::{LanguageOrigin, LanguageRegistry};
-use crate::metrics::{
-    FileMetrics, FunctionKind, FunctionMetrics, MetricKind, MetricSummary, RepoReport,
-    TestInclusion,
-};
+use crate::lang::LanguageOrigin;
+use crate::lang::LanguageRegistry;
+use crate::metrics::FileMetrics;
+use crate::metrics::FunctionKind;
+use crate::metrics::FunctionMetrics;
+use crate::metrics::MetricKind;
+use crate::metrics::MetricSummary;
+use crate::metrics::RepoReport;
+use crate::metrics::TestInclusion;
 
 /// Which report view to render.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

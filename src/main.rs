@@ -1,15 +1,19 @@
-use std::io::{BufWriter, Write};
+use std::io::BufWriter;
+use std::io::Write;
 use std::process::ExitCode;
 
-use camino::{Utf8Path, Utf8PathBuf};
-use clap::Parser;
-
-use backpressure::cli::{Cli, CommandMode};
+use backpressure::cli::Cli;
+use backpressure::cli::CommandMode;
 use backpressure::config::load_registry;
 use backpressure::diff::analyze_diff;
 use backpressure::lang::LanguageRegistry;
-use backpressure::report::{render, render_diff, render_languages};
+use backpressure::report::render;
+use backpressure::report::render_diff;
+use backpressure::report::render_languages;
 use backpressure::walk::analyze_paths;
+use camino::Utf8Path;
+use camino::Utf8PathBuf;
+use clap::Parser;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();

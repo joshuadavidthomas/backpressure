@@ -1,13 +1,18 @@
 pub mod builtin;
 pub mod dynamic;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use camino::Utf8Path;
-use globset::{Glob, GlobSet, GlobSetBuilder};
+use globset::Glob;
+use globset::GlobSet;
+use globset::GlobSetBuilder;
 use libloading::Library;
-use tree_sitter::{Language, Parser, Query};
+use tree_sitter::Language;
+use tree_sitter::Parser;
+use tree_sitter::Query;
 
 use crate::error::Error;
 use crate::query::CaptureKind;

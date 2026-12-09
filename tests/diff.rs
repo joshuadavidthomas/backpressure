@@ -1,13 +1,17 @@
 use std::collections::HashSet;
 use std::process::Command;
 
-use camino::Utf8PathBuf;
-
-use backpressure::diff::{DiffStatus, analyze_diff};
+use backpressure::diff::DiffStatus;
+use backpressure::diff::analyze_diff;
 use backpressure::lang::LanguageRegistry;
-use backpressure::metrics::{MetricKind, TestInclusion};
-use backpressure::report::{OutputFormat, RenderOptions, ViewMode, render_diff};
+use backpressure::metrics::MetricKind;
+use backpressure::metrics::TestInclusion;
+use backpressure::report::OutputFormat;
+use backpressure::report::RenderOptions;
+use backpressure::report::ViewMode;
+use backpressure::report::render_diff;
 use backpressure::walk::WalkOptions;
+use camino::Utf8PathBuf;
 
 #[expect(clippy::expect_used, reason = "Integration test helper")]
 fn git(dir: &std::path::Path, args: &[&str]) {

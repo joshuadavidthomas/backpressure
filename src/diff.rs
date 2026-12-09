@@ -1,15 +1,22 @@
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::process::Command;
 
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8Path;
+use camino::Utf8PathBuf;
 use num_bigint::BigUint;
 use rayon::prelude::*;
 use serde::Serialize;
 
 use crate::error::Error;
-use crate::lang::{LanguageRegistry, LanguageSpec};
-use crate::metrics::{FunctionKind, FunctionMetrics, MetricKind, TestInclusion, analyze_bytes};
+use crate::lang::LanguageRegistry;
+use crate::lang::LanguageSpec;
+use crate::metrics::FunctionKind;
+use crate::metrics::FunctionMetrics;
+use crate::metrics::MetricKind;
+use crate::metrics::TestInclusion;
+use crate::metrics::analyze_bytes;
 use crate::walk::WalkOptions;
 
 /// Lifecycle status of a function in a diff report.

@@ -1,11 +1,18 @@
 use std::collections::HashSet;
 
-use camino::{Utf8Path, Utf8PathBuf};
-use clap::{ArgAction, Parser, ValueEnum};
+use camino::Utf8Path;
+use camino::Utf8PathBuf;
+use clap::ArgAction;
+use clap::Parser;
+use clap::ValueEnum;
 
 use crate::lang::LanguageRegistry;
-use crate::metrics::{MetricKind, TestInclusion};
-use crate::report::{ColorPreference, OutputFormat, RenderOptions, ViewMode};
+use crate::metrics::MetricKind;
+use crate::metrics::TestInclusion;
+use crate::report::ColorPreference;
+use crate::report::OutputFormat;
+use crate::report::RenderOptions;
+use crate::report::ViewMode;
 use crate::walk::WalkOptions;
 
 /// Top-level command mode requested by the CLI flags.

@@ -1,13 +1,20 @@
 use std::collections::HashSet;
 use std::sync::Mutex;
 
-use camino::{Utf8Path, Utf8PathBuf};
-use ignore::overrides::{Override, OverrideBuilder};
-use ignore::{WalkBuilder, WalkState};
+use camino::Utf8Path;
+use camino::Utf8PathBuf;
+use ignore::WalkBuilder;
+use ignore::WalkState;
+use ignore::overrides::Override;
+use ignore::overrides::OverrideBuilder;
 
 use crate::error::Error;
-use crate::lang::{LanguageRegistry, LanguageSpec};
-use crate::metrics::{FileMetrics, RepoReport, TestInclusion, analyze_bytes};
+use crate::lang::LanguageRegistry;
+use crate::lang::LanguageSpec;
+use crate::metrics::FileMetrics;
+use crate::metrics::RepoReport;
+use crate::metrics::TestInclusion;
+use crate::metrics::analyze_bytes;
 
 /// Options controlling file discovery, glob overrides, and test filtering.
 #[derive(Debug, Clone)]

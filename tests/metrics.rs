@@ -1,16 +1,25 @@
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
-use camino::{Utf8Path, Utf8PathBuf};
-use num_bigint::BigUint;
-
 use backpressure::config::apply_config_file;
-use backpressure::lang::{LanguageRegistry, LanguageSpec};
-use backpressure::metrics::{
-    FileMetrics, MetricKind, RepoReport, TestInclusion, analyze_bytes, analyze_source,
-};
-use backpressure::report::{ColorPreference, OutputFormat, RenderOptions, ViewMode, render};
-use backpressure::walk::{WalkOptions, analyze_paths};
+use backpressure::lang::LanguageRegistry;
+use backpressure::lang::LanguageSpec;
+use backpressure::metrics::FileMetrics;
+use backpressure::metrics::MetricKind;
+use backpressure::metrics::RepoReport;
+use backpressure::metrics::TestInclusion;
+use backpressure::metrics::analyze_bytes;
+use backpressure::metrics::analyze_source;
+use backpressure::report::ColorPreference;
+use backpressure::report::OutputFormat;
+use backpressure::report::RenderOptions;
+use backpressure::report::ViewMode;
+use backpressure::report::render;
+use backpressure::walk::WalkOptions;
+use backpressure::walk::analyze_paths;
+use camino::Utf8Path;
+use camino::Utf8PathBuf;
+use num_bigint::BigUint;
 
 #[expect(clippy::expect_used, reason = "Integration test helper")]
 fn builtins() -> LanguageRegistry {
