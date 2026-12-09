@@ -17,7 +17,7 @@ use crate::fs::rename_with_retry;
 use crate::fs::rm_pack_dir;
 use crate::fs::rm_rf;
 use crate::fs::write_atomic;
-use crate::lang::dynamic::load_grammar;
+use crate::lang::load_grammar;
 use crate::pack::CURRENT_RECEIPT_SCHEMA;
 use crate::pack::Catalog;
 use crate::pack::GrammarBuildSpec;

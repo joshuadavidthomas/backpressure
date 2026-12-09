@@ -10,7 +10,7 @@ use crate::lang::LanguageDefinition;
 use crate::lang::LanguageOrigin;
 use crate::lang::LanguageRegistry;
 use crate::lang::LanguageSpec;
-use crate::lang::dynamic::load_grammar;
+use crate::lang::load_grammar;
 use crate::pack::load_installed_packs;
 use crate::pack::packs_dir;
 
