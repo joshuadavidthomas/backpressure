@@ -8,6 +8,8 @@ use camino::Utf8PathBuf;
 use num_bigint::BigUint;
 use rayon::prelude::*;
 use serde::Serialize;
+use serde::Serializer;
+use serde::ser::SerializeStruct;
 
 use crate::error::Error;
 use crate::lang::LanguageRegistry;
@@ -19,15 +21,6 @@ use crate::metrics::TestInclusion;
 use crate::metrics::analyze_bytes;
 use crate::walk::WalkOptions;
 
-/// Lifecycle status of a function in a diff report.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum DiffStatus {
-    Added,
-    Changed,
-    Removed,
-}
-
 /// Snapshot of a single function's metrics on one side of a diff.
 #[derive(Debug, Clone, Serialize)]
 pub struct MetricSnapshot {
@@ -36,7 +29,8 @@ pub struct MetricSnapshot {
     cognitive: u64,
     cyclomatic: u64,
     nesting: u64,
-    npath: String,
+    #[serde(serialize_with = "serialize_npath_string")]
+    npath: BigUint,
     exits: u64,
 }
 
@@ -48,7 +42,7 @@ impl MetricSnapshot {
             cognitive: func.cognitive(),
             cyclomatic: func.cyclomatic(),
             nesting: func.nesting(),
-            npath: func.npath().to_string(),
+            npath: func.npath().clone(),
             exits: func.exits(),
         }
     }
@@ -79,7 +73,7 @@ impl MetricSnapshot {
     }
 
     #[must_use]
-    pub fn npath(&self) -> &str {
+    pub const fn npath(&self) -> &BigUint {
         &self.npath
     }
 
@@ -89,15 +83,68 @@ impl MetricSnapshot {
     }
 }
 
+/// How a function's metrics differ between the base ref and the working tree.
+#[derive(Debug, Clone)]
+pub enum FunctionChange {
+    Added {
+        after: MetricSnapshot,
+    },
+    Changed {
+        before: MetricSnapshot,
+        after: MetricSnapshot,
+    },
+    Removed {
+        before: MetricSnapshot,
+    },
+}
+
+impl FunctionChange {
+    /// Lowercase name of the change, as shown in text and JSON reports.
+    #[must_use]
+    pub const fn label(&self) -> &'static str {
+        match self {
+            Self::Added { .. } => "added",
+            Self::Changed { .. } => "changed",
+            Self::Removed { .. } => "removed",
+        }
+    }
+
+    #[must_use]
+    pub const fn before(&self) -> Option<&MetricSnapshot> {
+        match self {
+            Self::Added { .. } => None,
+            Self::Changed { before, .. } | Self::Removed { before } => Some(before),
+        }
+    }
+
+    #[must_use]
+    pub const fn after(&self) -> Option<&MetricSnapshot> {
+        match self {
+            Self::Added { after } | Self::Changed { after, .. } => Some(after),
+            Self::Removed { .. } => None,
+        }
+    }
+}
+
+// JSON keeps the `status`, `before`, and `after` keys, with `null` for the missing side.
+impl Serialize for FunctionChange {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut state = serializer.serialize_struct("FunctionChange", 3)?;
+        state.serialize_field("status", self.label())?;
+        state.serialize_field("before", &self.before())?;
+        state.serialize_field("after", &self.after())?;
+        state.end()
+    }
+}
+
 /// Before/after comparison for a single added, changed, or removed function.
 #[derive(Debug, Clone, Serialize)]
 pub struct FunctionDiff {
     name: String,
     file: Utf8PathBuf,
     language: String,
-    status: DiffStatus,
-    before: Option<MetricSnapshot>,
-    after: Option<MetricSnapshot>,
+    #[serde(flatten)]
+    change: FunctionChange,
     cognitive_delta: i128,
     cyclomatic_delta: i128,
     nesting_delta: i128,
@@ -122,18 +169,8 @@ impl FunctionDiff {
     }
 
     #[must_use]
-    pub const fn status(&self) -> DiffStatus {
-        self.status
-    }
-
-    #[must_use]
-    pub const fn before(&self) -> Option<&MetricSnapshot> {
-        self.before.as_ref()
-    }
-
-    #[must_use]
-    pub const fn after(&self) -> Option<&MetricSnapshot> {
-        self.after.as_ref()
+    pub const fn change(&self) -> &FunctionChange {
+        &self.change
     }
 
     #[must_use]
@@ -161,13 +198,12 @@ impl FunctionDiff {
         self.lines_delta
     }
 
-    /// Display line number (prefers the after-side line, falls back to before-side).
+    /// Display line number (the after-side line, or the before-side line for removed functions).
     #[must_use]
     pub const fn display_line(&self) -> usize {
-        match (&self.after, &self.before) {
-            (Some(after), _) => after.line,
-            (None, Some(before)) => before.line,
-            (None, None) => 1,
+        match &self.change {
+            FunctionChange::Added { after } | FunctionChange::Changed { after, .. } => after.line,
+            FunctionChange::Removed { before } => before.line,
         }
     }
 
@@ -560,9 +596,9 @@ fn build_added_diff(after: &FunctionMetrics) -> FunctionDiff {
         name: after.name().to_owned(),
         file: after.file().to_owned(),
         language: after.language().to_owned(),
-        status: DiffStatus::Added,
-        before: None,
-        after: Some(MetricSnapshot::from_function(after)),
+        change: FunctionChange::Added {
+            after: MetricSnapshot::from_function(after),
+        },
         cognitive_delta: i128::from(after.cognitive()),
         cyclomatic_delta: i128::from(after.cyclomatic()),
         nesting_delta: i128::from(after.nesting()),
@@ -576,9 +612,9 @@ fn build_removed_diff(before: &FunctionMetrics) -> FunctionDiff {
         name: before.name().to_owned(),
         file: before.file().to_owned(),
         language: before.language().to_owned(),
-        status: DiffStatus::Removed,
-        before: Some(MetricSnapshot::from_function(before)),
-        after: None,
+        change: FunctionChange::Removed {
+            before: MetricSnapshot::from_function(before),
+        },
         cognitive_delta: -i128::from(before.cognitive()),
         cyclomatic_delta: -i128::from(before.cyclomatic()),
         nesting_delta: -i128::from(before.nesting()),
@@ -603,9 +639,10 @@ fn build_changed_diff(before: &FunctionMetrics, after: &FunctionMetrics) -> Opti
         name: after.name().to_owned(),
         file: after.file().to_owned(),
         language: after.language().to_owned(),
-        status: DiffStatus::Changed,
-        before: Some(MetricSnapshot::from_function(before)),
-        after: Some(MetricSnapshot::from_function(after)),
+        change: FunctionChange::Changed {
+            before: MetricSnapshot::from_function(before),
+            after: MetricSnapshot::from_function(after),
+        },
         cognitive_delta: cog,
         cyclomatic_delta: cyc,
         nesting_delta: nest,
@@ -624,10 +661,10 @@ fn summarize_diffs(files_changed: usize, diffs: &[FunctionDiff]) -> DiffSummary 
     let mut cyc_neg = 0i128;
 
     for diff in diffs {
-        match diff.status {
-            DiffStatus::Added => added += 1,
-            DiffStatus::Changed => changed += 1,
-            DiffStatus::Removed => removed += 1,
+        match diff.change {
+            FunctionChange::Added { .. } => added += 1,
+            FunctionChange::Changed { .. } => changed += 1,
+            FunctionChange::Removed { .. } => removed += 1,
         }
         if diff.cognitive_delta >= 0 {
             cog_pos += diff.cognitive_delta;
@@ -662,22 +699,22 @@ fn compare_npath_delta_desc(a: &FunctionDiff, b: &FunctionDiff) -> Ordering {
 }
 
 fn npath_signed_rank(diff: &FunctionDiff) -> (i8, BigUint) {
-    let before = diff
-        .before
-        .as_ref()
-        .and_then(|s| s.npath.parse::<BigUint>().ok())
-        .unwrap_or_else(|| BigUint::from(0u8));
-    let after = diff
-        .after
-        .as_ref()
-        .and_then(|s| s.npath.parse::<BigUint>().ok())
-        .unwrap_or_else(|| BigUint::from(0u8));
+    let zero = BigUint::ZERO;
+    let before = diff.change.before().map_or(&zero, MetricSnapshot::npath);
+    let after = diff.change.after().map_or(&zero, MetricSnapshot::npath);
 
-    match after.cmp(&before) {
+    match after.cmp(before) {
         Ordering::Greater => (1, after - before),
-        Ordering::Equal => (0, BigUint::from(0u8)),
+        Ordering::Equal => (0, BigUint::ZERO),
         Ordering::Less => (-1, before - after),
     }
+}
+
+fn serialize_npath_string<S: Serializer>(
+    value: &BigUint,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(value)
 }
 
 fn run_git_bytes(dir: &Utf8Path, args: &[&str]) -> Result<Vec<u8>, Error> {

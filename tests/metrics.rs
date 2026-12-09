@@ -9,6 +9,7 @@ use backpressure::metrics::FileMetrics;
 use backpressure::metrics::MetricKind;
 use backpressure::metrics::RepoReport;
 use backpressure::metrics::TestInclusion;
+use backpressure::metrics::WorstFunction;
 use backpressure::metrics::analyze_bytes;
 use backpressure::metrics::analyze_source;
 use backpressure::pack::Catalog;
@@ -558,7 +559,10 @@ fn parallel_walk_respects_exclude_glob_overrides() {
     let report = analyze_paths(&[root], reg, &options).expect("walk");
     assert_eq!(report.files(), 1);
     assert_eq!(report.functions(), 1);
-    assert_eq!(report.cognitive().worst_function(), Some("kept"));
+    assert_eq!(
+        report.cognitive().worst().map(WorstFunction::name),
+        Some("kept")
+    );
 }
 
 #[test]

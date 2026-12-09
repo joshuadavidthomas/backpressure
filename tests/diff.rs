@@ -1,7 +1,6 @@
 use std::collections::HashSet;
 use std::process::Command;
 
-use backpressure::diff::DiffStatus;
 use backpressure::diff::analyze_diff;
 use backpressure::metrics::MetricKind;
 use backpressure::metrics::TestInclusion;
@@ -123,15 +122,15 @@ fn diff_reports_added_changed_and_removed_functions() {
     assert_eq!(sorted.len(), 3);
     // Worst regression / highest cognitive delta first: `new_fn` (+3), then `old_helper` (-2), then `cost` (-5).
     assert_eq!(sorted[0].name(), "new_fn");
-    assert_eq!(sorted[0].status(), DiffStatus::Added);
+    assert_eq!(sorted[0].change().label(), "added");
     assert_eq!(sorted[0].cognitive_delta(), 3);
 
     assert_eq!(sorted[1].name(), "old_helper");
-    assert_eq!(sorted[1].status(), DiffStatus::Removed);
+    assert_eq!(sorted[1].change().label(), "removed");
     assert_eq!(sorted[1].cognitive_delta(), -2);
 
     assert_eq!(sorted[2].name(), "cost");
-    assert_eq!(sorted[2].status(), DiffStatus::Changed);
+    assert_eq!(sorted[2].change().label(), "changed");
     assert_eq!(sorted[2].cognitive_delta(), -5);
 
     let render_to_string = |format: OutputFormat| {
