@@ -8,7 +8,7 @@ use tree_sitter::QueryCursor;
 use tree_sitter::StreamingIterator;
 use tree_sitter::Tree;
 
-use crate::lang::LanguageSpec;
+use crate::lang::CompiledLanguage;
 
 thread_local! {
     static QUERY_CURSOR: RefCell<QueryCursor> = RefCell::new(QueryCursor::new());
@@ -101,11 +101,11 @@ pub struct QueryIndex {
 }
 
 impl QueryIndex {
-    /// Run the pre-compiled query from `spec` against `tree`.
+    /// Run the pre-compiled query from `compiled` against `tree`.
     #[must_use]
-    pub fn build(spec: &LanguageSpec, tree: &Tree, source: &[u8]) -> Self {
-        let query = spec.query();
-        let capture_kinds = spec.capture_kinds();
+    pub fn build(compiled: &CompiledLanguage, tree: &Tree, source: &[u8]) -> Self {
+        let query = compiled.query();
+        let capture_kinds = compiled.capture_kinds();
         let mut builder = IndexBuilder::default();
 
         QUERY_CURSOR.with(|cell| {

@@ -123,6 +123,9 @@ pub enum Error {
     #[error("failed to compile Tree-sitter grammar for `{language}`: {detail}")]
     CompileGrammar { language: String, detail: String },
 
+    #[error("failed to load language `{language}`: {detail}")]
+    LoadPackRuntime { language: String, detail: String },
+
     #[error("path is not valid UTF-8: {}", path.display())]
     NonUtf8Path { path: std::path::PathBuf },
 

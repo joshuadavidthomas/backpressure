@@ -135,7 +135,10 @@ fn register_config_language(
             (lang, Some(lib))
         }
         None => match existing {
-            Some(spec) => (spec.ts_language().clone(), spec.library()),
+            Some(spec) => {
+                let compiled = spec.compiled()?;
+                (compiled.ts_language().clone(), compiled.library())
+            }
             None => {
                 return Err(Error::MissingGrammar {
                     language: normalized_slug,

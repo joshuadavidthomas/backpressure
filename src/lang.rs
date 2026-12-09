@@ -3,8 +3,10 @@ pub mod dynamic;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::OnceLock;
 
 use camino::Utf8Path;
+use camino::Utf8PathBuf;
 use globset::Glob;
 use globset::GlobSet;
 use globset::GlobSetBuilder;
@@ -14,6 +16,7 @@ use tree_sitter::Parser;
 use tree_sitter::Query;
 
 use crate::error::Error;
+use crate::lang::dynamic::load_grammar;
 use crate::query::CaptureKind;
 
 /// Whether a language came from an installed language pack or a config file.
@@ -30,7 +33,81 @@ pub enum FileRole {
     Test,
 }
 
-/// Complete specification for a single language (built-in or dynamically loaded).
+/// Loaded Tree-sitter grammar, compiled `.scm` query, and pre-resolved capture table.
+pub struct CompiledLanguage {
+    // Keep `query` and `ts_language` declared before `library`: Rust drops fields
+    // in declaration order, ensuring Tree-sitter structures drop before dlclose.
+    query: Query,
+    capture_kinds: Vec<CaptureKind>,
+    ts_language: Language,
+    library: Option<Arc<Library>>,
+}
+
+impl CompiledLanguage {
+    #[must_use]
+    pub const fn ts_language(&self) -> &Language {
+        &self.ts_language
+    }
+
+    #[must_use]
+    pub const fn query(&self) -> &Query {
+        &self.query
+    }
+
+    #[must_use]
+    pub fn capture_kinds(&self) -> &[CaptureKind] {
+        &self.capture_kinds
+    }
+
+    #[must_use]
+    pub fn library(&self) -> Option<Arc<Library>> {
+        self.library.as_ref().map(Arc::clone)
+    }
+
+    fn build(
+        display_name: &str,
+        ts_language: Language,
+        query_source: &str,
+        library: Option<Arc<Library>>,
+    ) -> Result<Self, Error> {
+        let mut parser = Parser::new();
+        parser
+            .set_language(&ts_language)
+            .map_err(|err| Error::LanguageSetup {
+                language: display_name.to_owned(),
+                source: err,
+            })?;
+
+        let query = Query::new(&ts_language, query_source).map_err(|err| Error::InvalidQuery {
+            language: display_name.to_owned(),
+            source: err,
+        })?;
+        let capture_kinds = CaptureKind::table_for_query(&query);
+
+        Ok(Self {
+            query,
+            capture_kinds,
+            ts_language,
+            library,
+        })
+    }
+}
+
+struct LazyGrammarSource {
+    lib_path: Utf8PathBuf,
+    symbol: String,
+    query_path: Utf8PathBuf,
+}
+
+enum GrammarState {
+    Eager(CompiledLanguage),
+    Lazy {
+        source: LazyGrammarSource,
+        loaded: OnceLock<Result<CompiledLanguage, String>>,
+    },
+}
+
+/// Complete specification for a single language (installed pack or config override).
 pub struct LanguageSpec {
     slug: Arc<str>,
     display_name: Arc<str>,
@@ -38,12 +115,7 @@ pub struct LanguageSpec {
     extensions: Vec<String>,
     aliases: Vec<String>,
     test_globs: GlobSet,
-    // Keep `query` and `ts_language` declared before `library`: Rust drops fields
-    // in declaration order, ensuring Tree-sitter structures drop before dlclose.
-    query: Query,
-    capture_kinds: Vec<CaptureKind>,
-    ts_language: Language,
-    library: Option<Arc<Library>>,
+    grammar: GrammarState,
 }
 
 impl std::fmt::Debug for LanguageSpec {
@@ -57,7 +129,7 @@ impl std::fmt::Debug for LanguageSpec {
     }
 }
 
-/// Builder input for registering a language with [`LanguageRegistry`].
+/// Builder input for registering an eagerly loaded language with [`LanguageRegistry`].
 pub struct LanguageDefinition {
     slug: String,
     display_name: String,
@@ -117,49 +189,123 @@ impl LanguageDefinition {
     }
 }
 
+/// Builder input for registering a lazily loaded pack language with [`LanguageRegistry`].
+///
+/// Defers `dlopen` and Tree-sitter `.scm` query compilation until a file with a matching
+/// extension is actually encountered, keeping CLI startup fast even with many packs installed.
+pub struct LazyLanguageDefinition {
+    slug: String,
+    display_name: String,
+    origin: LanguageOrigin,
+    extensions: Vec<String>,
+    aliases: Vec<String>,
+    test_patterns: Vec<String>,
+    lib_path: Utf8PathBuf,
+    symbol: String,
+    query_path: Utf8PathBuf,
+}
+
+impl LazyLanguageDefinition {
+    #[must_use]
+    pub fn new(
+        slug: String,
+        display_name: String,
+        origin: LanguageOrigin,
+        lib_path: Utf8PathBuf,
+        symbol: String,
+        query_path: Utf8PathBuf,
+    ) -> Self {
+        Self {
+            slug,
+            display_name,
+            origin,
+            extensions: Vec::new(),
+            aliases: Vec::new(),
+            test_patterns: Vec::new(),
+            lib_path,
+            symbol,
+            query_path,
+        }
+    }
+
+    #[must_use]
+    pub fn with_extensions(mut self, extensions: Vec<String>) -> Self {
+        self.extensions = extensions;
+        self
+    }
+
+    #[must_use]
+    pub fn with_aliases(mut self, aliases: Vec<String>) -> Self {
+        self.aliases = aliases;
+        self
+    }
+
+    #[must_use]
+    pub fn with_test_patterns(mut self, test_patterns: Vec<String>) -> Self {
+        self.test_patterns = test_patterns;
+        self
+    }
+}
+
 impl LanguageSpec {
-    /// Validate grammar ABI compatibility, compile the `.scm` query, and build a spec.
+    /// Compile and validate a [`LanguageDefinition`] into an eagerly loaded [`LanguageSpec`].
     pub fn from_definition(def: LanguageDefinition) -> Result<Self, Error> {
-        let mut parser = Parser::new();
-        parser
-            .set_language(&def.ts_language)
-            .map_err(|err| Error::LanguageSetup {
-                language: def.display_name.clone(),
-                source: err,
-            })?;
-
-        let query =
-            Query::new(&def.ts_language, &def.query_source).map_err(|err| Error::InvalidQuery {
-                language: def.display_name.clone(),
-                source: err,
-            })?;
-        let capture_kinds = CaptureKind::table_for_query(&query);
-
+        let compiled = CompiledLanguage::build(
+            &def.display_name,
+            def.ts_language,
+            &def.query_source,
+            def.library,
+        )?;
         let test_globs = compile_globs(&def.display_name, &def.test_patterns)?;
-
-        let extensions = def
-            .extensions
-            .into_iter()
-            .map(|ext| ext.trim_start_matches('.').to_ascii_lowercase())
-            .collect();
-        let aliases = def
-            .aliases
-            .into_iter()
-            .map(|alias| alias.to_ascii_lowercase())
-            .collect();
 
         Ok(Self {
             slug: Arc::from(def.slug.to_ascii_lowercase()),
             display_name: Arc::from(def.display_name),
             origin: def.origin,
-            extensions,
-            aliases,
+            extensions: normalize_extensions(def.extensions),
+            aliases: normalize_aliases(def.aliases),
             test_globs,
-            query,
-            capture_kinds,
-            ts_language: def.ts_language,
-            library: def.library,
+            grammar: GrammarState::Eager(compiled),
         })
+    }
+
+    /// Build a [`LanguageSpec`] whose shared library and `.scm` query load on first use.
+    pub fn from_lazy(def: LazyLanguageDefinition) -> Result<Self, Error> {
+        let test_globs = compile_globs(&def.display_name, &def.test_patterns)?;
+
+        Ok(Self {
+            slug: Arc::from(def.slug.to_ascii_lowercase()),
+            display_name: Arc::from(def.display_name),
+            origin: def.origin,
+            extensions: normalize_extensions(def.extensions),
+            aliases: normalize_aliases(def.aliases),
+            test_globs,
+            grammar: GrammarState::Lazy {
+                source: LazyGrammarSource {
+                    lib_path: def.lib_path,
+                    symbol: def.symbol,
+                    query_path: def.query_path,
+                },
+                loaded: OnceLock::new(),
+            },
+        })
+    }
+
+    /// Return the loaded grammar + compiled query, initializing lazily on first access.
+    pub fn compiled(&self) -> Result<&CompiledLanguage, Error> {
+        match &self.grammar {
+            GrammarState::Eager(compiled) => Ok(compiled),
+            GrammarState::Lazy { source, loaded } => {
+                let result = loaded.get_or_init(|| {
+                    load_compiled_from_source(&self.display_name, source)
+                        .map_err(|err| err.to_string())
+                });
+                result.as_ref().map_err(|detail| Error::LoadPackRuntime {
+                    language: self.display_name.to_string(),
+                    detail: detail.clone(),
+                })
+            }
+        }
     }
 
     #[must_use]
@@ -197,26 +343,6 @@ impl LanguageSpec {
         &self.aliases
     }
 
-    #[must_use]
-    pub const fn ts_language(&self) -> &Language {
-        &self.ts_language
-    }
-
-    #[must_use]
-    pub const fn query(&self) -> &Query {
-        &self.query
-    }
-
-    #[must_use]
-    pub fn capture_kinds(&self) -> &[CaptureKind] {
-        &self.capture_kinds
-    }
-
-    #[must_use]
-    pub fn library(&self) -> Option<Arc<Library>> {
-        self.library.as_ref().map(Arc::clone)
-    }
-
     /// Classify whether a file path represents a test file for this language.
     #[must_use]
     pub fn file_role(&self, path: &Utf8Path) -> FileRole {
@@ -229,7 +355,34 @@ impl LanguageSpec {
     }
 }
 
-/// Registry holding built-in and dynamically loaded language specifications.
+fn load_compiled_from_source(
+    display_name: &str,
+    source: &LazyGrammarSource,
+) -> Result<CompiledLanguage, Error> {
+    let (ts_language, library) = load_grammar(display_name, &source.lib_path, &source.symbol)?;
+    let query_source =
+        std::fs::read_to_string(&source.query_path).map_err(|err| Error::ReadFile {
+            path: source.query_path.clone(),
+            source: err,
+        })?;
+    CompiledLanguage::build(display_name, ts_language, &query_source, Some(library))
+}
+
+fn normalize_extensions(extensions: Vec<String>) -> Vec<String> {
+    extensions
+        .into_iter()
+        .map(|ext| ext.trim_start_matches('.').to_ascii_lowercase())
+        .collect()
+}
+
+fn normalize_aliases(aliases: Vec<String>) -> Vec<String> {
+    aliases
+        .into_iter()
+        .map(|alias| alias.to_ascii_lowercase())
+        .collect()
+}
+
+/// Registry holding installed language packs and configured language overrides.
 #[derive(Debug, Default)]
 pub struct LanguageRegistry {
     specs: BTreeMap<String, LanguageSpec>,

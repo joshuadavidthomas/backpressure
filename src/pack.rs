@@ -10,11 +10,10 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use crate::error::Error;
-use crate::lang::LanguageDefinition;
 use crate::lang::LanguageOrigin;
 use crate::lang::LanguageRegistry;
 use crate::lang::LanguageSpec;
-use crate::lang::dynamic::load_grammar;
+use crate::lang::LazyLanguageDefinition;
 
 /// Pack manifest file name inside every language pack directory.
 pub const PACK_MANIFEST_FILE: &str = "pack.toml";
@@ -532,27 +531,21 @@ pub fn load_pack_dir(registry: &mut LanguageRegistry, pack_dir: &Utf8Path) -> Re
 
         let lib_path =
             resolve_pack_library_path(pack_dir, &normalized_slug, entry, install_meta.as_ref());
-        let (ts_language, library) = load_grammar(&display_name, &lib_path, &symbol)?;
-
         let query_path = resolve_relative_path(pack_dir, entry.query());
-        let query_source = std::fs::read_to_string(&query_path).map_err(|err| Error::ReadFile {
-            path: query_path,
-            source: err,
-        })?;
 
-        let def = LanguageDefinition::new(
+        let def = LazyLanguageDefinition::new(
             normalized_slug,
             display_name,
             LanguageOrigin::Pack,
-            ts_language,
-            query_source,
+            lib_path,
+            symbol,
+            query_path,
         )
         .with_extensions(entry.extensions().to_vec())
         .with_aliases(entry.aliases().to_vec())
-        .with_test_patterns(entry.test_files().to_vec())
-        .with_library(Some(library));
+        .with_test_patterns(entry.test_files().to_vec());
 
-        registry.register(LanguageSpec::from_definition(def)?);
+        registry.register(LanguageSpec::from_lazy(def)?);
     }
 
     Ok(())

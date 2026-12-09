@@ -555,9 +555,10 @@ pub fn analyze_bytes(
     spec: &LanguageSpec,
     source: &[u8],
 ) -> Result<FileMetrics, Error> {
+    let compiled = spec.compiled()?;
     let tree = PARSER.with(|cell| {
         let mut cached = cell.borrow_mut();
-        let target_lang = spec.ts_language();
+        let target_lang = compiled.ts_language();
         if cached.language.as_ref() != Some(target_lang) {
             cached
                 .parser
@@ -577,7 +578,7 @@ pub fn analyze_bytes(
             })
     })?;
 
-    let index = QueryIndex::build(spec, &tree, source);
+    let index = QueryIndex::build(compiled, &tree, source);
     let line_stats = count_lines(source, index.comment_line_count());
     let file_role = spec.file_role(path);
     let shared_path: Arc<Utf8Path> = Arc::from(path);
@@ -1170,6 +1171,21 @@ fn last_named_child(node: Node<'_>) -> Option<Node<'_>> {
     node.named_child(last_idx)
 }
 
+fn is_exit_statement(mut node: Node<'_>, index: &QueryIndex) -> bool {
+    loop {
+        if index.role(node) == Some(ControlRole::Exit) {
+            return true;
+        }
+        if node.named_child_count() == 1
+            && let Some(only_child) = node.named_child(0)
+        {
+            node = only_child;
+        } else {
+            return false;
+        }
+    }
+}
+
 fn compute_exits(fn_node: Node<'_>, explicit_exits: u64, index: &QueryIndex) -> u64 {
     if explicit_exits == 0 {
         return 1;
@@ -1177,9 +1193,9 @@ fn compute_exits(fn_node: Node<'_>, explicit_exits: u64, index: &QueryIndex) -> 
 
     let ends_with_exit = last_named_child(fn_node).is_some_and(|body| {
         if let Some(last) = last_named_child(body) {
-            index.role(last) == Some(ControlRole::Exit)
+            is_exit_statement(last, index)
         } else {
-            index.role(body) == Some(ControlRole::Exit)
+            is_exit_statement(body, index)
         }
     });
 

@@ -139,9 +139,12 @@ fn builtins() -> LanguageRegistry {
 fn stage_1_parse_only(bencher: Bencher<'_, '_>) {
     let registry = builtins();
     let spec = registry.get("rust").expect("rust");
+    let compiled = spec.compiled().expect("compiled rust");
     let bytes = RUST_SAMPLE.as_bytes();
     let mut parser = Parser::new();
-    parser.set_language(spec.ts_language()).expect("set lang");
+    parser
+        .set_language(compiled.ts_language())
+        .expect("set lang");
 
     bencher
         .counter(BytesCount::of_slice(bytes))
@@ -157,15 +160,18 @@ fn stage_1_parse_only(bencher: Bencher<'_, '_>) {
 fn stage_2_query_index(bencher: Bencher<'_, '_>) {
     let registry = builtins();
     let spec = registry.get("rust").expect("rust");
+    let compiled = spec.compiled().expect("compiled rust");
     let bytes = RUST_SAMPLE.as_bytes();
     let mut parser = Parser::new();
-    parser.set_language(spec.ts_language()).expect("set lang");
+    parser
+        .set_language(compiled.ts_language())
+        .expect("set lang");
     let tree = parser.parse(bytes, None).expect("parse");
 
     bencher
         .counter(BytesCount::of_slice(bytes))
         .bench_local(move || {
-            let index = QueryIndex::build(spec, black_box(&tree), black_box(bytes));
+            let index = QueryIndex::build(compiled, black_box(&tree), black_box(bytes));
             black_box(index);
         });
 }

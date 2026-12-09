@@ -131,7 +131,11 @@ fn partial_pack_coverage_renders_normal_metrics_plus_skipped_hint() {
         String::from("rust"),
         String::from("Rust"),
         backpressure::lang::LanguageOrigin::Pack,
-        rust_spec.ts_language().clone(),
+        rust_spec
+            .compiled()
+            .expect("compiled rust")
+            .ts_language()
+            .clone(),
         String::from(include_str!("../langs/rust/rust.scm")),
     )
     .with_extensions(vec![String::from("rs")]);
