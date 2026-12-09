@@ -203,10 +203,9 @@ impl PackManifest {
     }
 
     fn validate(&self, path: &Utf8Path) -> Result<(), Error> {
-        validate_pack_name(&self.pack.name)?;
         if self.languages.is_empty() {
             return Err(Error::InvalidPackManifest {
-                pack: self.pack.name.clone(),
+                pack: self.pack.name.to_string(),
                 path: path.to_owned(),
                 detail: String::from("pack must declare at least one [languages.<slug>] entry"),
             });
@@ -236,7 +235,7 @@ impl PackManifest {
 /// `[pack]` header table inside `pack.toml`.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PackMetadata {
-    name: String,
+    name: PackName,
     version: String,
     #[serde(default)]
     description: String,
@@ -244,7 +243,7 @@ pub struct PackMetadata {
 
 impl PackMetadata {
     #[must_use]
-    pub fn name(&self) -> &str {
+    pub const fn name(&self) -> &PackName {
         &self.name
     }
 
@@ -422,7 +421,7 @@ impl InstalledLanguageRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(try_from = "String", into = "String")]
 pub enum PackSource {
-    Catalog(String),
+    Catalog(PackName),
     Path(Utf8PathBuf),
     Git(String),
 }
@@ -442,7 +441,7 @@ impl TryFrom<String> for PackSource {
 
     fn try_from(value: String) -> Result<Self, Error> {
         if let Some(name) = value.strip_prefix("catalog:") {
-            Ok(Self::Catalog(name.to_owned()))
+            Ok(Self::Catalog(PackName::new(name)?))
         } else if let Some(dir) = value.strip_prefix("path:") {
             Ok(Self::Path(Utf8PathBuf::from(dir)))
         } else if let Some(url) = value.strip_prefix("git:") {
@@ -621,7 +620,7 @@ impl InstallMetadata {
 /// Summary of a healthy installed language pack for display in `bp lang list`.
 #[derive(Debug, Clone)]
 pub struct InstalledPackSummary {
-    name: String,
+    name: PackName,
     version: String,
     description: String,
     source: Option<PackSource>,
@@ -632,7 +631,7 @@ pub struct InstalledPackSummary {
 
 impl InstalledPackSummary {
     #[must_use]
-    pub fn name(&self) -> &str {
+    pub const fn name(&self) -> &PackName {
         &self.name
     }
 
@@ -771,19 +770,59 @@ pub fn cache_dir() -> Result<Utf8PathBuf, Error> {
     Err(Error::CacheDirUnavailable)
 }
 
-/// Validate a pack directory name so installs and removals cannot escape the packs root.
-pub fn validate_pack_name(name: &str) -> Result<(), Error> {
-    let valid = !name.is_empty()
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        && !name.starts_with('-');
-    if valid {
-        Ok(())
-    } else {
-        Err(Error::InvalidPackName {
-            name: name.to_owned(),
-        })
+/// Lowercase language pack name that is safe to use as its directory name under the packs root.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct PackName(String);
+
+impl PackName {
+    /// Lowercase `name` and check it holds only ASCII letters, digits, `-`, or `_`, so installs
+    /// and removals cannot escape the packs root.
+    pub fn new(name: &str) -> Result<Self, Error> {
+        let name = name.to_ascii_lowercase();
+        let valid = !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            && !name.starts_with('-');
+        if valid {
+            Ok(Self(name))
+        } else {
+            Err(Error::InvalidPackName { name })
+        }
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for PackName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::str::FromStr for PackName {
+    type Err = Error;
+
+    fn from_str(name: &str) -> Result<Self, Error> {
+        Self::new(name)
+    }
+}
+
+impl TryFrom<String> for PackName {
+    type Error = Error;
+
+    fn try_from(name: String) -> Result<Self, Error> {
+        Self::new(&name)
+    }
+}
+
+impl From<PackName> for String {
+    fn from(name: PackName) -> Self {
+        name.0
     }
 }
 
@@ -895,7 +934,7 @@ pub fn inspect_installed_packs(packs_root: &Utf8Path) -> Result<Vec<PackEntrySta
 
 fn pack_status_name(status: &PackEntryStatus) -> &str {
     match status {
-        PackEntryStatus::Healthy(summary) => summary.name(),
+        PackEntryStatus::Healthy(summary) => summary.name().as_str(),
         PackEntryStatus::Corrupt(corrupt) => corrupt.name(),
     }
 }
@@ -922,7 +961,7 @@ fn inspect_single_pack(pack_dir: &Utf8Path) -> Result<InstalledPackSummary, Erro
     }
 
     Ok(InstalledPackSummary {
-        name: manifest.metadata().name().to_owned(),
+        name: manifest.metadata().name().clone(),
         version: manifest.metadata().version().to_owned(),
         description: manifest.metadata().description().to_owned(),
         source,

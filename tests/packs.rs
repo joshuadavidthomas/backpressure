@@ -15,14 +15,18 @@ use backpressure::pack::InstallMetadata;
 use backpressure::pack::PACK_MANIFEST_FILE;
 use backpressure::pack::PackEntryStatus;
 use backpressure::pack::PackManifest;
+use backpressure::pack::PackName;
 use backpressure::pack::PackSource;
 use backpressure::pack::git::GIT_CACHE_BUCKET;
 use backpressure::pack::git::canonicalize_repo_url;
 use backpressure::pack::inspect_installed_packs;
 use backpressure::pack::install::CacheMaintenance;
+use backpressure::pack::install::ReinstallMode;
 use backpressure::pack::install::init_pack;
+use backpressure::pack::install::install_pack;
 use backpressure::pack::install::maintain_cache;
 use backpressure::pack::install::remove_pack;
+use backpressure::pack::install::update_packs;
 use backpressure::pack::list_installed_packs;
 use backpressure::pack::load_installed_packs;
 use backpressure::report::ColorPreference;
@@ -114,7 +118,7 @@ fn embedded_catalog_and_official_pack_manifests_are_valid() {
         let manifest_path = pack_dir.join(PACK_MANIFEST_FILE);
         let manifest = PackManifest::load(&manifest_path)
             .expect("every catalog pack should have a valid pack.toml");
-        assert_eq!(manifest.metadata().name(), entry.name());
+        assert_eq!(manifest.metadata().name().as_str(), entry.name());
         for lang in manifest.languages().values() {
             assert!(
                 pack_dir.join(lang.query()).is_file(),
@@ -213,10 +217,11 @@ fn partial_pack_coverage_renders_normal_metrics_plus_skipped_hint() {
 fn init_pack_creates_valid_manifest_and_query_and_list_renders_catalog() {
     let dir = tempfile::tempdir().expect("tempdir");
     let pack_dir = Utf8PathBuf::from_path_buf(dir.path().join("my-lang")).expect("utf8");
-    let manifest_path = init_pack(&pack_dir, "my-lang").expect("init pack");
+    let manifest_path =
+        init_pack(&pack_dir, &PackName::new("my-lang").expect("pack name")).expect("init pack");
 
     let manifest = PackManifest::load(&manifest_path).expect("valid pack.toml");
-    assert_eq!(manifest.metadata().name(), "my-lang");
+    assert_eq!(manifest.metadata().name().as_str(), "my-lang");
     assert!(pack_dir.join("my-lang.scm").is_file());
 
     let empty_packs_root = Utf8Path::from_path(dir.path())
@@ -275,7 +280,7 @@ fn resilient_pack_scanning_skips_hidden_and_reports_corrupt_packs() {
     assert!(text.contains("bp lang remove broken"));
 
     // `remove_pack` cleans up corrupt/receipt-less directories cleanly.
-    remove_pack(&root, "broken").expect("remove corrupt pack");
+    remove_pack(&root, &PackName::new("broken").expect("pack name")).expect("remove corrupt pack");
     assert!(!broken.exists());
 }
 
@@ -292,7 +297,10 @@ fn receipt_supports_legacy_v0_and_rejects_future_schema_cleanly() {
     .expect("write v0");
     let v0 = InstallMetadata::load(&v0_path).expect("v0 should load");
     assert_eq!(v0.schema_version(), 0);
-    assert_eq!(v0.source(), &PackSource::Catalog(String::from("rust")));
+    assert_eq!(
+        v0.source(),
+        &PackSource::Catalog(PackName::new("rust").expect("pack name"))
+    );
     assert_eq!(
         v0.library_for("rust"),
         Some("lib/libtree_sitter_rust.dylib")
@@ -312,16 +320,25 @@ fn receipt_supports_legacy_v0_and_rejects_future_schema_cleanly() {
     assert!(err.to_string().contains("upgrade bp"));
 }
 
+/// Path to the Lua grammar library compiled for the shared test packs.
+#[expect(clippy::expect_used, reason = "Integration test helper")]
+fn compiled_lua_library() -> Utf8PathBuf {
+    support::pack_registry(&["lua"]).expect("lua pack");
+    let compiled = support::test_packs_root().join("lua");
+    let receipt = InstallMetadata::load(&compiled.join(INSTALL_META_FILE)).expect("lua receipt");
+    compiled.join(receipt.library_for("lua").expect("lua library"))
+}
+
 /// Write a Lua pack that reuses an already compiled grammar, so installing it needs no compiler.
 #[expect(clippy::expect_used, reason = "Integration test helper")]
-fn write_prebuilt_lua_pack(dir: &Utf8Path, version: &str, library: &Utf8Path) {
+fn write_prebuilt_lua_pack(dir: &Utf8Path, name: &str, version: &str, library: &Utf8Path) {
     std::fs::create_dir_all(dir).expect("create pack dir");
     let repo_lua = Utf8Path::new(env!("CARGO_MANIFEST_DIR")).join("langs/lua");
     std::fs::copy(repo_lua.join("lua.scm"), dir.join("lua.scm")).expect("copy query");
     std::fs::write(
         dir.join(PACK_MANIFEST_FILE),
         format!(
-            "[pack]\nname = \"lua\"\nversion = \"{version}\"\n\n\
+            "[pack]\nname = \"{name}\"\nversion = \"{version}\"\n\n\
              [languages.lua]\nname = \"Lua\"\nextensions = [\"lua\"]\nquery = \"lua.scm\"\n\
              grammar = '{library}'\n"
         ),
@@ -331,18 +348,14 @@ fn write_prebuilt_lua_pack(dir: &Utf8Path, version: &str, library: &Utf8Path) {
 
 #[test]
 fn update_reinstalls_catalog_pack_from_catalog_even_when_cwd_has_same_named_dir() {
-    support::pack_registry(&["lua"]).expect("lua pack");
-    let compiled = support::test_packs_root().join("lua");
-    let receipt = InstallMetadata::load(&compiled.join(INSTALL_META_FILE)).expect("lua receipt");
-    let library = compiled.join(receipt.library_for("lua").expect("lua library"));
-
+    let library = compiled_lua_library();
     let dir = tempfile::tempdir().expect("tempdir");
     let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
     let packs = root.join("packs");
-    write_prebuilt_lua_pack(&root.join("registry").join("lua"), "0.1.0", &library);
+    write_prebuilt_lua_pack(&root.join("registry").join("lua"), "lua", "0.1.0", &library);
     // An unrelated `lua/` directory where `bp lang update` runs.
     let work = root.join("work");
-    write_prebuilt_lua_pack(&work.join("lua"), "9.9.9-shadow", &library);
+    write_prebuilt_lua_pack(&work.join("lua"), "lua", "9.9.9-shadow", &library);
 
     let bp = |cwd: &Utf8Path, args: &[&str]| {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_bp"))
@@ -367,8 +380,29 @@ fn update_reinstalls_catalog_pack_from_catalog_even_when_cwd_has_same_named_dir(
     assert_eq!(installed[0].version(), "0.1.0");
     assert_eq!(
         installed[0].source(),
-        Some(&PackSource::Catalog(String::from("lua")))
+        Some(&PackSource::Catalog(
+            PackName::new("lua").expect("pack name")
+        ))
     );
+}
+
+#[test]
+fn mixed_case_manifest_name_installs_and_updates_under_lowercase_name() {
+    let library = compiled_lua_library();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+    let source = root.join("src-lua");
+    write_prebuilt_lua_pack(&source, "Lua", "0.1.0", &library);
+    let packs = root.join("packs");
+
+    install_pack(&packs, source.as_str()).expect("install mixed-case pack");
+    let lua = PackName::new("lua").expect("pack name");
+    let updated = update_packs(&packs, std::slice::from_ref(&lua), ReinstallMode::IfNeeded)
+        .expect("update by lowercase name");
+
+    assert_eq!(updated[0].name(), &lua);
+    let installed = list_installed_packs(&packs).expect("list packs");
+    assert_eq!(installed[0].name(), &lua);
 }
 
 #[test]

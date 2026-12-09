@@ -29,6 +29,7 @@ use crate::pack::PACK_MANIFEST_FILE;
 use crate::pack::PACK_REGISTRY_ENV;
 use crate::pack::PackGrammarSource;
 use crate::pack::PackManifest;
+use crate::pack::PackName;
 use crate::pack::PackSource;
 use crate::pack::cache_dir;
 use crate::pack::git::GIT_CACHE_BUCKET;
@@ -41,7 +42,6 @@ use crate::pack::git::sparse_fetch_pack;
 use crate::pack::host_target;
 use crate::pack::list_installed_packs;
 use crate::pack::shared_lib_filename;
-use crate::pack::validate_pack_name;
 
 /// Whether to skip reinstalling packs whose receipt matches the target manifest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,7 +60,7 @@ pub enum InstallAction {
 /// Summary returned after installing or updating a language pack.
 #[derive(Debug, Clone)]
 pub struct InstalledPack {
-    name: String,
+    name: PackName,
     version: String,
     languages: Vec<String>,
     dest: Utf8PathBuf,
@@ -69,7 +69,7 @@ pub struct InstalledPack {
 
 impl InstalledPack {
     #[must_use]
-    pub fn name(&self) -> &str {
+    pub const fn name(&self) -> &PackName {
         &self.name
     }
 
@@ -150,7 +150,7 @@ fn install_from_source(
             )?;
             clone_dir
         }
-        PackSource::Catalog(name) => fetch_catalog_pack(name, &fetch_root)?,
+        PackSource::Catalog(name) => fetch_catalog_pack(name.as_str(), &fetch_root)?,
     };
 
     install_from_source_dir(packs_root, &source_dir, source, reinstall)
@@ -183,16 +183,15 @@ pub fn install_packs_parallel(
 }
 
 /// Remove an installed (or broken/dangling) language pack by name.
-pub fn remove_pack(packs_root: &Utf8Path, name: &str) -> Result<Utf8PathBuf, Error> {
-    let normalized = name.to_ascii_lowercase();
-    validate_pack_name(&normalized)?;
+pub fn remove_pack(packs_root: &Utf8Path, name: &PackName) -> Result<Utf8PathBuf, Error> {
+    let lock_path = packs_root.join(".locks").join(format!("{name}.lock"));
+    let _pack_lock = LockedFile::acquire(&lock_path, LockMode::Exclusive, name.as_str())?;
 
-    let lock_path = packs_root.join(".locks").join(format!("{normalized}.lock"));
-    let _pack_lock = LockedFile::acquire(&lock_path, LockMode::Exclusive, &normalized)?;
-
-    let target = packs_root.join(&normalized);
+    let target = packs_root.join(name.as_str());
     if !target.exists() {
-        return Err(Error::PackNotInstalled { name: normalized });
+        return Err(Error::PackNotInstalled {
+            name: name.to_string(),
+        });
     }
     rm_pack_dir(&target, INSTALL_META_FILE)?;
     Ok(target)
@@ -201,7 +200,7 @@ pub fn remove_pack(packs_root: &Utf8Path, name: &str) -> Result<Utf8PathBuf, Err
 /// Update one or more installed packs in parallel (or all installed packs when `names` is empty).
 pub fn update_packs(
     packs_root: &Utf8Path,
-    names: &[String],
+    names: &[PackName],
     reinstall: ReinstallMode,
 ) -> Result<Vec<InstalledPack>, Error> {
     let installed = list_installed_packs(packs_root)?;
@@ -209,12 +208,13 @@ pub fn update_packs(
         installed.iter().collect()
     } else {
         let mut out = Vec::with_capacity(names.len());
-        for raw_name in names {
-            let normalized = raw_name.to_ascii_lowercase();
+        for name in names {
             let found = installed
                 .iter()
-                .find(|pack| pack.name() == normalized)
-                .ok_or(Error::PackNotInstalled { name: normalized })?;
+                .find(|pack| pack.name() == name)
+                .ok_or_else(|| Error::PackNotInstalled {
+                    name: name.to_string(),
+                })?;
             out.push(found);
         }
         out
@@ -227,9 +227,9 @@ pub fn update_packs(
             let source = pack
                 .source()
                 .cloned()
-                .unwrap_or_else(|| PackSource::Catalog(pack.name().to_owned()));
+                .unwrap_or_else(|| PackSource::Catalog(pack.name().clone()));
             (
-                pack.name().to_owned(),
+                pack.name().to_string(),
                 install_from_source(packs_root, source, reinstall),
             )
         })
@@ -288,9 +288,8 @@ pub fn maintain_cache(
 }
 
 /// Scaffold a starter `pack.toml` and `<name>.scm` in `target_dir`.
-pub fn init_pack(target_dir: &Utf8Path, name: &str) -> Result<Utf8PathBuf, Error> {
-    let normalized = name.to_ascii_lowercase();
-    validate_pack_name(&normalized)?;
+pub fn init_pack(target_dir: &Utf8Path, name: &PackName) -> Result<Utf8PathBuf, Error> {
+    let normalized = name.as_str();
 
     std::fs::create_dir_all(target_dir).map_err(|err| Error::Fs {
         path: target_dir.to_owned(),
@@ -324,7 +323,7 @@ repo = "https://github.com/tree-sitter/tree-sitter-{normalized}"
 rev = "main"
 path = "src"
 "#,
-        display = capitalize(&normalized),
+        display = capitalize(normalized),
     );
 
     let query_body = format!(
@@ -457,7 +456,7 @@ fn resolve_target(target: &str) -> Result<PackSource, Error> {
     }
 
     if let Some(pack) = Catalog::embedded().find(target) {
-        return Ok(PackSource::Catalog(pack.name().to_owned()));
+        return Ok(PackSource::Catalog(PackName::new(pack.name())?));
     }
 
     Err(Error::UnknownPack {
@@ -513,8 +512,7 @@ fn install_from_source_dir(
 ) -> Result<InstalledPack, Error> {
     let manifest_path = source_dir.join(PACK_MANIFEST_FILE);
     let manifest = PackManifest::load(&manifest_path)?;
-    let pack_name = manifest.metadata().name().to_ascii_lowercase();
-    validate_pack_name(&pack_name)?;
+    let pack_name = manifest.metadata().name().clone();
 
     std::fs::create_dir_all(packs_root).map_err(|err| Error::Fs {
         path: packs_root.to_owned(),
@@ -523,9 +521,9 @@ fn install_from_source_dir(
     ensure_gitignore(packs_root);
 
     let lock_path = packs_root.join(".locks").join(format!("{pack_name}.lock"));
-    let _pack_lock = LockedFile::acquire(&lock_path, LockMode::Exclusive, &pack_name)?;
+    let _pack_lock = LockedFile::acquire(&lock_path, LockMode::Exclusive, pack_name.as_str())?;
 
-    let dest = packs_root.join(&pack_name);
+    let dest = packs_root.join(pack_name.as_str());
     if reinstall == ReinstallMode::IfNeeded {
         let receipt_path = dest.join(INSTALL_META_FILE);
         if receipt_path.is_file()
@@ -582,7 +580,7 @@ fn install_from_source_dir(
         records,
     );
     let meta_path = stage_dir.join(INSTALL_META_FILE);
-    let meta_toml = meta.to_toml(&meta_path, &pack_name)?;
+    let meta_toml = meta.to_toml(&meta_path, pack_name.as_str())?;
     write_atomic(&meta_path, meta_toml.as_bytes())?;
 
     if dest.exists() {

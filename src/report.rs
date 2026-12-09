@@ -230,7 +230,7 @@ fn render_installed_pack_table<W: Write>(
         match entry {
             PackEntryStatus::Healthy(pack) => {
                 write!(table, "  ").map_err(Error::Write)?;
-                write_cyan(&mut table, pack.name())?;
+                write_cyan(&mut table, pack.name().as_str())?;
                 write!(table, "\t{}\t", pack.version()).map_err(Error::Write)?;
                 write_extensions(&mut table, pack.extensions())?;
                 match pack.source() {
@@ -272,7 +272,7 @@ fn render_available_pack_table<W: Write>(
     write_dim(&mut table, "  pack\tstatus\textensions\tdescription\n")?;
     for pack in Catalog::embedded().packs() {
         let status = match entries.iter().find(|entry| match entry {
-            PackEntryStatus::Healthy(summary) => summary.name() == pack.name(),
+            PackEntryStatus::Healthy(summary) => summary.name().as_str() == pack.name(),
             PackEntryStatus::Corrupt(corrupt) => corrupt.name() == pack.name(),
         }) {
             Some(PackEntryStatus::Healthy(_)) => "installed",
