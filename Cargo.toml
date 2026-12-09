@@ -40,6 +40,7 @@ tree-sitter-typescript = "0.23"
 [dev-dependencies]
 divan = { package = "codspeed-divan-compat", version = "4.3" }
 insta = { version = "1.49", features = ["json"] }
+proptest = { version = "1", default-features = false, features = ["std"] }
 tempfile = "3.27"
 
 [[bench]]

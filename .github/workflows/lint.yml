@@ -40,9 +40,43 @@ jobs:
           SKIP: cargo-fmt,cargo-clippy
         run: prek run --all-files --show-diff-on-failure --color always
 
+  rust-changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        with:
+          filters: |
+            rust:
+              - '.github/actions/setup-devenv/action.yml'
+              - '.github/workflows/lint.yml'
+              - '.rustfmt.toml'
+              - 'benches/**'
+              - 'Cargo.lock'
+              - 'Cargo.toml'
+              - 'clippy.toml'
+              - 'devenv.lock'
+              - 'devenv.nix'
+              - 'devenv.yaml'
+              - 'Justfile'
+              - 'rust-toolchain.toml'
+              - 'src/**'
+              - 'tests/**'
+
   rustfmt:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    needs: rust-changes
+    if: needs.rust-changes.outputs.rust == 'true'
     permissions:
       contents: read
     steps:
@@ -59,6 +93,8 @@ jobs:
   clippy:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    needs: rust-changes
+    if: needs.rust-changes.outputs.rust == 'true'
     permissions:
       contents: read
     steps:
