@@ -27,13 +27,13 @@
 - [ ] Publish prebuilt per-target Tree-sitter shared libraries with checksum verification so `bp lang add` works even without a local C compiler (`cc`), keeping local `cc` compilation as fallback.
 - [ ] Expand the official pack catalog (`csharp`, `php`, `elixir`, `kotlin`, `bash`, etc.).
 
-### Packaging & `v0.1.0` Release
-- [ ] Cross-platform standalone binary builds (`linux x86_64/aarch64`, `macos x86_64/aarch64`, `windows x86_64`) with SHA256 checksums and GitHub attestations.
-- [ ] Automated release workflow (`build.yml` + `release.yml`), `CHANGELOG.md`, and distribution channels (GitHub Releases, crates.io, Homebrew / Nix package).
-
 ### Evaluation & Optional Guardrails
 - [ ] Side-by-side coding-agent evals comparing skill alone vs. skill + `bp` to tune default output and `SKILL.md` guidance.
 - [ ] Strictly opt-in baseline / ratchet mode (`--baseline`) if teams want regression tracking in CI while keeping default `bp` advisory (exit `0`).
+
+### Packaging & `v0.1.0` Release
+- [ ] Cross-platform standalone binary builds (`linux x86_64/aarch64`, `macos x86_64/aarch64`, `windows x86_64`) with SHA256 checksums and GitHub attestations.
+- [ ] Automated release workflow (`build.yml` + `release.yml`), `CHANGELOG.md`, and distribution channels (GitHub Releases, crates.io, Homebrew / Nix package).
 
 ## Deliberate Non-Goals
 - **No qualitative idiom/pattern bans** — use `ast-grep`, Clippy, Ruff, or Biome for style and safety rules.
