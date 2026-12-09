@@ -24,6 +24,7 @@ rayon = "1.12"
 rustc-hash = "2.1"
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
+sha2 = "0.11"
 tabwriter = { version = "1.4", features = ["ansi_formatting"] }
 tempfile = "3.27"
 termcolor = "1.4"

@@ -2,6 +2,7 @@ pub mod cli;
 pub mod config;
 pub mod diff;
 pub mod error;
+pub mod fs;
 pub mod lang;
 pub mod metrics;
 pub mod pack;

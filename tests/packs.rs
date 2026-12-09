@@ -1,14 +1,32 @@
 use std::collections::HashSet;
 
+use backpressure::error::Error;
+use backpressure::fs::LockMode;
+use backpressure::fs::LockedFile;
+use backpressure::fs::ensure_cachedir_tag;
+use backpressure::fs::ensure_gitignore;
+use backpressure::fs::rm_rf;
 use backpressure::lang::LanguageRegistry;
 use backpressure::metrics::MetricKind;
 use backpressure::metrics::TestInclusion;
 use backpressure::pack::Catalog;
+use backpressure::pack::INSTALL_META_FILE;
+use backpressure::pack::InstallMetadata;
+use backpressure::pack::LangDownloads;
 use backpressure::pack::PACK_MANIFEST_FILE;
+use backpressure::pack::PackEntryStatus;
 use backpressure::pack::PackManifest;
+use backpressure::pack::git::Connectivity;
+use backpressure::pack::git::GIT_CACHE_BUCKET;
+use backpressure::pack::git::canonicalize_repo_url;
+use backpressure::pack::inspect_installed_packs;
+use backpressure::pack::install::CacheMaintenance;
 use backpressure::pack::install::init_pack;
-use backpressure::pack::list_installed_packs;
+use backpressure::pack::install::maintain_cache;
+use backpressure::pack::install::remove_pack;
+use backpressure::pack::load_installed_packs;
 use backpressure::report::ColorPreference;
+use backpressure::report::HintContext;
 use backpressure::report::OutputFormat;
 use backpressure::report::PackListScope;
 use backpressure::report::RenderOptions;
@@ -101,6 +119,30 @@ fn scan_and_suggest_reports_missing_packs_on_empty_registry() {
     assert!(text.contains("No language packs installed"));
     assert!(text.contains("bp lang add rust typescript"));
 
+    // Offline and Never policies tailor the hint accurately.
+    let mut offline_out = Vec::new();
+    render(
+        &report,
+        render_opts.with_hint_context(HintContext::new(
+            LangDownloads::Manual,
+            Connectivity::Offline,
+        )),
+        &mut offline_out,
+    )
+    .expect("render offline");
+    let offline_text = String::from_utf8(offline_out).expect("utf8");
+    assert!(offline_text.contains("Offline mode is enabled"));
+
+    let mut never_out = Vec::new();
+    render(
+        &report,
+        render_opts.with_hint_context(HintContext::new(LangDownloads::Never, Connectivity::Online)),
+        &mut never_out,
+    )
+    .expect("render never");
+    let never_text = String::from_utf8(never_out).expect("utf8");
+    assert!(never_text.contains("lang_downloads = \"never\""));
+
     let mut json_out = Vec::new();
     let json_opts = RenderOptions::new(
         ViewMode::Overview,
@@ -175,7 +217,7 @@ fn init_pack_creates_valid_manifest_and_query_and_list_renders_catalog() {
     let empty_packs_root = Utf8Path::from_path(dir.path())
         .expect("utf8")
         .join("installed");
-    let installed = list_installed_packs(&empty_packs_root).expect("list empty");
+    let installed = inspect_installed_packs(&empty_packs_root).expect("list empty");
     assert!(installed.is_empty());
 
     let mut out = Vec::new();
@@ -190,4 +232,133 @@ fn init_pack_creates_valid_manifest_and_query_and_list_renders_catalog() {
     assert!(text.contains("rust"));
     assert!(text.contains("typescript"));
     assert!(text.contains("available"));
+}
+
+#[test]
+fn resilient_pack_scanning_skips_hidden_and_reports_corrupt_packs() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+
+    // Leftover hidden staging & lock dirs must be ignored completely.
+    std::fs::create_dir_all(root.join(".installing-abc")).expect("staging");
+    std::fs::create_dir_all(root.join(".locks")).expect("locks");
+
+    // One corrupt pack dir with invalid TOML.
+    let broken = root.join("broken");
+    std::fs::create_dir_all(&broken).expect("broken dir");
+    std::fs::write(broken.join(PACK_MANIFEST_FILE), "not valid toml {{{{").expect("bad toml");
+
+    // Loading into registry must NOT crash the process.
+    let mut registry = LanguageRegistry::new();
+    load_installed_packs(&mut registry, &root).expect("resilient load should succeed");
+
+    // Inspection reports the corrupt pack cleanly without hidden dirs.
+    let entries = inspect_installed_packs(&root).expect("inspect");
+    assert_eq!(entries.len(), 1);
+    assert!(matches!(entries[0], PackEntryStatus::Corrupt(_)));
+
+    let mut out = Vec::new();
+    render_pack_list(
+        &entries,
+        PackListScope::Installed,
+        ColorPreference::Never,
+        &mut out,
+    )
+    .expect("render list");
+    let text = String::from_utf8(out).expect("utf8");
+    assert!(text.contains("broken"));
+    assert!(text.contains("bp lang remove broken"));
+
+    // `remove_pack` cleans up corrupt/receipt-less directories cleanly.
+    remove_pack(&root, "broken").expect("remove corrupt pack");
+    assert!(!broken.exists());
+}
+
+#[test]
+fn receipt_supports_legacy_v0_and_rejects_future_schema_cleanly() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+
+    let v0_path = root.join("v0.toml");
+    std::fs::write(
+        &v0_path,
+        "source = \"catalog:rust\"\n[libraries]\nrust = \"lib/libtree_sitter_rust.dylib\"\n",
+    )
+    .expect("write v0");
+    let v0 = InstallMetadata::load(&v0_path).expect("v0 should load");
+    assert_eq!(v0.schema_version(), 0);
+    assert_eq!(
+        v0.library_for("rust"),
+        Some("lib/libtree_sitter_rust.dylib")
+    );
+
+    let future_path = root.join(INSTALL_META_FILE);
+    std::fs::write(
+        &future_path,
+        "schema_version = 99\nsource = \"catalog:rust\"\nunknown_future_field = [1, 2, 3]\n",
+    )
+    .expect("write future");
+    let err = InstallMetadata::load(&future_path).expect_err("future schema must fail cleanly");
+    assert!(matches!(
+        err,
+        Error::UnsupportedReceiptSchema { found: 99, .. }
+    ));
+    assert!(err.to_string().contains("upgrade bp"));
+}
+
+#[test]
+fn git_url_canonicalization_and_cache_maintenance_preserve_markers_and_locks() {
+    assert_eq!(
+        canonicalize_repo_url("https://user:secret@GitHub.com/Tree-Sitter/Tree-Sitter-Rust.git/"),
+        "https://github.com/tree-sitter/tree-sitter-rust"
+    );
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cache = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+    ensure_cachedir_tag(&cache);
+    ensure_gitignore(&cache);
+    let lock = LockedFile::acquire(&cache.join(".lock"), LockMode::Shared, "test").expect("lock");
+    drop(lock);
+
+    std::fs::create_dir_all(cache.join(GIT_CACHE_BUCKET).join("db")).expect("active bucket");
+    std::fs::create_dir_all(cache.join("git-v99-old")).expect("obsolete bucket");
+
+    let pruned = maintain_cache(&cache, CacheMaintenance::Prune).expect("prune");
+    assert_eq!(pruned.removed_entries(), 1);
+    assert!(cache.join(GIT_CACHE_BUCKET).is_dir());
+    assert!(!cache.join("git-v99-old").exists());
+    assert!(cache.join(".lock").is_file());
+    assert!(cache.join("CACHEDIR.TAG").is_file());
+    assert!(cache.join(".gitignore").is_file());
+
+    let cleaned = maintain_cache(&cache, CacheMaintenance::Clean).expect("clean");
+    assert_eq!(cleaned.removed_entries(), 1);
+    assert!(!cache.join(GIT_CACHE_BUCKET).exists());
+    assert!(cache.join(".lock").is_file());
+    assert!(cache.join("CACHEDIR.TAG").is_file());
+}
+
+#[test]
+fn rm_rf_clears_readonly_files_without_following_symlinks() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+
+    let victim = root.join("victim");
+    std::fs::create_dir_all(&victim).expect("victim dir");
+    let ro_file = victim.join("pack.idx");
+    std::fs::write(&ro_file, b"readonly").expect("write");
+    let mut perms = std::fs::metadata(&ro_file).expect("meta").permissions();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&ro_file, perms).expect("set readonly");
+
+    // External target pointed to by a symlink inside `victim` must survive `rm_rf`.
+    let outside = root.join("outside.txt");
+    std::fs::write(&outside, b"keep me").expect("write outside");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(outside.as_std_path(), victim.join("link.txt").as_std_path())
+        .expect("symlink");
+
+    rm_rf(&victim).expect("rm_rf should succeed on readonly files");
+    assert!(!victim.exists());
+    assert!(outside.is_file());
 }

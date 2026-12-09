@@ -28,7 +28,9 @@ use crate::metrics::RepoReport;
 use crate::metrics::TestInclusion;
 use crate::metrics::UninstalledPackHint;
 use crate::pack::Catalog;
-use crate::pack::InstalledPackSummary;
+use crate::pack::LangDownloads;
+use crate::pack::PackEntryStatus;
+use crate::pack::git::Connectivity;
 
 /// Which report view to render.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +80,32 @@ impl ColorPreference {
     }
 }
 
+/// Policy context for rendering actionable missing-pack hints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HintContext {
+    downloads: LangDownloads,
+    connectivity: Connectivity,
+}
+
+impl HintContext {
+    #[must_use]
+    pub const fn new(downloads: LangDownloads, connectivity: Connectivity) -> Self {
+        Self {
+            downloads,
+            connectivity,
+        }
+    }
+}
+
+impl Default for HintContext {
+    fn default() -> Self {
+        Self {
+            downloads: LangDownloads::Manual,
+            connectivity: Connectivity::Online,
+        }
+    }
+}
+
 /// Rendering options passed to the formatter.
 #[derive(Debug, Clone, Copy)]
 pub struct RenderOptions {
@@ -87,6 +115,7 @@ pub struct RenderOptions {
     top: Option<usize>,
     tests: TestInclusion,
     color: ColorPreference,
+    hint_context: HintContext,
 }
 
 impl RenderOptions {
@@ -105,12 +134,22 @@ impl RenderOptions {
             top,
             tests,
             color: ColorPreference::Never,
+            hint_context: HintContext {
+                downloads: LangDownloads::Manual,
+                connectivity: Connectivity::Online,
+            },
         }
     }
 
     #[must_use]
     pub const fn with_color(mut self, color: ColorPreference) -> Self {
         self.color = color;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_hint_context(mut self, hint_context: HintContext) -> Self {
+        self.hint_context = hint_context;
         self
     }
 }
@@ -126,7 +165,7 @@ pub fn render<W: Write>(
         OutputFormat::Text => {
             let color = options.color.resolve();
             match options.view {
-                ViewMode::Overview => render_overview(report, color, writer),
+                ViewMode::Overview => render_overview(report, options.hint_context, color, writer),
                 ViewMode::Files => render_files(report, options, color, writer),
                 ViewMode::Functions => render_functions(report, options, color, writer),
             }
@@ -196,51 +235,92 @@ pub fn render_languages<W: Write>(
 
 /// Render installed or catalog-available language packs for `bp lang list`.
 pub fn render_pack_list<W: Write>(
-    installed: &[InstalledPackSummary],
+    entries: &[PackEntryStatus],
     scope: PackListScope,
     color_pref: ColorPreference,
     writer: &mut W,
 ) -> Result<(), Error> {
     let color = color_pref.resolve();
     match scope {
-        PackListScope::Installed => {
-            if installed.is_empty() {
-                writeln!(
-                    writer,
-                    "No language packs installed. Run `bp lang list --available` or `bp lang add <name>`."
-                )
-                .map_err(Error::Write)?;
-                return Ok(());
-            }
-            let mut table = new_buffer(color);
-            write_dim(&mut table, "  pack\tversion\textensions\tsource\n")?;
-            for pack in installed {
+        PackListScope::Installed => render_installed_pack_table(entries, color, writer),
+        PackListScope::Available => render_available_pack_table(entries, color, writer),
+    }
+}
+
+fn render_installed_pack_table<W: Write>(
+    entries: &[PackEntryStatus],
+    color: ResolvedColor,
+    writer: &mut W,
+) -> Result<(), Error> {
+    if entries.is_empty() {
+        writeln!(
+            writer,
+            "No language packs installed. Run `bp lang list --available` or `bp lang add <name>`."
+        )
+        .map_err(Error::Write)?;
+        return Ok(());
+    }
+
+    let mut table = new_buffer(color);
+    write_dim(&mut table, "  pack\tversion\textensions\tsource\n")?;
+    let mut corrupt_entries = Vec::new();
+
+    for entry in entries {
+        match entry {
+            PackEntryStatus::Healthy(pack) => {
                 write!(table, "  ").map_err(Error::Write)?;
                 write_cyan(&mut table, pack.name())?;
                 write!(table, "\t{}\t", pack.version()).map_err(Error::Write)?;
                 write_extensions(&mut table, pack.extensions())?;
                 writeln!(table, "\t{}", pack.source()).map_err(Error::Write)?;
             }
-            flush_aligned_table(&table, writer)
-        }
-        PackListScope::Available => {
-            let mut table = new_buffer(color);
-            write_dim(&mut table, "  pack\tstatus\textensions\tdescription\n")?;
-            for pack in Catalog::embedded().packs() {
-                let status = if installed.iter().any(|item| item.name() == pack.name()) {
-                    "installed"
-                } else {
-                    "available"
-                };
+            PackEntryStatus::Corrupt(corrupt) => {
                 write!(table, "  ").map_err(Error::Write)?;
-                write_cyan(&mut table, pack.name())?;
-                write!(table, "\t{status}\t").map_err(Error::Write)?;
-                write_extensions(&mut table, pack.extensions())?;
-                writeln!(table, "\t{}", pack.description()).map_err(Error::Write)?;
+                write_cyan(&mut table, corrupt.name())?;
+                writeln!(table, "\tcorrupt\t-\t{}", corrupt.path()).map_err(Error::Write)?;
+                corrupt_entries.push(corrupt);
             }
-            flush_aligned_table(&table, writer)
         }
     }
+    flush_aligned_table(&table, writer)?;
+
+    for corrupt in corrupt_entries {
+        writeln!(
+            writer,
+            "warning: pack `{}` is broken ({}); run `bp lang add --reinstall {}` or `bp lang remove {}`",
+            corrupt.name(),
+            corrupt.reason(),
+            corrupt.name(),
+            corrupt.name()
+        )
+        .map_err(Error::Write)?;
+    }
+    Ok(())
+}
+
+fn render_available_pack_table<W: Write>(
+    entries: &[PackEntryStatus],
+    color: ResolvedColor,
+    writer: &mut W,
+) -> Result<(), Error> {
+    let mut table = new_buffer(color);
+    write_dim(&mut table, "  pack\tstatus\textensions\tdescription\n")?;
+    for pack in Catalog::embedded().packs() {
+        let status = match entries.iter().find(|entry| match entry {
+            PackEntryStatus::Healthy(summary) => summary.name() == pack.name(),
+            PackEntryStatus::Corrupt(corrupt) => corrupt.name() == pack.name(),
+        }) {
+            Some(PackEntryStatus::Healthy(_)) => "installed",
+            Some(PackEntryStatus::Corrupt(_)) => "corrupt",
+            None => "available",
+        };
+        write!(table, "  ").map_err(Error::Write)?;
+        write_cyan(&mut table, pack.name())?;
+        write!(table, "\t{status}\t").map_err(Error::Write)?;
+        write_extensions(&mut table, pack.extensions())?;
+        writeln!(table, "\t{}", pack.description()).map_err(Error::Write)?;
+    }
+    flush_aligned_table(&table, writer)
 }
 
 fn write_extensions(buf: &mut Buffer, extensions: &[String]) -> Result<(), Error> {
@@ -352,11 +432,12 @@ fn render_json<W: Write>(
 
 fn render_overview<W: Write>(
     report: &RepoReport,
+    hint_context: HintContext,
     color: ResolvedColor,
     writer: &mut W,
 ) -> Result<(), Error> {
     if report.files() == 0 && !report.uninstalled_packs().is_empty() {
-        return render_no_packs_suggestion(report.uninstalled_packs(), color, writer);
+        return render_no_packs_suggestion(report.uninstalled_packs(), hint_context, color, writer);
     }
 
     render_overview_counts(report, color, writer)?;
@@ -372,13 +453,14 @@ fn render_overview<W: Write>(
     writer.write_all(hint.as_slice()).map_err(Error::Write)?;
 
     if !report.uninstalled_packs().is_empty() {
-        render_skipped_packs_hint(report.uninstalled_packs(), color, writer)?;
+        render_skipped_packs_hint(report.uninstalled_packs(), hint_context, color, writer)?;
     }
     Ok(())
 }
 
 fn render_no_packs_suggestion<W: Write>(
     hints: &[UninstalledPackHint],
+    hint_context: HintContext,
     color: ResolvedColor,
     writer: &mut W,
 ) -> Result<(), Error> {
@@ -406,12 +488,32 @@ fn render_no_packs_suggestion<W: Write>(
         .map(UninstalledPackHint::pack)
         .collect::<Vec<_>>()
         .join(" ");
-    writeln!(writer, "\nInstall with:\n  bp lang add {install_args}").map_err(Error::Write)?;
+    match (hint_context.connectivity, hint_context.downloads) {
+        (Connectivity::Offline, _) => {
+            writeln!(
+                writer,
+                "\nOffline mode is enabled; run without `--offline` to install:\n  bp lang add {install_args}"
+            )
+            .map_err(Error::Write)?;
+        }
+        (_, LangDownloads::Never) => {
+            writeln!(
+                writer,
+                "\nLanguage pack downloads are disabled (`lang_downloads = \"never\"`); change to `manual` or `automatic` to run:\n  bp lang add {install_args}"
+            )
+            .map_err(Error::Write)?;
+        }
+        (Connectivity::Online, LangDownloads::Manual | LangDownloads::Automatic) => {
+            writeln!(writer, "\nInstall with:\n  bp lang add {install_args}")
+                .map_err(Error::Write)?;
+        }
+    }
     Ok(())
 }
 
 fn render_skipped_packs_hint<W: Write>(
     hints: &[UninstalledPackHint],
+    hint_context: HintContext,
     color: ResolvedColor,
     writer: &mut W,
 ) -> Result<(), Error> {
@@ -428,13 +530,18 @@ fn render_skipped_packs_hint<W: Write>(
 
     let total_files: usize = hints.iter().map(UninstalledPackHint::files).sum();
     let noun = if total_files == 1 { "file" } else { "files" };
+    let reason = match (hint_context.connectivity, hint_context.downloads) {
+        (Connectivity::Offline, _) => format!("offline mode — run: bp lang add {install_args}"),
+        (_, LangDownloads::Never) => {
+            String::from("no pack installed, `lang_downloads = \"never\"`")
+        }
+        (Connectivity::Online, LangDownloads::Manual | LangDownloads::Automatic) => {
+            format!("no pack installed — run: bp lang add {install_args}")
+        }
+    };
+
     let mut buf = new_buffer(color);
-    write_dim(
-        &mut buf,
-        &format!(
-            "Skipped {summary} {noun} (no pack installed — run: bp lang add {install_args})\n"
-        ),
-    )?;
+    write_dim(&mut buf, &format!("Skipped {summary} {noun} ({reason})\n"))?;
     writer.write_all(buf.as_slice()).map_err(Error::Write)?;
     Ok(())
 }

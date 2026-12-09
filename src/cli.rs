@@ -10,6 +10,10 @@ use clap::ValueEnum;
 use crate::lang::LanguageRegistry;
 use crate::metrics::MetricKind;
 use crate::metrics::TestInclusion;
+use crate::pack::LangDownloads;
+use crate::pack::git::Connectivity;
+use crate::pack::install::CacheMaintenance;
+use crate::pack::install::ReinstallMode;
 use crate::report::ColorPreference;
 use crate::report::OutputFormat;
 use crate::report::PackListScope;
@@ -31,6 +35,7 @@ pub enum CommandMode {
 pub enum LangCommand {
     Add {
         targets: Vec<String>,
+        reinstall: ReinstallMode,
     },
     List {
         scope: PackListScope,
@@ -40,10 +45,14 @@ pub enum LangCommand {
     },
     Update {
         names: Vec<String>,
+        reinstall: ReinstallMode,
     },
     Init {
         dir: Utf8PathBuf,
         name: Option<String>,
+    },
+    Cache {
+        mode: CacheMaintenance,
     },
 }
 
@@ -108,6 +117,14 @@ pub struct Cli {
     #[arg(long, action = ArgAction::Count)]
     include_tests: u8,
 
+    /// Automatically install missing official language packs detected during analysis.
+    #[arg(long, action = ArgAction::Count)]
+    auto_install: u8,
+
+    /// Disable network access for git fetches and pack downloads.
+    #[arg(long, global = true, action = ArgAction::Count)]
+    offline: u8,
+
     /// Control ANSI color output.
     #[arg(long, global = true, value_enum, default_value_t = ColorArg::Auto)]
     color: ColorArg,
@@ -121,7 +138,7 @@ pub struct Cli {
 // clap's `#[derive(Subcommand)]` requires an enum for top-level subcommands.
 // ast-grep-ignore: rust-no-single-member-enum
 enum Subcommands {
-    /// Manage language packs (`add`, `list`, `remove`, `update`, `init`).
+    /// Manage language packs (`add`, `list`, `remove`, `update`, `init`, `cache`).
     Lang {
         #[command(subcommand)]
         action: LangSubcommand,
@@ -134,6 +151,9 @@ enum LangSubcommand {
     Add {
         #[arg(required = true, value_name = "PACK")]
         targets: Vec<String>,
+        /// Rebuild and reinstall even if the pack is already up to date.
+        #[arg(long, alias = "force", action = ArgAction::Count)]
+        reinstall: u8,
     },
     /// List installed language packs (or `--available` catalog packs).
     List {
@@ -150,6 +170,9 @@ enum LangSubcommand {
     Update {
         #[arg(value_name = "NAME")]
         names: Vec<String>,
+        /// Rebuild and reinstall even if packs match the latest manifest.
+        #[arg(long, alias = "force", action = ArgAction::Count)]
+        reinstall: u8,
     },
     /// Scaffold a starter language pack directory (`pack.toml` + `.scm` query).
     Init {
@@ -160,6 +183,19 @@ enum LangSubcommand {
         #[arg(long, value_name = "NAME")]
         name: Option<String>,
     },
+    /// Maintain the git grammar cache (`clean`, `prune`).
+    Cache {
+        #[command(subcommand)]
+        action: CacheSubcommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum CacheSubcommand {
+    /// Remove all cached grammar repositories and checkouts.
+    Clean,
+    /// Remove obsolete cache buckets while keeping the active git cache.
+    Prune,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -208,8 +244,13 @@ impl Cli {
     pub fn command_mode(&self) -> CommandMode {
         if let Some(Subcommands::Lang { action }) = &self.command {
             let lang_cmd = match action {
-                LangSubcommand::Add { targets } => LangCommand::Add {
+                LangSubcommand::Add { targets, reinstall } => LangCommand::Add {
                     targets: targets.clone(),
+                    reinstall: if *reinstall > 0 {
+                        ReinstallMode::Force
+                    } else {
+                        ReinstallMode::IfNeeded
+                    },
                 },
                 LangSubcommand::List { available } => LangCommand::List {
                     scope: if *available > 0 {
@@ -221,12 +262,23 @@ impl Cli {
                 LangSubcommand::Remove { names } => LangCommand::Remove {
                     names: names.clone(),
                 },
-                LangSubcommand::Update { names } => LangCommand::Update {
+                LangSubcommand::Update { names, reinstall } => LangCommand::Update {
                     names: names.clone(),
+                    reinstall: if *reinstall > 0 {
+                        ReinstallMode::Force
+                    } else {
+                        ReinstallMode::IfNeeded
+                    },
                 },
                 LangSubcommand::Init { dir, name } => LangCommand::Init {
                     dir: dir.clone(),
                     name: name.clone(),
+                },
+                LangSubcommand::Cache { action } => LangCommand::Cache {
+                    mode: match action {
+                        CacheSubcommand::Clean => CacheMaintenance::Clean,
+                        CacheSubcommand::Prune => CacheMaintenance::Prune,
+                    },
                 },
             };
             return CommandMode::Lang(lang_cmd);
@@ -245,6 +297,26 @@ impl Cli {
     #[must_use]
     pub fn config_path(&self) -> Option<&Utf8Path> {
         self.config.as_deref()
+    }
+
+    /// Requested network connectivity policy (`--offline`).
+    #[must_use]
+    pub const fn connectivity(&self) -> Connectivity {
+        if self.offline > 0 {
+            Connectivity::Offline
+        } else {
+            Connectivity::Online
+        }
+    }
+
+    /// Resolve effective language pack download policy (`--auto-install` overrides config/env).
+    #[must_use]
+    pub const fn resolve_downloads(&self, configured: LangDownloads) -> LangDownloads {
+        if self.auto_install > 0 {
+            LangDownloads::Automatic
+        } else {
+            configured
+        }
     }
 
     /// Requested color preference.

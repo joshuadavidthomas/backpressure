@@ -110,6 +110,40 @@ pub enum Error {
     )]
     PackDirUnavailable,
 
+    #[error("could not determine cache directory (set BP_CACHE_DIR or XDG_CACHE_HOME/HOME)")]
+    CacheDirUnavailable,
+
+    #[error(
+        "receipt {path} uses schema v{found}, but this version of bp only supports up to v{supported}; upgrade bp"
+    )]
+    UnsupportedReceiptSchema {
+        path: Utf8PathBuf,
+        found: u32,
+        supported: u32,
+    },
+
+    #[error(
+        "language pack downloads are disabled (`lang_downloads = \"never\"`); change to `manual` or `automatic` to install `{pack}`"
+    )]
+    DownloadsDisabled { pack: String },
+
+    #[error(
+        "remote git fetch blocked in offline mode for `{repo}` (run without `--offline` to fetch)"
+    )]
+    OfflineGitFetch { repo: String },
+
+    #[error("failed to acquire {mode} lock for `{resource}` at {path}: {source}")]
+    LockFailed {
+        mode: String,
+        resource: String,
+        path: Utf8PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("multiple pack operations failed:\n{details}")]
+    BatchPack { details: String },
+
     #[error("pack `{pack}` manifest {path} is invalid: {detail}")]
     InvalidPackManifest {
         pack: String,

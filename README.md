@@ -26,15 +26,22 @@ Manage packs with `bp lang`:
 # Browse the official pack catalog
 bp lang list --available
 
-# Install from the official catalog, a local directory, or a git URL
+# Install from the official catalog, a local directory, or a git URL (parallel + idempotent)
 bp lang add rust typescript python
 bp lang add ./langs/rust
+bp lang add --reinstall rust
 bp lang add https://github.com/user/bp-pack-ruby
 
-# List, update, or remove installed packs
+# List, update, remove, or maintain the git grammar cache
 bp lang list
 bp lang update
 bp lang remove python
+bp lang cache prune
+bp lang cache clean
+
+# Opt-in auto-install during scans (or set `lang_downloads = "automatic"` / `BP_LANG_DOWNLOADS=auto`)
+bp --auto-install
+bp --offline
 
 # Scaffold a new custom language pack (pack.toml + starter .scm)
 bp lang init ./my-lang
