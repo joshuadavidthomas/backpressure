@@ -38,10 +38,10 @@ Run `just` to list all recipes:
 ## Adding a Language
 
 ### Via `.bp.toml` (external / experimental grammars)
-You do not need to modify Rust code to support a new Tree-sitter grammar. Point `.bp.toml` at the compiled `.dylib`/`.so` and a `.scm` query mapping the grammar's nodes to `bp`'s capture vocabulary (see `examples/exact/` and `ARCHITECTURE.md`).
+You do not need to modify Rust code to support a new Tree-sitter grammar. Point `.bp.toml` at the compiled `.dylib`/`.so` and a `.scm` query mapping the grammar's nodes to `bp`'s capture vocabulary (see `examples/exact/` and `src/query.rs`).
 
 ### As a Built-in Language
 1. Add the `tree-sitter-<lang>` crate to `Cargo.toml`.
-2. Add `src/lang/queries/<lang>.scm` using the standard capture vocabulary in `ARCHITECTURE.md`.
+2. Add `src/lang/queries/<lang>.scm` using the capture vocabulary defined in `src/query.rs`.
 3. Register the language in `src/lang/builtin.rs`.
 4. Add golden metric tests in `tests/metrics.rs` (including nested vs. flattened cognitive complexity, `else if` chains, and test detection) and add the language to `tests/properties.rs` and `benches/pipeline.rs`.
