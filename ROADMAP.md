@@ -23,8 +23,7 @@
 
 ## Up Next
 
-### Pack Distribution & Prebuilt Grammars
-- [ ] Publish prebuilt per-target Tree-sitter shared libraries with checksum verification so `bp lang add` works even without a local C compiler (`cc`), keeping local `cc` compilation as fallback.
+### Pack Catalog
 - [ ] Expand the official pack catalog (`csharp`, `php`, `elixir`, `kotlin`, `bash`, etc.).
 
 ### Evaluation & Optional Guardrails
@@ -34,6 +33,9 @@
 ### Packaging & `v0.1.0` Release
 - [ ] Cross-platform standalone binary builds (`linux x86_64/aarch64`, `macos x86_64/aarch64`, `windows x86_64`) with SHA256 checksums and GitHub attestations.
 - [ ] Automated release workflow (`build.yml` + `release.yml`), `CHANGELOG.md`, and distribution channels (GitHub Releases, crates.io, Homebrew / Nix package).
+
+## Deferred
+- [ ] Publish prebuilt per-target Tree-sitter shared libraries with checksum verification so `bp lang add` works without a local C compiler (`cc`) — deferred until there is clear demand for `cc`-free installs; local `cc` compilation with the `git-v0` cache avoids maintaining a cross-platform native grammar distribution pipeline.
 
 ## Deliberate Non-Goals
 - **No qualitative idiom/pattern bans** — use `ast-grep`, Clippy, Ruff, or Biome for style and safety rules.
