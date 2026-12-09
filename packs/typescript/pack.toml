@@ -1,0 +1,43 @@
+[pack]
+name = "typescript"
+version = "0.1.0"
+description = "TypeScript and TSX complexity metrics"
+
+[languages.typescript]
+name = "TypeScript"
+extensions = ["ts", "mts", "cts"]
+aliases = ["ts"]
+test_files = [
+  "tests/**",
+  "**/tests/**",
+  "**/__tests__/**",
+  "*.test.*",
+  "*.spec.*",
+  "*_test.ts",
+]
+query = "typescript.scm"
+symbol = "tree_sitter_typescript"
+
+[languages.typescript.grammar]
+repo = "https://github.com/tree-sitter/tree-sitter-typescript"
+rev = "v0.23.2"
+path = "typescript/src"
+
+[languages.tsx]
+name = "TSX"
+extensions = ["tsx"]
+aliases = []
+test_files = [
+  "tests/**",
+  "**/tests/**",
+  "**/__tests__/**",
+  "*.test.*",
+  "*.spec.*",
+]
+query = "typescript.scm"
+symbol = "tree_sitter_tsx"
+
+[languages.tsx.grammar]
+repo = "https://github.com/tree-sitter/tree-sitter-typescript"
+rev = "v0.23.2"
+path = "tsx/src"

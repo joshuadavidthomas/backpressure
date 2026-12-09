@@ -1,0 +1,21 @@
+[pack]
+name = "swift"
+version = "0.1.0"
+description = "Swift complexity metrics"
+
+[languages.swift]
+name = "Swift"
+extensions = ["swift"]
+aliases = []
+test_files = [
+  "Tests/**",
+  "**/Tests/**",
+  "*Tests.swift",
+  "*Test.swift",
+]
+query = "swift.scm"
+symbol = "tree_sitter_swift"
+
+[languages.swift.grammar]
+repo = "https://github.com/alex-pinkus/tree-sitter-swift"
+rev = "0.7.4-with-generated-files"

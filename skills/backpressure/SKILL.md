@@ -22,8 +22,10 @@ Use `bp` as continuous, advisory complexity backpressure while editing and refac
   bp --diff --top 15       # top 15 complexity changes
   bp --diff --json         # structured JSON
   ```
-- **Custom language plugins** (auto-loaded from `.bp.toml` or `~/.config/backpressure/config.toml`):
+- **Language packs** (every language is installed as a pack, or overridden via `.bp.toml`):
   ```sh
+  bp lang list --available
+  bp lang add rust typescript python
   bp --list-languages
   ```
 

@@ -1,18 +1,21 @@
-use crate::error::Error;
-use crate::lang::LanguageDefinition;
-use crate::lang::LanguageOrigin;
-use crate::lang::LanguageRegistry;
-use crate::lang::LanguageSpec;
+use backpressure::error::Error;
+use backpressure::lang::LanguageDefinition;
+use backpressure::lang::LanguageOrigin;
+use backpressure::lang::LanguageRegistry;
+use backpressure::lang::LanguageSpec;
 
-/// Register all first-party built-in languages.
-pub fn register_all(registry: &mut LanguageRegistry) -> Result<(), Error> {
-    let builtins = [
+/// Build a [`LanguageRegistry`] populated from the dev-only Tree-sitter grammars and the
+/// real `.scm` query files under `packs/`, keeping tests and benchmarks 100% offline.
+pub fn dev_registry() -> Result<LanguageRegistry, Error> {
+    let mut registry = LanguageRegistry::new();
+
+    let defs = [
         LanguageDefinition::new(
             String::from("rust"),
             String::from("Rust"),
-            LanguageOrigin::Builtin,
+            LanguageOrigin::Pack,
             tree_sitter_rust::LANGUAGE.into(),
-            String::from(include_str!("queries/rust.scm")),
+            String::from(include_str!("../../packs/rust/rust.scm")),
         )
         .with_extensions(vec![String::from("rs")])
         .with_aliases(vec![String::from("rs")])
@@ -24,9 +27,9 @@ pub fn register_all(registry: &mut LanguageRegistry) -> Result<(), Error> {
         LanguageDefinition::new(
             String::from("typescript"),
             String::from("TypeScript"),
-            LanguageOrigin::Builtin,
+            LanguageOrigin::Pack,
             tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
-            String::from(include_str!("queries/typescript.scm")),
+            String::from(include_str!("../../packs/typescript/typescript.scm")),
         )
         .with_extensions(vec![
             String::from("ts"),
@@ -45,9 +48,9 @@ pub fn register_all(registry: &mut LanguageRegistry) -> Result<(), Error> {
         LanguageDefinition::new(
             String::from("tsx"),
             String::from("TSX"),
-            LanguageOrigin::Builtin,
+            LanguageOrigin::Pack,
             tree_sitter_typescript::LANGUAGE_TSX.into(),
-            String::from(include_str!("queries/typescript.scm")),
+            String::from(include_str!("../../packs/typescript/typescript.scm")),
         )
         .with_extensions(vec![String::from("tsx")])
         .with_test_patterns(vec![
@@ -60,9 +63,9 @@ pub fn register_all(registry: &mut LanguageRegistry) -> Result<(), Error> {
         LanguageDefinition::new(
             String::from("javascript"),
             String::from("JavaScript"),
-            LanguageOrigin::Builtin,
+            LanguageOrigin::Pack,
             tree_sitter_javascript::LANGUAGE.into(),
-            String::from(include_str!("queries/javascript.scm")),
+            String::from(include_str!("../../packs/javascript/javascript.scm")),
         )
         .with_extensions(vec![
             String::from("js"),
@@ -82,9 +85,9 @@ pub fn register_all(registry: &mut LanguageRegistry) -> Result<(), Error> {
         LanguageDefinition::new(
             String::from("python"),
             String::from("Python"),
-            LanguageOrigin::Builtin,
+            LanguageOrigin::Pack,
             tree_sitter_python::LANGUAGE.into(),
-            String::from(include_str!("queries/python.scm")),
+            String::from(include_str!("../../packs/python/python.scm")),
         )
         .with_extensions(vec![String::from("py"), String::from("pyi")])
         .with_aliases(vec![String::from("py")])
@@ -98,9 +101,9 @@ pub fn register_all(registry: &mut LanguageRegistry) -> Result<(), Error> {
         LanguageDefinition::new(
             String::from("go"),
             String::from("Go"),
-            LanguageOrigin::Builtin,
+            LanguageOrigin::Pack,
             tree_sitter_go::LANGUAGE.into(),
-            String::from(include_str!("queries/go.scm")),
+            String::from(include_str!("../../packs/go/go.scm")),
         )
         .with_extensions(vec![String::from("go")])
         .with_aliases(vec![String::from("golang")])
@@ -108,9 +111,9 @@ pub fn register_all(registry: &mut LanguageRegistry) -> Result<(), Error> {
         LanguageDefinition::new(
             String::from("swift"),
             String::from("Swift"),
-            LanguageOrigin::Builtin,
+            LanguageOrigin::Pack,
             tree_sitter_swift::LANGUAGE.into(),
-            String::from(include_str!("queries/swift.scm")),
+            String::from(include_str!("../../packs/swift/swift.scm")),
         )
         .with_extensions(vec![String::from("swift")])
         .with_test_patterns(vec![
@@ -121,9 +124,9 @@ pub fn register_all(registry: &mut LanguageRegistry) -> Result<(), Error> {
         ]),
     ];
 
-    for def in builtins {
+    for def in defs {
         registry.register(LanguageSpec::from_definition(def)?);
     }
 
-    Ok(())
+    Ok(registry)
 }

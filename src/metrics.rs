@@ -317,6 +317,47 @@ impl MetricSummary {
     }
 }
 
+/// Count of recognized files skipped because their official language pack is not installed.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct UninstalledPackHint {
+    pack: String,
+    display: String,
+    files: usize,
+    extensions: Vec<String>,
+}
+
+impl UninstalledPackHint {
+    #[must_use]
+    pub const fn new(pack: String, display: String, files: usize, extensions: Vec<String>) -> Self {
+        Self {
+            pack,
+            display,
+            files,
+            extensions,
+        }
+    }
+
+    #[must_use]
+    pub fn pack(&self) -> &str {
+        &self.pack
+    }
+
+    #[must_use]
+    pub fn display(&self) -> &str {
+        &self.display
+    }
+
+    #[must_use]
+    pub const fn files(&self) -> usize {
+        self.files
+    }
+
+    #[must_use]
+    pub fn extensions(&self) -> &[String] {
+        &self.extensions
+    }
+}
+
 /// Full report produced for a set of analyzed files.
 #[derive(Debug, Clone, Serialize)]
 pub struct RepoReport {
@@ -332,6 +373,8 @@ pub struct RepoReport {
     npath: MetricSummary,
     exits: MetricSummary,
     file_metrics: Vec<FileMetrics>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    uninstalled_packs: Vec<UninstalledPackHint>,
 }
 
 impl RepoReport {
@@ -400,7 +443,20 @@ impl RepoReport {
             npath,
             exits,
             file_metrics,
+            uninstalled_packs: Vec::new(),
         }
+    }
+
+    /// Attach counts of recognized files skipped because their language packs are not installed.
+    #[must_use]
+    pub fn with_uninstalled_packs(mut self, packs: Vec<UninstalledPackHint>) -> Self {
+        self.uninstalled_packs = packs;
+        self
+    }
+
+    #[must_use]
+    pub fn uninstalled_packs(&self) -> &[UninstalledPackHint] {
+        &self.uninstalled_packs
     }
 
     #[must_use]

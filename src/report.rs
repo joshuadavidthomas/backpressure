@@ -26,6 +26,9 @@ use crate::metrics::MetricKind;
 use crate::metrics::MetricSummary;
 use crate::metrics::RepoReport;
 use crate::metrics::TestInclusion;
+use crate::metrics::UninstalledPackHint;
+use crate::pack::Catalog;
+use crate::pack::InstalledPackSummary;
 
 /// Which report view to render.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,20 +146,37 @@ pub fn render_diff<W: Write>(
     }
 }
 
+/// Which packs to display in `bp lang list`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackListScope {
+    Installed,
+    Available,
+}
+
 /// Render the `--list-languages` table using elastic tab alignment and optional colors.
 pub fn render_languages<W: Write>(
     registry: &LanguageRegistry,
     color_pref: ColorPreference,
     writer: &mut W,
 ) -> Result<(), Error> {
+    let specs: Vec<_> = registry.iter().collect();
+    if specs.is_empty() {
+        writeln!(
+            writer,
+            "No languages installed. Run `bp lang list --available` or `bp lang add <name>`."
+        )
+        .map_err(Error::Write)?;
+        return Ok(());
+    }
+
     let color = color_pref.resolve();
     let mut table = new_buffer(color);
     write_dim(&mut table, "  language\torigin\tdisplay\textensions\n")?;
 
-    for spec in registry.iter() {
+    for spec in specs {
         let origin = match spec.origin() {
-            LanguageOrigin::Builtin => "builtin",
-            LanguageOrigin::Plugin => "plugin",
+            LanguageOrigin::Pack => "pack",
+            LanguageOrigin::Config => "config",
         };
 
         write!(table, "  ").map_err(Error::Write)?;
@@ -174,6 +194,65 @@ pub fn render_languages<W: Write>(
     flush_aligned_table(&table, writer)
 }
 
+/// Render installed or catalog-available language packs for `bp lang list`.
+pub fn render_pack_list<W: Write>(
+    installed: &[InstalledPackSummary],
+    scope: PackListScope,
+    color_pref: ColorPreference,
+    writer: &mut W,
+) -> Result<(), Error> {
+    let color = color_pref.resolve();
+    match scope {
+        PackListScope::Installed => {
+            if installed.is_empty() {
+                writeln!(
+                    writer,
+                    "No language packs installed. Run `bp lang list --available` or `bp lang add <name>`."
+                )
+                .map_err(Error::Write)?;
+                return Ok(());
+            }
+            let mut table = new_buffer(color);
+            write_dim(&mut table, "  pack\tversion\textensions\tsource\n")?;
+            for pack in installed {
+                write!(table, "  ").map_err(Error::Write)?;
+                write_cyan(&mut table, pack.name())?;
+                write!(table, "\t{}\t", pack.version()).map_err(Error::Write)?;
+                write_extensions(&mut table, pack.extensions())?;
+                writeln!(table, "\t{}", pack.source()).map_err(Error::Write)?;
+            }
+            flush_aligned_table(&table, writer)
+        }
+        PackListScope::Available => {
+            let mut table = new_buffer(color);
+            write_dim(&mut table, "  pack\tstatus\textensions\tdescription\n")?;
+            for pack in Catalog::embedded().packs() {
+                let status = if installed.iter().any(|item| item.name() == pack.name()) {
+                    "installed"
+                } else {
+                    "available"
+                };
+                write!(table, "  ").map_err(Error::Write)?;
+                write_cyan(&mut table, pack.name())?;
+                write!(table, "\t{status}\t").map_err(Error::Write)?;
+                write_extensions(&mut table, pack.extensions())?;
+                writeln!(table, "\t{}", pack.description()).map_err(Error::Write)?;
+            }
+            flush_aligned_table(&table, writer)
+        }
+    }
+}
+
+fn write_extensions(buf: &mut Buffer, extensions: &[String]) -> Result<(), Error> {
+    for (idx, ext) in extensions.iter().enumerate() {
+        if idx > 0 {
+            write!(buf, ", ").map_err(Error::Write)?;
+        }
+        write!(buf, ".{ext}").map_err(Error::Write)?;
+    }
+    Ok(())
+}
+
 #[derive(Serialize)]
 struct JsonEnvelope<'a> {
     schema_version: u32,
@@ -183,6 +262,8 @@ struct JsonEnvelope<'a> {
     files: Option<Vec<FileRow<'a>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     functions: Option<Vec<&'a FunctionMetrics>>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    uninstalled_packs: &'a [UninstalledPackHint],
 }
 
 #[derive(Serialize)]
@@ -261,6 +342,7 @@ fn render_json<W: Write>(
         },
         files,
         functions,
+        uninstalled_packs: report.uninstalled_packs(),
     };
 
     serde_json::to_writer_pretty(&mut *writer, &envelope)?;
@@ -273,6 +355,10 @@ fn render_overview<W: Write>(
     color: ResolvedColor,
     writer: &mut W,
 ) -> Result<(), Error> {
+    if report.files() == 0 && !report.uninstalled_packs().is_empty() {
+        return render_no_packs_suggestion(report.uninstalled_packs(), color, writer);
+    }
+
     render_overview_counts(report, color, writer)?;
     render_language_breakdown(report, color, writer)?;
     render_complexity_table(report, color, writer)?;
@@ -284,6 +370,72 @@ fn render_overview<W: Write>(
         "More detail: --files, --functions [PATHS...], --diff [REF], --json\n",
     )?;
     writer.write_all(hint.as_slice()).map_err(Error::Write)?;
+
+    if !report.uninstalled_packs().is_empty() {
+        render_skipped_packs_hint(report.uninstalled_packs(), color, writer)?;
+    }
+    Ok(())
+}
+
+fn render_no_packs_suggestion<W: Write>(
+    hints: &[UninstalledPackHint],
+    color: ResolvedColor,
+    writer: &mut W,
+) -> Result<(), Error> {
+    writeln!(
+        writer,
+        "No language packs installed for files found in this directory:"
+    )
+    .map_err(Error::Write)?;
+
+    let mut table = new_buffer(color);
+    for hint in hints {
+        let noun = if hint.files() == 1 { "file" } else { "files" };
+        write!(table, "  ").map_err(Error::Write)?;
+        write_cyan(&mut table, hint.pack())?;
+        write!(table, "\t").map_err(Error::Write)?;
+        write_commas_usize(&mut table, hint.files())?;
+        write!(table, " {noun}\t(").map_err(Error::Write)?;
+        write_extensions(&mut table, hint.extensions())?;
+        writeln!(table, ")").map_err(Error::Write)?;
+    }
+    flush_aligned_table(&table, writer)?;
+
+    let install_args = hints
+        .iter()
+        .map(UninstalledPackHint::pack)
+        .collect::<Vec<_>>()
+        .join(" ");
+    writeln!(writer, "\nInstall with:\n  bp lang add {install_args}").map_err(Error::Write)?;
+    Ok(())
+}
+
+fn render_skipped_packs_hint<W: Write>(
+    hints: &[UninstalledPackHint],
+    color: ResolvedColor,
+    writer: &mut W,
+) -> Result<(), Error> {
+    let summary = hints
+        .iter()
+        .map(|hint| format!("{} {}", hint.files(), hint.display()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let install_args = hints
+        .iter()
+        .map(UninstalledPackHint::pack)
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    let total_files: usize = hints.iter().map(UninstalledPackHint::files).sum();
+    let noun = if total_files == 1 { "file" } else { "files" };
+    let mut buf = new_buffer(color);
+    write_dim(
+        &mut buf,
+        &format!(
+            "Skipped {summary} {noun} (no pack installed — run: bp lang add {install_args})\n"
+        ),
+    )?;
+    writer.write_all(buf.as_slice()).map_err(Error::Write)?;
     Ok(())
 }
 

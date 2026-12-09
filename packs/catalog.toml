@@ -1,0 +1,45 @@
+[registry]
+repo = "https://github.com/joshuadavidthomas/backpressure"
+subdir = "packs"
+
+[[packs]]
+name = "rust"
+display = "Rust"
+description = "Rust complexity metrics"
+extensions = ["rs"]
+aliases = ["rs"]
+
+[[packs]]
+name = "typescript"
+display = "TypeScript"
+description = "TypeScript and TSX complexity metrics"
+extensions = ["ts", "mts", "cts", "tsx"]
+aliases = ["ts", "tsx"]
+
+[[packs]]
+name = "javascript"
+display = "JavaScript"
+description = "JavaScript and JSX complexity metrics"
+extensions = ["js", "jsx", "mjs", "cjs"]
+aliases = ["js", "jsx"]
+
+[[packs]]
+name = "python"
+display = "Python"
+description = "Python complexity metrics"
+extensions = ["py", "pyi"]
+aliases = ["py"]
+
+[[packs]]
+name = "go"
+display = "Go"
+description = "Go complexity metrics"
+extensions = ["go"]
+aliases = ["golang"]
+
+[[packs]]
+name = "swift"
+display = "Swift"
+description = "Swift complexity metrics"
+extensions = ["swift"]
+aliases = []

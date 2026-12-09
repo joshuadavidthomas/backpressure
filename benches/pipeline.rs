@@ -18,6 +18,9 @@ use divan::black_box;
 use divan::counter::BytesCount;
 use tree_sitter::Parser;
 
+#[path = "../tests/support/registry.rs"]
+mod support;
+
 #[global_allocator]
 static ALLOC: AllocProfiler = AllocProfiler::system();
 
@@ -127,7 +130,7 @@ func evaluateScore(values: [Int], threshold: Int, bonus: Bool) -> Int {
 
 #[expect(clippy::expect_used, reason = "Benchmark setup helper")]
 fn builtins() -> LanguageRegistry {
-    LanguageRegistry::with_builtins().expect("builtin registry")
+    support::dev_registry().expect("dev registry")
 }
 
 /// Baseline: Tree-sitter parsing alone on `src/metrics.rs`.

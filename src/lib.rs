@@ -4,6 +4,7 @@ pub mod diff;
 pub mod error;
 pub mod lang;
 pub mod metrics;
+pub mod pack;
 pub mod query;
 pub mod report;
 pub mod walk;

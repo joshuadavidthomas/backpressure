@@ -1,4 +1,3 @@
-pub mod builtin;
 pub mod dynamic;
 
 use std::collections::BTreeMap;
@@ -17,11 +16,11 @@ use tree_sitter::Query;
 use crate::error::Error;
 use crate::query::CaptureKind;
 
-/// Whether a language came from the built-in bundle or an external plugin config.
+/// Whether a language came from an installed language pack or a config file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LanguageOrigin {
-    Builtin,
-    Plugin,
+    Pack,
+    Config,
 }
 
 /// Whether a file is classified as production code or a test file based on its path.
@@ -239,11 +238,10 @@ pub struct LanguageRegistry {
 }
 
 impl LanguageRegistry {
-    /// Build a registry pre-populated with all built-in languages.
-    pub fn with_builtins() -> Result<Self, Error> {
-        let mut registry = Self::default();
-        builtin::register_all(&mut registry)?;
-        Ok(registry)
+    /// Create an empty registry.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// Register or override a language specification.
@@ -297,7 +295,7 @@ impl LanguageRegistry {
     }
 }
 
-fn is_ignored_bundle(file_name: &str) -> bool {
+pub(crate) fn is_ignored_bundle(file_name: &str) -> bool {
     file_name.ends_with(".min.js")
         || file_name.ends_with(".min.mjs")
         || file_name.ends_with(".min.cjs")

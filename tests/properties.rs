@@ -9,8 +9,10 @@ use camino::Utf8Path;
 use num_bigint::BigUint;
 use proptest::prelude::*;
 
-static REGISTRY: LazyLock<Result<LanguageRegistry, Error>> =
-    LazyLock::new(LanguageRegistry::with_builtins);
+#[path = "support/registry.rs"]
+mod support;
+
+static REGISTRY: LazyLock<Result<LanguageRegistry, Error>> = LazyLock::new(support::dev_registry);
 
 fn assert_file_invariants(metrics: &FileMetrics) {
     assert!(metrics.blank_lines() <= metrics.lines());

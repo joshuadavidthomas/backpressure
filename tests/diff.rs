@@ -3,7 +3,6 @@ use std::process::Command;
 
 use backpressure::diff::DiffStatus;
 use backpressure::diff::analyze_diff;
-use backpressure::lang::LanguageRegistry;
 use backpressure::metrics::MetricKind;
 use backpressure::metrics::TestInclusion;
 use backpressure::report::OutputFormat;
@@ -12,6 +11,9 @@ use backpressure::report::ViewMode;
 use backpressure::report::render_diff;
 use backpressure::walk::WalkOptions;
 use camino::Utf8PathBuf;
+
+#[path = "support/registry.rs"]
+mod support;
 
 #[expect(clippy::expect_used, reason = "Integration test helper")]
 fn git(dir: &std::path::Path, args: &[&str]) {
@@ -103,7 +105,7 @@ fn diff_reports_added_changed_and_removed_functions() {
     let dir = init_sample_repo();
     let root = dir.path();
 
-    let registry = LanguageRegistry::with_builtins().expect("builtins");
+    let registry = support::dev_registry().expect("dev registry");
     let root_utf8 = Utf8PathBuf::from_path_buf(root.to_path_buf()).expect("utf8 path");
     let options = WalkOptions::new(HashSet::new(), TestInclusion::Exclude);
 

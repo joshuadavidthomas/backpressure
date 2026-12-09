@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::collections::HashSet;
 use std::sync::Mutex;
 
@@ -7,14 +8,18 @@ use ignore::WalkBuilder;
 use ignore::WalkState;
 use ignore::overrides::Override;
 use ignore::overrides::OverrideBuilder;
+use rustc_hash::FxHashMap;
 
 use crate::error::Error;
 use crate::lang::LanguageRegistry;
 use crate::lang::LanguageSpec;
+use crate::lang::is_ignored_bundle;
 use crate::metrics::FileMetrics;
 use crate::metrics::RepoReport;
 use crate::metrics::TestInclusion;
+use crate::metrics::UninstalledPackHint;
 use crate::metrics::analyze_bytes;
+use crate::pack::Catalog;
 
 /// Options controlling file discovery, glob overrides, and test filtering.
 #[derive(Debug, Clone)]
@@ -51,6 +56,11 @@ impl WalkOptions {
         self.languages.is_empty() || self.languages.contains(slug)
     }
 
+    #[must_use]
+    pub fn has_language_filter(&self) -> bool {
+        !self.languages.is_empty()
+    }
+
     /// Build compiled `ignore::overrides::Override` rules rooted at `root`.
     pub fn build_overrides(&self, root: &Utf8Path) -> Result<Override, Error> {
         let mut builder = OverrideBuilder::new(root.as_std_path());
@@ -71,55 +81,115 @@ impl WalkOptions {
     }
 }
 
+#[derive(Default)]
+struct SkippedPackCounts(FxHashMap<&'static str, (&'static str, usize, BTreeSet<String>)>);
+
+impl SkippedPackCounts {
+    fn record(&mut self, pack: &'static str, display: &'static str, ext: String) {
+        let entry = self
+            .0
+            .entry(pack)
+            .or_insert_with(|| (display, 0, BTreeSet::new()));
+        entry.1 += 1;
+        entry.2.insert(ext);
+    }
+
+    fn merge(&mut self, other: Self) {
+        for (pack, (display, count, exts)) in other.0 {
+            let entry = self
+                .0
+                .entry(pack)
+                .or_insert_with(|| (display, 0, BTreeSet::new()));
+            entry.1 += count;
+            entry.2.extend(exts);
+        }
+    }
+
+    fn into_hints(self) -> Vec<UninstalledPackHint> {
+        let mut hints: Vec<UninstalledPackHint> = self
+            .0
+            .into_iter()
+            .map(|(pack, (display, files, exts))| {
+                UninstalledPackHint::new(
+                    pack.to_owned(),
+                    display.to_owned(),
+                    files,
+                    exts.into_iter().collect(),
+                )
+            })
+            .collect();
+        hints.sort_by(|a, b| {
+            b.files()
+                .cmp(&a.files())
+                .then_with(|| a.pack().cmp(b.pack()))
+        });
+        hints
+    }
+}
+
+#[derive(Default)]
+struct WalkAccumulator {
+    results: Vec<Result<FileMetrics, Error>>,
+    skipped: SkippedPackCounts,
+}
+
 /// Discover and analyze all supported source files under `paths` using parallel traversal.
 pub fn analyze_paths(
     paths: &[Utf8PathBuf],
     registry: &LanguageRegistry,
     options: &WalkOptions,
 ) -> Result<RepoReport, Error> {
-    let collected: Mutex<Vec<Result<FileMetrics, Error>>> = Mutex::new(Vec::new());
+    let collected: Mutex<WalkAccumulator> = Mutex::new(WalkAccumulator::default());
 
     for root in paths {
         if root.is_file() {
-            if let Some(res) = try_analyze_file(root, root, registry, options) {
-                collected
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(res);
+            let mut skipped = SkippedPackCounts::default();
+            let result = try_analyze_file(root, root, registry, options, &mut skipped);
+            let mut guard = collected
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(res) = result {
+                guard.results.push(res);
             }
+            guard.skipped.merge(skipped);
         } else {
             analyze_directory_parallel(root, registry, options, &collected)?;
         }
     }
 
-    let raw_results = collected
+    let accumulator = collected
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let mut seen: HashSet<Utf8PathBuf> = HashSet::new();
-    let mut files = Vec::with_capacity(raw_results.len());
-    for item in raw_results {
+    let mut files = Vec::with_capacity(accumulator.results.len());
+    for item in accumulator.results {
         let metrics = item?;
         if seen.insert(metrics.path().to_owned()) {
             files.push(metrics);
         }
     }
 
-    Ok(RepoReport::from_files(files, options.tests()))
+    let hints = accumulator.skipped.into_hints();
+    Ok(RepoReport::from_files(files, options.tests()).with_uninstalled_packs(hints))
 }
 
 struct ThreadBatch<'a> {
-    shared: &'a Mutex<Vec<Result<FileMetrics, Error>>>,
-    local: Vec<Result<FileMetrics, Error>>,
+    shared: &'a Mutex<WalkAccumulator>,
+    local_results: Vec<Result<FileMetrics, Error>>,
+    local_skipped: SkippedPackCounts,
 }
 
 impl Drop for ThreadBatch<'_> {
     fn drop(&mut self) {
-        if !self.local.is_empty() {
-            self.shared
+        if !self.local_results.is_empty() || !self.local_skipped.0.is_empty() {
+            let mut guard = self
+                .shared
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .append(&mut self.local);
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.results.append(&mut self.local_results);
+            let skipped = std::mem::take(&mut self.local_skipped);
+            guard.skipped.merge(skipped);
         }
     }
 }
@@ -128,7 +198,7 @@ fn analyze_directory_parallel(
     root: &Utf8Path,
     registry: &LanguageRegistry,
     options: &WalkOptions,
-    collected: &Mutex<Vec<Result<FileMetrics, Error>>>,
+    collected: &Mutex<WalkAccumulator>,
 ) -> Result<(), Error> {
     let overrides = options.build_overrides(root)?;
     let walker = WalkBuilder::new(root)
@@ -139,7 +209,8 @@ fn analyze_directory_parallel(
     walker.run(|| {
         let mut batch = ThreadBatch {
             shared: collected,
-            local: Vec::new(),
+            local_results: Vec::new(),
+            local_skipped: SkippedPackCounts::default(),
         };
         Box::new(move |entry_result| {
             let Ok(entry) = entry_result else {
@@ -151,8 +222,14 @@ fn analyze_directory_parallel(
             let Ok(disk_path) = Utf8PathBuf::from_path_buf(entry.into_path()) else {
                 return WalkState::Continue;
             };
-            if let Some(res) = try_analyze_file(root, &disk_path, registry, options) {
-                batch.local.push(res);
+            if let Some(res) = try_analyze_file(
+                root,
+                &disk_path,
+                registry,
+                options,
+                &mut batch.local_skipped,
+            ) {
+                batch.local_results.push(res);
             }
             WalkState::Continue
         })
@@ -166,13 +243,36 @@ fn try_analyze_file(
     disk_path: &Utf8Path,
     registry: &LanguageRegistry,
     options: &WalkOptions,
+    skipped: &mut SkippedPackCounts,
 ) -> Option<Result<FileMetrics, Error>> {
-    let spec = registry.for_path(disk_path)?;
-    if !options.allows_language(spec) {
-        return None;
+    if let Some(spec) = registry.for_path(disk_path) {
+        if !options.allows_language(spec) {
+            return None;
+        }
+        let display_path = display_relative_to(root, disk_path);
+        return Some(read_and_analyze(disk_path, &display_path, spec));
     }
-    let display_path = display_relative_to(root, disk_path);
-    Some(read_and_analyze(disk_path, &display_path, spec))
+
+    if !options.has_language_filter() {
+        record_uninstalled_pack(disk_path, skipped);
+    }
+    None
+}
+
+fn record_uninstalled_pack(path: &Utf8Path, skipped: &mut SkippedPackCounts) {
+    let Some(file_name) = path.file_name() else {
+        return;
+    };
+    if is_ignored_bundle(file_name) {
+        return;
+    }
+    let Some(ext) = path.extension() else {
+        return;
+    };
+    let lower_ext = ext.to_ascii_lowercase();
+    if let Some(pack) = Catalog::embedded().pack_for_extension(&lower_ext) {
+        skipped.record(pack.name(), pack.display(), lower_ext);
+    }
 }
 
 fn read_and_analyze(

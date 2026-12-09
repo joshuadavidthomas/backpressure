@@ -1,0 +1,22 @@
+[pack]
+name = "python"
+version = "0.1.0"
+description = "Python complexity metrics"
+
+[languages.python]
+name = "Python"
+extensions = ["py", "pyi"]
+aliases = ["py"]
+test_files = [
+  "tests/**",
+  "**/tests/**",
+  "test_*.py",
+  "*_test.py",
+  "conftest.py",
+]
+query = "python.scm"
+symbol = "tree_sitter_python"
+
+[languages.python.grammar]
+repo = "https://github.com/tree-sitter/tree-sitter-python"
+rev = "v0.25.0"

@@ -10,6 +10,9 @@ use divan::Bencher;
 use divan::black_box;
 use divan::counter::BytesCount;
 
+#[path = "../tests/support/registry.rs"]
+mod support;
+
 #[global_allocator]
 static ALLOC: AllocProfiler = AllocProfiler::system();
 
@@ -110,7 +113,7 @@ func scoreItems(_ items: [Int], limit: Int) -> Int {
 
 #[expect(clippy::expect_used, reason = "Benchmark setup helper")]
 fn builtins() -> LanguageRegistry {
-    LanguageRegistry::with_builtins().expect("builtin registry")
+    support::dev_registry().expect("dev registry")
 }
 
 /// End-to-end parallel scan of `backpressure`'s own `src/` directory.

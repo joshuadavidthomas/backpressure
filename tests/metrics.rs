@@ -21,9 +21,12 @@ use camino::Utf8Path;
 use camino::Utf8PathBuf;
 use num_bigint::BigUint;
 
+#[path = "support/registry.rs"]
+mod support;
+
 #[expect(clippy::expect_used, reason = "Integration test helper")]
 fn builtins() -> LanguageRegistry {
-    LanguageRegistry::with_builtins().expect("all builtin queries should compile")
+    support::dev_registry().expect("all pack queries should compile")
 }
 
 #[expect(clippy::expect_used, reason = "Integration test helper")]

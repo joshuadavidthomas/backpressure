@@ -68,6 +68,7 @@ jobs:
               - 'devenv.nix'
               - 'devenv.yaml'
               - 'Justfile'
+              - 'packs/**'
               - 'rust-toolchain.toml'
               - 'src/**'
               - 'tests/**'

@@ -35,13 +35,20 @@ Run `just` to list all recipes:
 - **No `unwrap` / `expect` in production code** (allowed in tests via `clippy.toml`).
 - **Snapshots:** Update `insta` snapshots intentionally with `cargo insta review`.
 
-## Adding a Language
+## Adding a Language Pack
 
-### Via `.bp.toml` (external / experimental grammars)
-You do not need to modify Rust code to support a new Tree-sitter grammar. Point `.bp.toml` at the compiled `.dylib`/`.so` and a `.scm` query mapping the grammar's nodes to `bp`'s capture vocabulary (see `examples/exact/` and `src/query.rs`).
+Every language in `bp` is a first-class pack (`pack.toml` + `.scm` query + Tree-sitter grammar) with zero Rust code changes needed in the metric engine:
 
-### As a Built-in Language
-1. Add the `tree-sitter-<lang>` crate to `Cargo.toml`.
-2. Add `src/lang/queries/<lang>.scm` using the capture vocabulary defined in `src/query.rs`.
-3. Register the language in `src/lang/builtin.rs`.
-4. Add golden metric tests in `tests/metrics.rs` (including nested vs. flattened cognitive complexity, `else if` chains, and test detection) and add the language to `tests/properties.rs` and `benches/pipeline.rs`.
+### Authoring a Custom Pack
+Run `bp lang init ./my-lang` to scaffold a starter `pack.toml` and `my-lang.scm` (see `src/query.rs` for the full capture vocabulary and `packs/` for examples), then test it locally with:
+
+```bash
+bp lang add ./my-lang
+```
+
+You can also point `.bp.toml` directly at a prebuilt `.dylib`/`.so` and `.scm` file without installing a pack (see `examples/exact/`).
+
+### Adding to the Official Pack Catalog
+1. Add `packs/<name>/pack.toml` (with a pinned Tree-sitter grammar `repo` + `rev`) and `packs/<name>/<name>.scm`.
+2. Add the pack entry to `packs/catalog.toml`.
+3. Add golden metric tests in `tests/metrics.rs` (nested vs. flattened cognitive complexity, `else if` chains, test detection) and verify `just check` and `bp lang add ./packs/<name>`.

@@ -1,7 +1,7 @@
 use camino::Utf8PathBuf;
 use thiserror::Error;
 
-/// Errors produced while loading configuration, grammars, or analyzing source files.
+/// Errors produced while loading configuration, language packs, grammars, or analyzing files.
 #[derive(Debug, Error)]
 pub enum Error {
     #[error("failed to read {path}: {source}")]
@@ -53,6 +53,17 @@ pub enum Error {
         source: libloading::Error,
     },
 
+    #[error(
+        "grammar `{language}` at {path} uses Tree-sitter ABI v{found}, but bp supports v{min}..=v{max}"
+    )]
+    UnsupportedAbi {
+        language: String,
+        path: Utf8PathBuf,
+        found: usize,
+        min: usize,
+        max: usize,
+    },
+
     #[error("invalid test file glob `{pattern}` for `{language}`: {source}")]
     InvalidGlob {
         language: String,
@@ -84,6 +95,41 @@ pub enum Error {
 
     #[error("failed to parse {path} as `{language}`")]
     ParseFailed { path: Utf8PathBuf, language: String },
+
+    #[error("unknown language pack `{name}` (run `bp lang list --available` to see catalog packs)")]
+    UnknownPack { name: String },
+
+    #[error("language pack `{name}` is not installed")]
+    PackNotInstalled { name: String },
+
+    #[error("invalid language pack name `{name}`: use ASCII letters, digits, `-`, or `_`")]
+    InvalidPackName { name: String },
+
+    #[error("could not determine packs directory (set BP_PACKS_DIR or XDG_DATA_HOME/HOME)")]
+    PackDirUnavailable,
+
+    #[error("pack `{pack}` manifest {path} is invalid: {detail}")]
+    InvalidPackManifest {
+        pack: String,
+        path: Utf8PathBuf,
+        detail: String,
+    },
+
+    #[error("no C compiler found (set CC or install cc/clang/gcc)")]
+    CompilerNotFound,
+
+    #[error("failed to compile Tree-sitter grammar for `{language}`: {detail}")]
+    CompileGrammar { language: String, detail: String },
+
+    #[error("path is not valid UTF-8: {}", path.display())]
+    NonUtf8Path { path: std::path::PathBuf },
+
+    #[error("filesystem error at {path}: {source}")]
+    Fs {
+        path: Utf8PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
 
     #[error("git command `{command}` failed: {detail}")]
     GitCommand { command: String, detail: String },

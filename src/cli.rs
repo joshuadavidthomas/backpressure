@@ -4,6 +4,7 @@ use camino::Utf8Path;
 use camino::Utf8PathBuf;
 use clap::ArgAction;
 use clap::Parser;
+use clap::Subcommand;
 use clap::ValueEnum;
 
 use crate::lang::LanguageRegistry;
@@ -11,22 +12,48 @@ use crate::metrics::MetricKind;
 use crate::metrics::TestInclusion;
 use crate::report::ColorPreference;
 use crate::report::OutputFormat;
+use crate::report::PackListScope;
 use crate::report::RenderOptions;
 use crate::report::ViewMode;
 use crate::walk::WalkOptions;
 
-/// Top-level command mode requested by the CLI flags.
+/// Top-level command mode requested by the CLI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandMode {
     Analyze,
     Diff(String),
     ListLanguages,
+    Lang(LangCommand),
+}
+
+/// Resolved `bp lang` subcommand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LangCommand {
+    Add {
+        targets: Vec<String>,
+    },
+    List {
+        scope: PackListScope,
+    },
+    Remove {
+        names: Vec<String>,
+    },
+    Update {
+        names: Vec<String>,
+    },
+    Init {
+        dir: Utf8PathBuf,
+        name: Option<String>,
+    },
 }
 
 /// Anti-slop code quality backpressure for coding agents.
 #[derive(Debug, Parser)]
 #[command(name = "bp", version, about)]
 pub struct Cli {
+    #[command(subcommand)]
+    command: Option<Subcommands>,
+
     /// Files or directories to analyze (defaults to current directory).
     #[arg(value_name = "PATH")]
     paths: Vec<Utf8PathBuf>,
@@ -35,7 +62,7 @@ pub struct Cli {
     #[arg(long, value_name = "FILE")]
     config: Option<Utf8PathBuf>,
 
-    /// List all active built-in and configured plugin languages and exit.
+    /// List all active installed packs and configured languages and exit.
     #[arg(long, action = ArgAction::Count)]
     list_languages: u8,
 
@@ -82,12 +109,57 @@ pub struct Cli {
     include_tests: u8,
 
     /// Control ANSI color output.
-    #[arg(long, value_enum, default_value_t = ColorArg::Auto)]
+    #[arg(long, global = true, value_enum, default_value_t = ColorArg::Auto)]
     color: ColorArg,
 
     /// Output machine-readable JSON.
     #[arg(long, action = ArgAction::Count)]
     json: u8,
+}
+
+#[derive(Debug, Subcommand)]
+// clap's `#[derive(Subcommand)]` requires an enum for top-level subcommands.
+// ast-grep-ignore: rust-no-single-member-enum
+enum Subcommands {
+    /// Manage language packs (`add`, `list`, `remove`, `update`, `init`).
+    Lang {
+        #[command(subcommand)]
+        action: LangSubcommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum LangSubcommand {
+    /// Install one or more language packs by catalog name, local path, or git URL.
+    Add {
+        #[arg(required = true, value_name = "PACK")]
+        targets: Vec<String>,
+    },
+    /// List installed language packs (or `--available` catalog packs).
+    List {
+        /// Show all packs available in the official catalog.
+        #[arg(long, action = ArgAction::Count)]
+        available: u8,
+    },
+    /// Remove one or more installed language packs.
+    Remove {
+        #[arg(required = true, value_name = "NAME")]
+        names: Vec<String>,
+    },
+    /// Update installed language packs (all if none specified).
+    Update {
+        #[arg(value_name = "NAME")]
+        names: Vec<String>,
+    },
+    /// Scaffold a starter language pack directory (`pack.toml` + `.scm` query).
+    Init {
+        /// Directory to create the pack in.
+        #[arg(value_name = "DIR")]
+        dir: Utf8PathBuf,
+        /// Pack name (defaults to directory name).
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -131,9 +203,35 @@ impl From<ColorArg> for ColorPreference {
 }
 
 impl Cli {
-    /// Whether the user requested `--list-languages`, `--diff`, or standard analysis.
+    /// Determine which top-level command mode was requested.
     #[must_use]
     pub fn command_mode(&self) -> CommandMode {
+        if let Some(Subcommands::Lang { action }) = &self.command {
+            let lang_cmd = match action {
+                LangSubcommand::Add { targets } => LangCommand::Add {
+                    targets: targets.clone(),
+                },
+                LangSubcommand::List { available } => LangCommand::List {
+                    scope: if *available > 0 {
+                        PackListScope::Available
+                    } else {
+                        PackListScope::Installed
+                    },
+                },
+                LangSubcommand::Remove { names } => LangCommand::Remove {
+                    names: names.clone(),
+                },
+                LangSubcommand::Update { names } => LangCommand::Update {
+                    names: names.clone(),
+                },
+                LangSubcommand::Init { dir, name } => LangCommand::Init {
+                    dir: dir.clone(),
+                    name: name.clone(),
+                },
+            };
+            return CommandMode::Lang(lang_cmd);
+        }
+
         if self.list_languages > 0 {
             CommandMode::ListLanguages
         } else if let Some(base_ref) = &self.diff {
@@ -175,9 +273,15 @@ impl Cli {
                     .map(crate::lang::LanguageSpec::slug)
                     .collect::<Vec<_>>()
                     .join(", ");
-                return Err(format!(
-                    "unknown language `{name}` (supported: {supported})"
-                ));
+                return if supported.is_empty() {
+                    Err(format!(
+                        "unknown language `{name}` (no language packs installed — run `bp lang add {name}`)"
+                    ))
+                } else {
+                    Err(format!(
+                        "unknown language `{name}` (installed: {supported}; try `bp lang add {name}`)"
+                    ))
+                };
             };
             selected.insert(spec.slug().to_owned());
         }

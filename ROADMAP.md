@@ -4,9 +4,9 @@
 
 ## Shipped
 
-### Core Engine & Built-in Languages
+### Core Engine & Language Packs
 - [x] Single-pass, grammar-agnostic CST metric engine (`cognitive`, `cyclomatic`, `nesting`, `BigUint` `npath`, `exits`, `lines`, `tests`).
-- [x] Built-in Tree-sitter grammars and `.scm` queries for **Rust**, **TypeScript/TSX**, **JavaScript**, **Python**, **Go**, and **Swift**.
+- [x] All-packs architecture (`pack.toml` + `.scm` + Tree-sitter shared library with ABI validation): zero baked-in grammars in the `bp` binary, first-party packs in `packs/` (`rust`, `typescript`, `javascript`, `python`, `go`, `swift`), `bp lang add|list|remove|update|init`, and scan-and-suggest first-run UX.
 - [x] Parallel file discovery (`ignore` + `ThreadBatch`) with `-g`/`--glob` and `--exclude` overrides, raw byte parsing (`bstr`), and colored `tabwriter` / `--json` output.
 - [x] Progressive-disclosure CLI: compact default overview, `--files`, `--functions`, `--sort`, `--top`, `--lang`, `--include-tests`, `--list-languages`.
 
@@ -22,10 +22,9 @@
 
 ## Up Next
 
-### Language Packs (All-Packs Architecture)
-- [ ] Replace baked-in grammars with a uniform **language pack** system (`pack.toml` + `metrics.scm` + Tree-sitter shared library) so `bp` ships as a tiny, language-neutral binary and every language is first-class.
-- [ ] Scan-and-suggest first-run UX: detect unconfigured extensions in the target repo and suggest the exact install command (e.g. `bp pack add rust typescript`) without surprise network calls.
-- [ ] `bp pack` management commands (`add`, `list`, `remove`, `update`, `init`) supporting prebuilt per-target binaries, local `cc` compilation fallback from a grammar repo, and local `.bp.toml` overrides (keeping dev-only grammars for offline tests/benchmarks).
+### Pack Distribution & Prebuilt Grammars
+- [ ] Publish prebuilt per-target Tree-sitter shared libraries with checksum verification so `bp lang add` works even without a local C compiler (`cc`), keeping local `cc` compilation as fallback.
+- [ ] Expand the official pack catalog (`c`, `cpp`, `java`, `csharp`, `ruby`, `zig`, `php`, `elixir`, etc.).
 
 ### Packaging & `v0.1.0` Release
 - [ ] Cross-platform standalone binary builds (`linux x86_64/aarch64`, `macos x86_64/aarch64`, `windows x86_64`) with SHA256 checksums and GitHub attestations.

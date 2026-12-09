@@ -10,6 +10,8 @@ use crate::lang::LanguageOrigin;
 use crate::lang::LanguageRegistry;
 use crate::lang::LanguageSpec;
 use crate::lang::dynamic::load_grammar;
+use crate::pack::load_installed_packs;
+use crate::pack::packs_dir;
 
 /// Default project-local config file name.
 pub const PROJECT_CONFIG_FILE: &str = ".bp.toml";
@@ -33,10 +35,10 @@ struct LanguageConfigEntry {
     query: Option<String>,
 }
 
-/// Build a [`LanguageRegistry`] with built-ins plus any configured external language plugins.
+/// Build a [`LanguageRegistry`] from installed language packs plus configured overrides.
 ///
-/// Config layers are loaded in ascending precedence:
-/// 1. Built-in languages
+/// Layers are loaded in ascending precedence:
+/// 1. Installed language packs (`BP_PACKS_DIR` or `$XDG_DATA_HOME/backpressure/packs`)
 /// 2. User config (`$XDG_CONFIG_HOME/backpressure/config.toml` or `~/.config/backpressure/config.toml`)
 /// 3. Nearest `.bp.toml` walking upward from `search_start`
 /// 4. Explicit `--config <path>` file (if provided)
@@ -44,7 +46,11 @@ pub fn load_registry(
     search_start: &Utf8Path,
     explicit_config: Option<&Utf8Path>,
 ) -> Result<LanguageRegistry, Error> {
-    let mut registry = LanguageRegistry::with_builtins()?;
+    let mut registry = LanguageRegistry::new();
+
+    if let Ok(packs_root) = packs_dir() {
+        load_installed_packs(&mut registry, &packs_root)?;
+    }
 
     if let Some(user_cfg) = discover_user_config() {
         apply_config_file(&mut registry, &user_cfg)?;
@@ -158,7 +164,7 @@ fn register_config_language(
     let def = LanguageDefinition::new(
         normalized_slug,
         display_name,
-        LanguageOrigin::Plugin,
+        LanguageOrigin::Config,
         ts_language,
         query_source,
     )
