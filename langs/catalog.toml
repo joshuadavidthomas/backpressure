@@ -78,3 +78,10 @@ display = "Java"
 description = "Java complexity metrics"
 extensions = ["java"]
 aliases = []
+
+[[packs]]
+name = "exact"
+display = "Exact"
+description = "Exact (.contract and .forma) complexity metrics"
+extensions = ["contract", "forma"]
+aliases = ["contract", "forma"]

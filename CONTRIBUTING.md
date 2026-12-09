@@ -46,7 +46,7 @@ Run `bp lang init ./my-lang` to scaffold a starter `pack.toml` and `my-lang.scm`
 bp lang add ./my-lang
 ```
 
-You can also point `.bp.toml` directly at a prebuilt `.dylib`/`.so` and `.scm` file without installing a pack (see `examples/exact/`).
+You can also point `.bp.toml` directly at a prebuilt `.dylib`/`.so` and `.scm` file without installing a pack (see `README.md`).
 
 ### Adding to the Official Pack Catalog
 1. Add `langs/<name>/pack.toml` (with a pinned Tree-sitter grammar `repo` + `rev`) and `langs/<name>/<name>.scm`.

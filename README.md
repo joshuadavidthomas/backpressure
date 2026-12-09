@@ -43,7 +43,7 @@ bp lang cache clean
 bp lang init ./my-lang
 ```
 
-Official packs live under [langs/](langs/) (`rust`, `typescript`, `javascript`, `python`, `go`, `swift`, `c`, `cpp`, `ruby`, `zig`, `java`) and install into `$XDG_DATA_HOME/backpressure/langs` (override with `BP_LANGS_DIR`).
+Official packs live under [langs/](langs/) (`rust`, `typescript`, `javascript`, `python`, `go`, `swift`, `c`, `cpp`, `ruby`, `zig`, `java`, `exact`) and install into `$XDG_DATA_HOME/backpressure/langs` (override with `BP_LANGS_DIR`).
 
 ## Project Overrides & Custom Grammars (`.bp.toml`)
 
@@ -51,17 +51,17 @@ Any language with a Tree-sitter shared library (`.dylib` / `.so` / `.dll`) can a
 
 ```toml
 # .bp.toml (project root) or ~/.config/backpressure/config.toml
-[languages.contract]
-name = "Contract"
-extensions = ["contract"]
-aliases = ["exact"]
-test_files = ["*.test.contract"]
-grammar = "../tree-sitter-contract/libtree-sitter-contract.dylib"
-symbol = "tree_sitter_contract" # optional; defaults to tree_sitter_<key>
-query = "../tree-sitter-contract/queries/backpressure.scm"
+[languages.mylang]
+name = "MyLang"
+extensions = ["mlg"]
+aliases = ["ml"]
+test_files = ["*.test.mlg"]
+grammar = "../tree-sitter-mylang/libtree-sitter-mylang.dylib"
+symbol = "tree_sitter_mylang" # optional; defaults to tree_sitter_<key>
+query = "../tree-sitter-mylang/queries/backpressure.scm"
 ```
 
-See [examples/exact/bp.toml](examples/exact/bp.toml), [examples/exact/contract.scm](examples/exact/contract.scm), and [examples/exact/forma.scm](examples/exact/forma.scm) for working Exact Contract + Forma configs. You can also omit `grammar` to override an installed pack's `.scm` query.
+See [langs/exact/](langs/exact/) for a multi-language pack example (`contract.scm` + `forma.scm`). You can also omit `grammar` to override an installed pack's `.scm` query.
 
 Precedence (later overrides earlier):
 1. Installed language packs (`BP_LANGS_DIR` or `$XDG_DATA_HOME/backpressure/langs`)
@@ -98,7 +98,7 @@ bp --functions --json
 
 # Inspect active languages loaded from installed packs and configs
 bp --list-languages
-bp --config examples/exact/bp.toml --list-languages
+bp --config .bp.toml --list-languages
 ```
 
 ## Companion Agent Skill

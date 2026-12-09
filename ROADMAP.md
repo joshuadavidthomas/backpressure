@@ -6,13 +6,14 @@
 
 ### Core Engine & Language Packs
 - [x] Single-pass, grammar-agnostic CST metric engine (`cognitive`, `cyclomatic`, `nesting`, `BigUint` `npath`, `exits`, `lines`, `tests`).
-- [x] All-packs architecture (`pack.toml` + `.scm` + Tree-sitter shared library with lazy loading & ABI validation): zero baked-in grammars in the `bp` binary, first-party packs in `langs/` (`rust`, `typescript`, `javascript`, `python`, `go`, `swift`, `c`, `cpp`, `ruby`, `zig`, `java`), `bp lang add|list|remove|update|init`, and scan-and-suggest first-run UX.
+- [x] All-packs architecture (`pack.toml` + `.scm` + Tree-sitter shared library with lazy loading & ABI validation): zero baked-in grammars in the `bp` binary, first-party packs in `langs/` (`rust`, `typescript`, `javascript`, `python`, `go`, `swift`, `c`, `cpp`, `ruby`, `zig`, `java`, `exact`), `bp lang add|list|remove|update|init|cache`, and scan-and-suggest first-run UX.
+- [x] Resilient pack storage & caching: per-pack/per-repo advisory locks, atomic installs with content-keyed `lib/<hash>/` paths, versioned `installed.toml` receipts, sanitized `git` invocations, and two-tier `git-v0` grammar cache (`bp lang cache clean|prune`).
 - [x] Parallel file discovery (`ignore` + `ThreadBatch`) with `-g`/`--glob` and `--exclude` overrides, raw byte parsing (`bstr`), and colored `tabwriter` / `--json` output.
 - [x] Progressive-disclosure CLI: compact default overview, `--files`, `--functions`, `--sort`, `--top`, `--lang`, `--include-tests`, `--list-languages`.
 
 ### Workflow & Extensibility
 - [x] Git diff mode (`bp --diff [REF]`) reporting per-function before/after deltas for added, modified, and removed functions.
-- [x] Dynamic language plugins via layered `.bp.toml` / `~/.config/backpressure/config.toml` (`libloading` shared library + `.scm` query), verified on external grammars (see `examples/exact/`).
+- [x] Dynamic language plugins via layered `.bp.toml` / `~/.config/backpressure/config.toml` (`libloading` shared library + `.scm` query), verified on external grammars (`langs/exact/`).
 - [x] Companion coding-agent skill in `skills/backpressure/SKILL.md`.
 
 ### Quality & Performance Infrastructure
@@ -24,7 +25,7 @@
 
 ### Pack Distribution & Prebuilt Grammars
 - [ ] Publish prebuilt per-target Tree-sitter shared libraries with checksum verification so `bp lang add` works even without a local C compiler (`cc`), keeping local `cc` compilation as fallback.
-- [ ] Expand the official pack catalog (`c`, `cpp`, `java`, `csharp`, `ruby`, `zig`, `php`, `elixir`, etc.).
+- [ ] Expand the official pack catalog (`csharp`, `php`, `elixir`, `kotlin`, `bash`, etc.).
 
 ### Packaging & `v0.1.0` Release
 - [ ] Cross-platform standalone binary builds (`linux x86_64/aarch64`, `macos x86_64/aarch64`, `windows x86_64`) with SHA256 checksums and GitHub attestations.
