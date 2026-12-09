@@ -28,7 +28,7 @@ bp lang list --available
 
 # Install from the official catalog, a local directory, or a git URL
 bp lang add rust typescript python
-bp lang add ./packs/rust
+bp lang add ./langs/rust
 bp lang add https://github.com/user/bp-pack-ruby
 
 # List, update, or remove installed packs
@@ -40,7 +40,7 @@ bp lang remove python
 bp lang init ./my-lang
 ```
 
-Official packs live under [packs/](packs/) (`rust`, `typescript`, `javascript`, `python`, `go`, `swift`) and install into `$XDG_DATA_HOME/backpressure/packs` (override with `BP_PACKS_DIR`).
+Official packs live under [langs/](langs/) (`rust`, `typescript`, `javascript`, `python`, `go`, `swift`) and install into `$XDG_DATA_HOME/backpressure/langs` (override with `BP_LANGS_DIR`).
 
 ## Project Overrides & Custom Grammars (`.bp.toml`)
 
@@ -61,7 +61,7 @@ query = "../tree-sitter-contract/queries/backpressure.scm"
 See [examples/exact/bp.toml](examples/exact/bp.toml), [examples/exact/contract.scm](examples/exact/contract.scm), and [examples/exact/forma.scm](examples/exact/forma.scm) for working Exact Contract + Forma configs. You can also omit `grammar` to override an installed pack's `.scm` query.
 
 Precedence (later overrides earlier):
-1. Installed language packs (`BP_PACKS_DIR` or `$XDG_DATA_HOME/backpressure/packs`)
+1. Installed language packs (`BP_LANGS_DIR` or `$XDG_DATA_HOME/backpressure/langs`)
 2. `$XDG_CONFIG_HOME/backpressure/config.toml` (or `~/.config/backpressure/config.toml`)
 3. Nearest `.bp.toml` walking upward from the scanned path
 4. `--config <FILE>`

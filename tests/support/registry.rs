@@ -5,7 +5,7 @@ use backpressure::lang::LanguageRegistry;
 use backpressure::lang::LanguageSpec;
 
 /// Build a [`LanguageRegistry`] populated from the dev-only Tree-sitter grammars and the
-/// real `.scm` query files under `packs/`, keeping tests and benchmarks 100% offline.
+/// real `.scm` query files under `langs/`, keeping tests and benchmarks 100% offline.
 pub fn dev_registry() -> Result<LanguageRegistry, Error> {
     let mut registry = LanguageRegistry::new();
 
@@ -15,7 +15,7 @@ pub fn dev_registry() -> Result<LanguageRegistry, Error> {
             String::from("Rust"),
             LanguageOrigin::Pack,
             tree_sitter_rust::LANGUAGE.into(),
-            String::from(include_str!("../../packs/rust/rust.scm")),
+            String::from(include_str!("../../langs/rust/rust.scm")),
         )
         .with_extensions(vec![String::from("rs")])
         .with_aliases(vec![String::from("rs")])
@@ -29,7 +29,7 @@ pub fn dev_registry() -> Result<LanguageRegistry, Error> {
             String::from("TypeScript"),
             LanguageOrigin::Pack,
             tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
-            String::from(include_str!("../../packs/typescript/typescript.scm")),
+            String::from(include_str!("../../langs/typescript/typescript.scm")),
         )
         .with_extensions(vec![
             String::from("ts"),
@@ -50,7 +50,7 @@ pub fn dev_registry() -> Result<LanguageRegistry, Error> {
             String::from("TSX"),
             LanguageOrigin::Pack,
             tree_sitter_typescript::LANGUAGE_TSX.into(),
-            String::from(include_str!("../../packs/typescript/typescript.scm")),
+            String::from(include_str!("../../langs/typescript/typescript.scm")),
         )
         .with_extensions(vec![String::from("tsx")])
         .with_test_patterns(vec![
@@ -65,7 +65,7 @@ pub fn dev_registry() -> Result<LanguageRegistry, Error> {
             String::from("JavaScript"),
             LanguageOrigin::Pack,
             tree_sitter_javascript::LANGUAGE.into(),
-            String::from(include_str!("../../packs/javascript/javascript.scm")),
+            String::from(include_str!("../../langs/javascript/javascript.scm")),
         )
         .with_extensions(vec![
             String::from("js"),
@@ -87,7 +87,7 @@ pub fn dev_registry() -> Result<LanguageRegistry, Error> {
             String::from("Python"),
             LanguageOrigin::Pack,
             tree_sitter_python::LANGUAGE.into(),
-            String::from(include_str!("../../packs/python/python.scm")),
+            String::from(include_str!("../../langs/python/python.scm")),
         )
         .with_extensions(vec![String::from("py"), String::from("pyi")])
         .with_aliases(vec![String::from("py")])
@@ -103,7 +103,7 @@ pub fn dev_registry() -> Result<LanguageRegistry, Error> {
             String::from("Go"),
             LanguageOrigin::Pack,
             tree_sitter_go::LANGUAGE.into(),
-            String::from(include_str!("../../packs/go/go.scm")),
+            String::from(include_str!("../../langs/go/go.scm")),
         )
         .with_extensions(vec![String::from("go")])
         .with_aliases(vec![String::from("golang")])
@@ -113,7 +113,7 @@ pub fn dev_registry() -> Result<LanguageRegistry, Error> {
             String::from("Swift"),
             LanguageOrigin::Pack,
             tree_sitter_swift::LANGUAGE.into(),
-            String::from(include_str!("../../packs/swift/swift.scm")),
+            String::from(include_str!("../../langs/swift/swift.scm")),
         )
         .with_extensions(vec![String::from("swift")])
         .with_test_patterns(vec![

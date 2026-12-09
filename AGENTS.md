@@ -6,13 +6,13 @@ Rust Edition 2024 CLI providing Tree-sitter-backed, language-agnostic code quali
 
 - `just check` — format check, strict Clippy (`-D warnings`), and tests.
 - `just lint` — run all `prek` repository hooks.
-- `just bp [args]` — run `bp` on this repo itself (`bp lang add ./packs/rust` installs the Rust pack locally).
+- `just bp [args]` — run `bp` on this repo itself (`bp lang add ./langs/rust` installs the Rust pack locally).
 
 ## Architecture
 
 - `src/lang.rs` + `src/lang/dynamic.rs`: unified `LanguageRegistry` loading Tree-sitter shared libraries (`.dylib`/`.so`/`.dll`) with ABI validation.
-- `src/pack.rs` + `src/pack/install.rs`: all-packs architecture (`pack.toml` manifests, embedded `packs/catalog.toml`, XDG pack storage, `bp lang add|list|remove|update|init` with on-install C compilation + ABI/query validation).
-- `packs/`: first-party language packs (`rust`, `typescript`, `javascript`, `python`, `go`, `swift`) and `catalog.toml` (tests/benches use dev-only grammar crates paired with the real `packs/*/*.scm` queries).
+- `src/pack.rs` + `src/pack/install.rs`: all-packs architecture (`pack.toml` manifests, embedded `langs/catalog.toml`, XDG pack storage, `bp lang add|list|remove|update|init` with on-install C compilation + ABI/query validation).
+- `langs/`: first-party language packs (`rust`, `typescript`, `javascript`, `python`, `go`, `swift`) and `catalog.toml` (tests/benches use dev-only grammar crates paired with the real `langs/*/*.scm` queries).
 - `src/config.rs`: layers installed packs, user config, nearest `.bp.toml`, and `--config <FILE>`.
 - `src/query.rs`: executes a language's pre-compiled `.scm` query once per file into a `QueryIndex` of shared `ControlRole` captures.
 - `src/metrics.rs`: 100% grammar-agnostic single-pass CST metric engine (`cognitive`, `cyclomatic`, `nesting`, `BigUint` `npath`, `exits`).

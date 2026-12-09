@@ -1,6 +1,6 @@
 [registry]
 repo = "https://github.com/joshuadavidthomas/backpressure"
-subdir = "packs"
+subdir = "langs"
 
 [[packs]]
 name = "rust"

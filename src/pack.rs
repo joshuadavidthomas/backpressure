@@ -22,13 +22,13 @@ pub const PACK_MANIFEST_FILE: &str = "pack.toml";
 /// Install metadata file written alongside `pack.toml` when `bp lang add` installs a pack.
 pub const INSTALL_META_FILE: &str = "installed.toml";
 
-/// Environment variable overriding the default installed-packs directory.
-pub const PACKS_DIR_ENV: &str = "BP_PACKS_DIR";
+/// Environment variable overriding the default installed-languages directory.
+pub const PACKS_DIR_ENV: &str = "BP_LANGS_DIR";
 
 /// Environment variable overriding the official pack registry URL or local directory.
-pub const PACK_REGISTRY_ENV: &str = "BP_PACK_REGISTRY";
+pub const PACK_REGISTRY_ENV: &str = "BP_LANG_REGISTRY";
 
-const EMBEDDED_CATALOG_TOML: &str = include_str!("../packs/catalog.toml");
+const EMBEDDED_CATALOG_TOML: &str = include_str!("../langs/catalog.toml");
 
 /// Metadata describing an official language pack in the embedded catalog.
 #[derive(Debug, Clone, Deserialize)]
@@ -429,10 +429,10 @@ impl InstalledPackSummary {
     }
 }
 
-/// Resolve the active installed-packs directory.
+/// Resolve the active installed-languages directory.
 ///
-/// Honors `BP_PACKS_DIR`, then `$XDG_DATA_HOME/backpressure/packs`, then the platform default
-/// (`~/.local/share/backpressure/packs` on Unix, `%LOCALAPPDATA%\backpressure\packs` on Windows).
+/// Honors `BP_LANGS_DIR`, then `$XDG_DATA_HOME/backpressure/langs`, then the platform default
+/// (`~/.local/share/backpressure/langs` on Unix, `%LOCALAPPDATA%\backpressure\langs` on Windows).
 pub fn packs_dir() -> Result<Utf8PathBuf, Error> {
     if let Ok(explicit) = std::env::var(PACKS_DIR_ENV)
         && !explicit.is_empty()
@@ -443,7 +443,7 @@ pub fn packs_dir() -> Result<Utf8PathBuf, Error> {
     if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
         && !xdg.is_empty()
     {
-        return Ok(Utf8PathBuf::from(xdg).join("backpressure").join("packs"));
+        return Ok(Utf8PathBuf::from(xdg).join("backpressure").join("langs"));
     }
 
     #[cfg(windows)]
@@ -452,7 +452,7 @@ pub fn packs_dir() -> Result<Utf8PathBuf, Error> {
     {
         return Ok(Utf8PathBuf::from(local_app_data)
             .join("backpressure")
-            .join("packs"));
+            .join("langs"));
     }
 
     if let Ok(home) = std::env::var("HOME")
@@ -462,7 +462,7 @@ pub fn packs_dir() -> Result<Utf8PathBuf, Error> {
             .join(".local")
             .join("share")
             .join("backpressure")
-            .join("packs"));
+            .join("langs"));
     }
 
     Err(Error::PackDirUnavailable)

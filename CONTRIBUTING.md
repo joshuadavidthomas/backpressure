@@ -40,7 +40,7 @@ Run `just` to list all recipes:
 Every language in `bp` is a first-class pack (`pack.toml` + `.scm` query + Tree-sitter grammar) with zero Rust code changes needed in the metric engine:
 
 ### Authoring a Custom Pack
-Run `bp lang init ./my-lang` to scaffold a starter `pack.toml` and `my-lang.scm` (see `src/query.rs` for the full capture vocabulary and `packs/` for examples), then test it locally with:
+Run `bp lang init ./my-lang` to scaffold a starter `pack.toml` and `my-lang.scm` (see `src/query.rs` for the full capture vocabulary and `langs/` for examples), then test it locally with:
 
 ```bash
 bp lang add ./my-lang
@@ -49,6 +49,6 @@ bp lang add ./my-lang
 You can also point `.bp.toml` directly at a prebuilt `.dylib`/`.so` and `.scm` file without installing a pack (see `examples/exact/`).
 
 ### Adding to the Official Pack Catalog
-1. Add `packs/<name>/pack.toml` (with a pinned Tree-sitter grammar `repo` + `rev`) and `packs/<name>/<name>.scm`.
-2. Add the pack entry to `packs/catalog.toml`.
-3. Add golden metric tests in `tests/metrics.rs` (nested vs. flattened cognitive complexity, `else if` chains, test detection) and verify `just check` and `bp lang add ./packs/<name>`.
+1. Add `langs/<name>/pack.toml` (with a pinned Tree-sitter grammar `repo` + `rev`) and `langs/<name>/<name>.scm`.
+2. Add the pack entry to `langs/catalog.toml`.
+3. Add golden metric tests in `tests/metrics.rs` (nested vs. flattened cognitive complexity, `else if` chains, test detection) and verify `just check` and `bp lang add ./langs/<name>`.

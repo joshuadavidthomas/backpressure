@@ -38,7 +38,7 @@ struct LanguageConfigEntry {
 /// Build a [`LanguageRegistry`] from installed language packs plus configured overrides.
 ///
 /// Layers are loaded in ascending precedence:
-/// 1. Installed language packs (`BP_PACKS_DIR` or `$XDG_DATA_HOME/backpressure/packs`)
+/// 1. Installed language packs (`BP_LANGS_DIR` or `$XDG_DATA_HOME/backpressure/langs`)
 /// 2. User config (`$XDG_CONFIG_HOME/backpressure/config.toml` or `~/.config/backpressure/config.toml`)
 /// 3. Nearest `.bp.toml` walking upward from `search_start`
 /// 4. Explicit `--config <path>` file (if provided)

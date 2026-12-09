@@ -6,7 +6,7 @@
 
 ### Core Engine & Language Packs
 - [x] Single-pass, grammar-agnostic CST metric engine (`cognitive`, `cyclomatic`, `nesting`, `BigUint` `npath`, `exits`, `lines`, `tests`).
-- [x] All-packs architecture (`pack.toml` + `.scm` + Tree-sitter shared library with ABI validation): zero baked-in grammars in the `bp` binary, first-party packs in `packs/` (`rust`, `typescript`, `javascript`, `python`, `go`, `swift`), `bp lang add|list|remove|update|init`, and scan-and-suggest first-run UX.
+- [x] All-packs architecture (`pack.toml` + `.scm` + Tree-sitter shared library with ABI validation): zero baked-in grammars in the `bp` binary, first-party packs in `langs/` (`rust`, `typescript`, `javascript`, `python`, `go`, `swift`), `bp lang add|list|remove|update|init`, and scan-and-suggest first-run UX.
 - [x] Parallel file discovery (`ignore` + `ThreadBatch`) with `-g`/`--glob` and `--exclude` overrides, raw byte parsing (`bstr`), and colored `tabwriter` / `--json` output.
 - [x] Progressive-disclosure CLI: compact default overview, `--files`, `--functions`, `--sort`, `--top`, `--lang`, `--include-tests`, `--list-languages`.
 

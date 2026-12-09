@@ -46,7 +46,7 @@ fn embedded_catalog_and_official_pack_manifests_are_valid() {
         Some("typescript")
     );
 
-    let packs_root = Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("packs");
+    let packs_root = Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("langs");
     for entry in catalog.packs() {
         let pack_dir = packs_root.join(entry.name());
         let manifest_path = pack_dir.join(PACK_MANIFEST_FILE);
@@ -132,7 +132,7 @@ fn partial_pack_coverage_renders_normal_metrics_plus_skipped_hint() {
         String::from("Rust"),
         backpressure::lang::LanguageOrigin::Pack,
         rust_spec.ts_language().clone(),
-        String::from(include_str!("../packs/rust/rust.scm")),
+        String::from(include_str!("../langs/rust/rust.scm")),
     )
     .with_extensions(vec![String::from("rs")]);
     rust_only.register(backpressure::lang::LanguageSpec::from_definition(def).expect("rust spec"));

@@ -248,7 +248,7 @@ fn fetch_catalog_pack(name: &str, scratch: &Utf8Path) -> Result<Utf8PathBuf, Err
         if local_candidate.join(PACK_MANIFEST_FILE).is_file() {
             return Ok(local_candidate);
         }
-        return sparse_fetch_pack(&override_reg, "packs", name, scratch);
+        return sparse_fetch_pack(&override_reg, "langs", name, scratch);
     }
 
     let catalog = Catalog::embedded();

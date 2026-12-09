@@ -105,7 +105,9 @@ pub enum Error {
     #[error("invalid language pack name `{name}`: use ASCII letters, digits, `-`, or `_`")]
     InvalidPackName { name: String },
 
-    #[error("could not determine packs directory (set BP_PACKS_DIR or XDG_DATA_HOME/HOME)")]
+    #[error(
+        "could not determine language packs directory (set BP_LANGS_DIR or XDG_DATA_HOME/HOME)"
+    )]
     PackDirUnavailable,
 
     #[error("pack `{pack}` manifest {path} is invalid: {detail}")]
