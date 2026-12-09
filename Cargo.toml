@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 description = "Anti-slop code quality backpressure for coding agents across any language"
 license = "MIT"
+readme = "README.md"
+repository = "https://github.com/joshuadavidthomas/backpressure"
+homepage = "https://github.com/joshuadavidthomas/backpressure"
 
 [[bin]]
 name = "bp"
