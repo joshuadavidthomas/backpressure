@@ -1,0 +1,22 @@
+# http://editorconfig.org
+[*]
+charset = utf-8
+end_of_line = lf
+indent_style = space
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[{,.}{j,J}ustfile]
+indent_size = 4
+
+[*.{just,md,rs}]
+indent_size = 4
+
+[*.{json,nix,scm,toml,yml,yaml}]
+indent_size = 2
+
+[*.md]
+trim_trailing_whitespace = false
+
+[{Makefile,*.bat}]
+indent_style = tab

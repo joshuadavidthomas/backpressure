@@ -1,11 +1,38 @@
 repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: fix-byte-order-marker
+      - id: check-case-conflict
+      - id: check-merge-conflict
+      - id: check-symlinks
+      - id: check-toml
+      - id: check-yaml
+      - id: end-of-file-fixer
+        exclude: ^devenv\.lock$
+      - id: mixed-line-ending
+      - id: trailing-whitespace
   - repo: https://github.com/joshuadavidthomas/ast-grep-rules
     rev: v0.12.0
     hooks:
       - id: rust
       - id: clippy
+  - repo: https://github.com/woodruffw/zizmor-pre-commit
+    rev: v1.32.0
+    hooks:
+      - id: zizmor
+  - repo: https://github.com/jdx/jactionlint
+    rev: v2.6.0
+    hooks:
+      - id: jactionlint-shellcheck
   - repo: local
     hooks:
+      - id: just-fmt
+        name: just --fmt --check
+        entry: just --fmt --check
+        language: system
+        files: ^Justfile$
+        pass_filenames: false
       - id: cargo-fmt
         name: cargo fmt
         entry: cargo fmt --all -- --check
@@ -14,7 +41,7 @@ repos:
         pass_filenames: false
       - id: cargo-clippy
         name: cargo clippy
-        entry: cargo clippy --all-targets --all-features -- -D warnings
+        entry: cargo clippy --all-targets --all-features --benches -- -D warnings
         language: system
         types: [rust]
         pass_filenames: false

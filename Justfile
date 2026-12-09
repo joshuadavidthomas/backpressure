@@ -1,21 +1,36 @@
-default: check
+set unstable
 
-fmt *args:
-    cargo fmt --all {{args}}
+# List all available commands
+[private]
+default:
+    @just --list
 
-lint:
-    cargo clippy --all-targets --all-features --benches -- -D warnings
+# Format Rust sources
+fmt *ARGS:
+    cargo fmt --all {{ ARGS }}
 
-test *args:
-    cargo test {{args}}
+# Run Clippy across all targets, features, and benches
+clippy *ARGS:
+    cargo clippy --all-targets --all-features --benches {{ ARGS }} -- -D warnings
 
-bench *args:
-    cargo bench {{args}}
+# Run all repository hooks (prek)
+lint *ARGS:
+    prek run --all-files {{ ARGS }}
 
+# Run the test suite
+test *ARGS:
+    cargo test --all-targets --all-features {{ ARGS }}
+
+# Run divan benchmarks
+bench *ARGS:
+    cargo bench {{ ARGS }}
+
+# Run fmt check, clippy, and tests
 check:
     just fmt --check
-    just lint
+    just clippy
     just test
 
-bp *args:
-    cargo run -- {{args}}
+# Run the bp CLI
+bp *ARGS:
+    cargo run -- {{ ARGS }}

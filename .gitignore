@@ -1,3 +1,14 @@
+# Rust
 /target
-.DS_Store
 *.snap.new
+
+# Devenv
+.devenv*
+devenv.local.nix
+devenv.local.yaml
+
+# direnv
+.direnv
+
+# OS
+.DS_Store

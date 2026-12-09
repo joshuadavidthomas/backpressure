@@ -4,16 +4,29 @@ on:
   push:
     branches: [main]
     paths:
+      - .github/actions/**
       - .github/workflows/**
+      - devenv.lock
+      - devenv.nix
+      - devenv.yaml
   pull_request:
     paths:
+      - .github/actions/**
       - .github/workflows/**
+      - devenv.lock
+      - devenv.nix
+      - devenv.yaml
+
+concurrency:
+  group: zizmor-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions: {}
 
 jobs:
   zizmor:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       actions: read
       contents: read
@@ -23,11 +36,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: $/.github/actions/setup-devenv
 
       - name: Run zizmor 🌈
-        run: uvx zizmor --format=sarif . > results.sarif
+        shell: devenv shell -- bash -e {0}
+        run: zizmor --format=sarif . > results.sarif
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
