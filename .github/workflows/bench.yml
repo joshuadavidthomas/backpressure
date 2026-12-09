@@ -1,0 +1,69 @@
+name: bench
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/bench.yml"
+      - "benches/**"
+      - "src/**"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "Justfile"
+      - "rust-toolchain.toml"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/bench.yml"
+      - "benches/**"
+      - "src/**"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "Justfile"
+      - "rust-toolchain.toml"
+  workflow_dispatch:
+
+concurrency:
+  group: bench-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+  FORCE_COLOR: "1"
+
+jobs:
+  benchmarks:
+    name: benchmarks (${{ matrix.mode }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [simulation, memory]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: bench-${{ matrix.mode }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install cargo-codspeed
+        run: cargo install cargo-codspeed --locked
+
+      - name: Build benchmarks
+        run: cargo codspeed build -m ${{ matrix.mode }} --bench pipeline --bench walk
+
+      - name: Run benchmarks
+        uses: CodSpeedHQ/action@af75f77f17a054769abefaa42fe8dc2975469b5f # v5.6.3
+        env:
+          # Use the same glibc memcmp path on Intel and AMD simulation runners.
+          # https://codspeed.io/blog/why-glibc-faster-github-actions
+          GLIBC_TUNABLES: glibc.cpu.hwcaps=-AVX2
+        with:
+          mode: ${{ matrix.mode }}
+          run: cargo codspeed run -m ${{ matrix.mode }} --bench pipeline --bench walk
