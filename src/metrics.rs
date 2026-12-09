@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
@@ -10,6 +11,10 @@ use tree_sitter::{Node, Parser};
 use crate::error::Error;
 use crate::lang::{FileRole, LanguageSpec};
 use crate::query::{ControlRole, LogicalOp, QueryIndex};
+
+thread_local! {
+    static PARSER: RefCell<Parser> = RefCell::new(Parser::new());
+}
 
 /// Whether a function is production code or a test function.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -471,20 +476,21 @@ pub fn analyze_bytes(
     spec: &LanguageSpec,
     source: &[u8],
 ) -> Result<FileMetrics, Error> {
-    let mut parser = Parser::new();
-    parser
-        .set_language(spec.ts_language())
-        .map_err(|err| Error::LanguageSetup {
-            language: spec.display_name().to_owned(),
-            source: err,
-        })?;
-
-    let tree = parser
-        .parse(source, None)
-        .ok_or_else(|| Error::ParseFailed {
-            path: path.to_owned(),
-            language: spec.display_name().to_owned(),
-        })?;
+    let tree = PARSER.with(|cell| {
+        let mut parser = cell.borrow_mut();
+        parser
+            .set_language(spec.ts_language())
+            .map_err(|err| Error::LanguageSetup {
+                language: spec.display_name().to_owned(),
+                source: err,
+            })?;
+        parser
+            .parse(source, None)
+            .ok_or_else(|| Error::ParseFailed {
+                path: path.to_owned(),
+                language: spec.display_name().to_owned(),
+            })
+    })?;
 
     let index = QueryIndex::build(spec, &tree, source);
     let line_stats = count_lines(source, index.comment_line_count());
@@ -596,6 +602,9 @@ impl FileCollector<'_> {
             self.functions.push(metrics);
         }
 
+        if node.named_child_count() == 0 {
+            return;
+        }
         let mut cursor = node.walk();
         for child in node.named_children(&mut cursor) {
             self.collect(child, next_role);
@@ -758,6 +767,9 @@ fn walk_children(
     parent_logical: Option<LogicalOp>,
     acc: &mut FlowAccumulator,
 ) {
+    if node.named_child_count() == 0 {
+        return;
+    }
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
         walk_flow(child, root_fn_id, index, nesting, parent_logical, acc);
@@ -765,23 +777,89 @@ fn walk_children(
 }
 
 fn wraps_elif(node: Node<'_>, index: &QueryIndex) -> bool {
+    if node.named_child_count() == 0 {
+        return false;
+    }
     let mut cursor = node.walk();
     node.named_children(&mut cursor)
         .any(|child| index.role(child) == Some(ControlRole::ElseIf))
 }
 
-fn compute_function_npath(fn_node: Node<'_>, index: &QueryIndex) -> BigUint {
-    let mut product = BigUint::from(1u8);
-    let mut cursor = fn_node.walk();
-    for child in fn_node.named_children(&mut cursor) {
-        product *= compute_node_npath(child, fn_node.id(), index);
-    }
-    product
+/// Stack-allocated `NPath` accumulator that only promotes to `BigUint` on `u64` overflow.
+enum NPathAcc {
+    Small(u64),
+    Big(BigUint),
 }
 
-fn compute_node_npath(node: Node<'_>, root_fn_id: usize, index: &QueryIndex) -> BigUint {
+impl NPathAcc {
+    const ZERO: Self = Self::Small(0);
+    const ONE: Self = Self::Small(1);
+
+    fn is_zero(&self) -> bool {
+        matches!(self, Self::Small(0))
+    }
+
+    fn add_assign(&mut self, rhs: Self) {
+        match (self, rhs) {
+            (slot @ Self::Small(0), other) => *slot = other,
+            (_, Self::Small(0)) => {}
+            (slot @ Self::Small(_), Self::Small(b)) => {
+                if let Self::Small(a) = *slot {
+                    if let Some(sum) = a.checked_add(b) {
+                        *slot = Self::Small(sum);
+                    } else {
+                        *slot = Self::Big(BigUint::from(a) + b);
+                    }
+                }
+            }
+            (Self::Big(a), Self::Small(b)) => *a += b,
+            (Self::Big(a), Self::Big(b)) => *a += b,
+            (slot @ Self::Small(_), Self::Big(b)) => {
+                if let Self::Small(a) = *slot {
+                    *slot = Self::Big(b + a);
+                }
+            }
+        }
+    }
+
+    fn mul_assign(&mut self, rhs: Self) {
+        match (self, rhs) {
+            (_, Self::Small(1)) => {}
+            (slot @ Self::Small(1), other) => *slot = other,
+            (slot @ Self::Small(_), Self::Small(b)) => {
+                if let Self::Small(a) = *slot {
+                    if let Some(prod) = a.checked_mul(b) {
+                        *slot = Self::Small(prod);
+                    } else {
+                        *slot = Self::Big(BigUint::from(a) * b);
+                    }
+                }
+            }
+            (Self::Big(a), Self::Small(b)) => *a *= b,
+            (Self::Big(a), Self::Big(b)) => *a *= b,
+            (slot @ Self::Small(_), Self::Big(b)) => {
+                if let Self::Small(a) = *slot {
+                    *slot = Self::Big(b * a);
+                }
+            }
+        }
+    }
+
+    fn into_biguint(self) -> BigUint {
+        match self {
+            Self::Small(n) => BigUint::from(n),
+            Self::Big(n) => n,
+        }
+    }
+}
+
+fn compute_function_npath(fn_node: Node<'_>, index: &QueryIndex) -> BigUint {
+    multiply_children_npath(fn_node, fn_node.id(), index).into_biguint()
+}
+
+fn compute_node_npath(node: Node<'_>, root_fn_id: usize, index: &QueryIndex) -> NPathAcc {
     if node.id() != root_fn_id && index.is_function(node) {
-        return BigUint::from(1u8);
+        return NPathAcc::ONE;
     }
 
     match index.role(node) {
@@ -789,8 +867,9 @@ fn compute_node_npath(node: Node<'_>, root_fn_id: usize, index: &QueryIndex) -> 
         Some(ControlRole::Else) => compute_else_npath(node, root_fn_id, index),
         Some(ControlRole::Switch) => compute_switch_npath(node, root_fn_id, index),
         Some(ControlRole::Loop | ControlRole::Ternary | ControlRole::Catch) => {
-            let inner = multiply_children_npath(node, root_fn_id, index);
-            inner + BigUint::from(1u8)
+            let mut inner = multiply_children_npath(node, root_fn_id, index);
+            inner.add_assign(NPathAcc::ONE);
+            inner
         }
         Some(
             ControlRole::SwitchArm
@@ -810,11 +889,14 @@ enum BranchTermination {
     Open,
 }
 
-fn compute_if_npath(node: Node<'_>, root_fn_id: usize, index: &QueryIndex) -> BigUint {
-    let (paths, termination) = compute_if_chain_npath(node, root_fn_id, index);
+fn compute_if_npath(node: Node<'_>, root_fn_id: usize, index: &QueryIndex) -> NPathAcc {
+    let (mut paths, termination) = compute_if_chain_npath(node, root_fn_id, index);
     match termination {
         BranchTermination::HasElse => paths,
-        BranchTermination::Open => paths + BigUint::from(1u8),
+        BranchTermination::Open => {
+            paths.add_assign(NPathAcc::ONE);
+            paths
+        }
     }
 }
 
@@ -825,19 +907,19 @@ enum BranchSide {
 }
 
 struct IfChainState {
-    main_product: BigUint,
-    else_tail_product: BigUint,
-    alt_sum: BigUint,
+    main_product: NPathAcc,
+    else_tail_product: NPathAcc,
+    alt_sum: NPathAcc,
     termination: BranchTermination,
     side: BranchSide,
 }
 
 impl IfChainState {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
-            main_product: BigUint::from(1u8),
-            else_tail_product: BigUint::from(1u8),
-            alt_sum: BigUint::from(0u8),
+            main_product: NPathAcc::ONE,
+            else_tail_product: NPathAcc::ONE,
+            alt_sum: NPathAcc::ZERO,
             termination: BranchTermination::Open,
             side: BranchSide::Then,
         }
@@ -847,7 +929,7 @@ impl IfChainState {
         match index.role(child) {
             Some(ControlRole::ElseIf) => {
                 let (paths, term) = compute_if_chain_npath(child, root_fn_id, index);
-                self.alt_sum += paths;
+                self.alt_sum.add_assign(paths);
                 self.merge_termination(term);
             }
             Some(ControlRole::Else) if child.named_child_count() == 0 => {
@@ -857,7 +939,7 @@ impl IfChainState {
             }
             Some(ControlRole::Else) => {
                 let (paths, term) = compute_else_chain_npath(child, root_fn_id, index);
-                self.alt_sum += paths;
+                self.alt_sum.add_assign(paths);
                 self.merge_termination(term);
             }
             Some(
@@ -876,8 +958,8 @@ impl IfChainState {
             | None => {
                 let child_np = compute_node_npath(child, root_fn_id, index);
                 match self.side {
-                    BranchSide::Then => self.main_product *= child_np,
-                    BranchSide::ElseTail => self.else_tail_product *= child_np,
+                    BranchSide::Then => self.main_product.mul_assign(child_np),
+                    BranchSide::ElseTail => self.else_tail_product.mul_assign(child_np),
                 }
             }
         }
@@ -889,11 +971,12 @@ impl IfChainState {
         }
     }
 
-    fn finish(mut self) -> (BigUint, BranchTermination) {
+    fn finish(mut self) -> (NPathAcc, BranchTermination) {
         if self.side == BranchSide::ElseTail {
-            self.alt_sum += self.else_tail_product;
+            self.alt_sum.add_assign(self.else_tail_product);
         }
-        (self.main_product + self.alt_sum, self.termination)
+        self.main_product.add_assign(self.alt_sum);
+        (self.main_product, self.termination)
     }
 }
 
@@ -901,7 +984,7 @@ fn compute_if_chain_npath(
     node: Node<'_>,
     root_fn_id: usize,
     index: &QueryIndex,
-) -> (BigUint, BranchTermination) {
+) -> (NPathAcc, BranchTermination) {
     let mut state = IfChainState::new();
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
@@ -910,7 +993,7 @@ fn compute_if_chain_npath(
     state.finish()
 }
 
-fn compute_else_npath(node: Node<'_>, root_fn_id: usize, index: &QueryIndex) -> BigUint {
+fn compute_else_npath(node: Node<'_>, root_fn_id: usize, index: &QueryIndex) -> NPathAcc {
     let (paths, _) = compute_else_chain_npath(node, root_fn_id, index);
     paths
 }
@@ -919,7 +1002,7 @@ fn compute_else_chain_npath(
     node: Node<'_>,
     root_fn_id: usize,
     index: &QueryIndex,
-) -> (BigUint, BranchTermination) {
+) -> (NPathAcc, BranchTermination) {
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
         if index.role(child) == Some(ControlRole::ElseIf) {
@@ -932,11 +1015,11 @@ fn compute_else_chain_npath(
     )
 }
 
-fn compute_switch_npath(node: Node<'_>, root_fn_id: usize, index: &QueryIndex) -> BigUint {
-    let mut arm_sum = BigUint::from(0u8);
+fn compute_switch_npath(node: Node<'_>, root_fn_id: usize, index: &QueryIndex) -> NPathAcc {
+    let mut arm_sum = NPathAcc::ZERO;
     collect_switch_arm_npaths(node, root_fn_id, index, &mut arm_sum);
-    if arm_sum == BigUint::from(0u8) {
-        BigUint::from(1u8)
+    if arm_sum.is_zero() {
+        NPathAcc::ONE
     } else {
         arm_sum
     }
@@ -946,8 +1029,11 @@ fn collect_switch_arm_npaths(
     node: Node<'_>,
     root_fn_id: usize,
     index: &QueryIndex,
-    arm_sum: &mut BigUint,
+    arm_sum: &mut NPathAcc,
 ) {
+    if node.named_child_count() == 0 {
+        return;
+    }
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
         if child.id() != root_fn_id && index.is_function(child) {
@@ -957,18 +1043,21 @@ fn collect_switch_arm_npaths(
             index.role(child),
             Some(ControlRole::SwitchArm | ControlRole::SwitchDefaultArm)
         ) {
-            *arm_sum += multiply_children_npath(child, root_fn_id, index);
+            arm_sum.add_assign(multiply_children_npath(child, root_fn_id, index));
         } else if index.role(child).is_none() {
             collect_switch_arm_npaths(child, root_fn_id, index, arm_sum);
         }
     }
 }
 
-fn multiply_children_npath(node: Node<'_>, root_fn_id: usize, index: &QueryIndex) -> BigUint {
-    let mut product = BigUint::from(1u8);
+fn multiply_children_npath(node: Node<'_>, root_fn_id: usize, index: &QueryIndex) -> NPathAcc {
+    if node.named_child_count() == 0 {
+        return NPathAcc::ONE;
+    }
+    let mut product = NPathAcc::ONE;
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
-        product *= compute_node_npath(child, root_fn_id, index);
+        product.mul_assign(compute_node_npath(child, root_fn_id, index));
     }
     product
 }

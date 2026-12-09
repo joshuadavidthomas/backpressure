@@ -21,6 +21,7 @@ ignore = "0.4"
 libloading = "0.9"
 num-bigint = { version = "0.5", features = ["serde"] }
 rayon = "1.12"
+rustc-hash = "2.1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tabwriter = { version = "1.4", features = ["ansi_formatting"] }

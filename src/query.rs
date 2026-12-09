@@ -1,8 +1,13 @@
-use std::collections::{HashMap, HashSet};
+use std::cell::RefCell;
 
+use rustc_hash::{FxHashMap, FxHashSet};
 use tree_sitter::{Node, QueryCursor, StreamingIterator, Tree};
 
 use crate::lang::LanguageSpec;
+
+thread_local! {
+    static QUERY_CURSOR: RefCell<QueryCursor> = RefCell::new(QueryCursor::new());
+}
 
 /// Logical operator kind for cognitive complexity operator-switch detection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,11 +37,11 @@ pub enum ControlRole {
 /// Captured metadata for a single file after running its language query.
 #[derive(Debug)]
 pub struct QueryIndex {
-    functions: HashMap<usize, String>,
-    roles: HashMap<usize, ControlRole>,
-    test_nodes: HashSet<usize>,
-    test_scopes: HashSet<usize>,
-    comment_lines: HashSet<usize>,
+    functions: FxHashMap<usize, String>,
+    roles: FxHashMap<usize, ControlRole>,
+    test_nodes: FxHashSet<usize>,
+    test_scopes: FxHashSet<usize>,
+    comment_lines: FxHashSet<usize>,
 }
 
 impl QueryIndex {
@@ -45,40 +50,48 @@ impl QueryIndex {
     pub fn build(spec: &LanguageSpec, tree: &Tree, source: &[u8]) -> Self {
         let query = spec.query();
         let capture_names = query.capture_names();
-        let mut cursor = QueryCursor::new();
-        let mut matches = cursor.matches(query, tree.root_node(), source);
-
         let mut builder = IndexBuilder::default();
-        while let Some(query_match) = matches.next() {
-            builder.record_match(query_match.captures(), capture_names, source);
-        }
+
+        QUERY_CURSOR.with(|cell| {
+            let mut cursor = cell.borrow_mut();
+            let mut matches = cursor.matches(query, tree.root_node(), source);
+            while let Some(query_match) = matches.next() {
+                builder.record_match(query_match.captures(), capture_names, source);
+            }
+        });
 
         builder.finish()
     }
 
     #[must_use]
     pub fn function_name(&self, node: Node<'_>) -> Option<&str> {
+        if self.functions.is_empty() {
+            return None;
+        }
         self.functions.get(&node.id()).map(String::as_str)
     }
 
     #[must_use]
     pub fn is_function(&self, node: Node<'_>) -> bool {
-        self.functions.contains_key(&node.id())
+        !self.functions.is_empty() && self.functions.contains_key(&node.id())
     }
 
     #[must_use]
     pub fn role(&self, node: Node<'_>) -> Option<ControlRole> {
+        if self.roles.is_empty() {
+            return None;
+        }
         self.roles.get(&node.id()).copied()
     }
 
     #[must_use]
     pub fn is_test_node(&self, node: Node<'_>) -> bool {
-        self.test_nodes.contains(&node.id())
+        !self.test_nodes.is_empty() && self.test_nodes.contains(&node.id())
     }
 
     #[must_use]
     pub fn is_test_scope(&self, node: Node<'_>) -> bool {
-        self.test_scopes.contains(&node.id())
+        !self.test_scopes.is_empty() && self.test_scopes.contains(&node.id())
     }
 
     #[must_use]
@@ -89,11 +102,11 @@ impl QueryIndex {
 
 #[derive(Default)]
 struct IndexBuilder {
-    functions: HashMap<usize, String>,
-    roles: HashMap<usize, ControlRole>,
-    test_nodes: HashSet<usize>,
-    test_scopes: HashSet<usize>,
-    comment_lines: HashSet<usize>,
+    functions: FxHashMap<usize, String>,
+    roles: FxHashMap<usize, ControlRole>,
+    test_nodes: FxHashSet<usize>,
+    test_scopes: FxHashSet<usize>,
+    comment_lines: FxHashSet<usize>,
 }
 
 impl IndexBuilder {

@@ -14,7 +14,7 @@ fn main() {
     divan::main();
 }
 
-const RUST_SAMPLE: &str = include_str!("../src/metrics.rs");
+const RUST_SAMPLE: &str = include_str!("fixtures/sample.rs");
 
 const TS_SAMPLE: &str = r#"
 export function routeRequest(req: Request, flags: Record<string, boolean>): number {
