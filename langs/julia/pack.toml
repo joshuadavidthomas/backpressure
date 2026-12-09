@@ -1,0 +1,24 @@
+[pack]
+name = "julia"
+version = "0.1.0"
+description = "Julia complexity metrics"
+
+[languages.julia]
+name = "Julia"
+extensions = ["jl"]
+aliases = ["jl"]
+test_files = [
+  "test/**",
+  "**/test/**",
+  "tests/**",
+  "**/tests/**",
+  "runtests.jl",
+  "*_test.jl",
+  "test_*.jl",
+]
+query = "julia.scm"
+symbol = "tree_sitter_julia"
+
+[languages.julia.grammar]
+repo = "https://github.com/tree-sitter/tree-sitter-julia"
+rev = "v0.25.0"

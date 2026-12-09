@@ -60,6 +60,51 @@ fn embedded_catalog_and_official_pack_manifests_are_valid() {
             .map(backpressure::pack::CatalogPack::name),
         Some("typescript")
     );
+    for (ext, expected) in [
+        ("cs", "csharp"),
+        ("php", "php"),
+        ("ex", "elixir"),
+        ("exs", "elixir"),
+        ("kt", "kotlin"),
+        ("kts", "kotlin"),
+        ("sh", "bash"),
+        ("bash", "bash"),
+        ("scala", "scala"),
+        ("sc", "scala"),
+        ("hs", "haskell"),
+        ("jl", "julia"),
+        ("ml", "ocaml"),
+        ("lua", "lua"),
+        ("dart", "dart"),
+        ("baml", "baml"),
+    ] {
+        assert_eq!(
+            catalog
+                .pack_for_extension(ext)
+                .map(backpressure::pack::CatalogPack::name),
+            Some(expected),
+            "extension .{ext} should map to pack `{expected}`"
+        );
+    }
+    for (alias, expected) in [
+        ("cs", "csharp"),
+        ("c#", "csharp"),
+        ("ex", "elixir"),
+        ("kt", "kotlin"),
+        ("sh", "bash"),
+        ("shell", "bash"),
+        ("hs", "haskell"),
+        ("jl", "julia"),
+        ("ml", "ocaml"),
+    ] {
+        assert_eq!(
+            catalog
+                .find(alias)
+                .map(backpressure::pack::CatalogPack::name),
+            Some(expected),
+            "alias `{alias}` should resolve to pack `{expected}`"
+        );
+    }
 
     let packs_root = Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("langs");
     for entry in catalog.packs() {

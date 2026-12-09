@@ -1,0 +1,22 @@
+[pack]
+name = "csharp"
+version = "0.1.0"
+description = "C# complexity metrics"
+
+[languages.csharp]
+name = "C#"
+extensions = ["cs"]
+aliases = ["cs", "c#"]
+test_files = [
+  "Tests/**",
+  "**/Tests/**",
+  "**/*.Tests/**",
+  "*Tests.cs",
+  "*Test.cs",
+]
+query = "csharp.scm"
+symbol = "tree_sitter_c_sharp"
+
+[languages.csharp.grammar]
+repo = "https://github.com/tree-sitter/tree-sitter-c-sharp"
+rev = "v0.24.0"

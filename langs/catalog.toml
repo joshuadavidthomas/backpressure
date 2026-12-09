@@ -80,6 +80,90 @@ extensions = ["java"]
 aliases = []
 
 [[packs]]
+name = "csharp"
+display = "C#"
+description = "C# complexity metrics"
+extensions = ["cs"]
+aliases = ["cs", "c#"]
+
+[[packs]]
+name = "php"
+display = "PHP"
+description = "PHP complexity metrics"
+extensions = ["php"]
+aliases = []
+
+[[packs]]
+name = "elixir"
+display = "Elixir"
+description = "Elixir complexity metrics"
+extensions = ["ex", "exs"]
+aliases = ["ex", "exs"]
+
+[[packs]]
+name = "kotlin"
+display = "Kotlin"
+description = "Kotlin complexity metrics"
+extensions = ["kt", "kts"]
+aliases = ["kt"]
+
+[[packs]]
+name = "bash"
+display = "Bash"
+description = "Bash complexity metrics"
+extensions = ["sh", "bash"]
+aliases = ["sh", "shell"]
+
+[[packs]]
+name = "scala"
+display = "Scala"
+description = "Scala complexity metrics"
+extensions = ["scala", "sc"]
+aliases = []
+
+[[packs]]
+name = "haskell"
+display = "Haskell"
+description = "Haskell complexity metrics"
+extensions = ["hs"]
+aliases = ["hs"]
+
+[[packs]]
+name = "julia"
+display = "Julia"
+description = "Julia complexity metrics"
+extensions = ["jl"]
+aliases = ["jl"]
+
+[[packs]]
+name = "ocaml"
+display = "OCaml"
+description = "OCaml complexity metrics"
+extensions = ["ml"]
+aliases = ["ml"]
+
+[[packs]]
+name = "lua"
+display = "Lua"
+description = "Lua complexity metrics"
+extensions = ["lua"]
+aliases = []
+
+[[packs]]
+name = "dart"
+display = "Dart"
+description = "Dart complexity metrics"
+extensions = ["dart"]
+aliases = []
+
+[[packs]]
+name = "baml"
+display = "BAML"
+description = "BAML complexity metrics"
+extensions = ["baml"]
+aliases = []
+
+[[packs]]
 name = "exact"
 display = "Exact"
 description = "Exact (.contract and .forma) complexity metrics"

@@ -6,7 +6,7 @@
 
 ### Core Engine & Language Packs
 - [x] Single-pass, grammar-agnostic CST metric engine (`cognitive`, `cyclomatic`, `nesting`, `BigUint` `npath`, `exits`, `lines`, `tests`).
-- [x] All-packs architecture (`pack.toml` + `.scm` + Tree-sitter shared library with lazy loading & ABI validation): zero baked-in grammars in the `bp` binary, first-party packs in `langs/` (`rust`, `typescript`, `javascript`, `python`, `go`, `swift`, `c`, `cpp`, `ruby`, `zig`, `java`, `exact`), `bp lang add|list|remove|update|init|cache`, and scan-and-suggest first-run UX.
+- [x] All-packs architecture (`pack.toml` + `.scm` + Tree-sitter shared library with lazy loading & ABI validation): zero baked-in grammars in the `bp` binary, first-party packs in `langs/` (`rust`, `typescript`, `javascript`, `python`, `go`, `swift`, `c`, `cpp`, `ruby`, `zig`, `java`, `csharp`, `php`, `elixir`, `kotlin`, `bash`, `scala`, `haskell`, `julia`, `ocaml`, `lua`, `dart`, `baml`, `exact`), `bp lang add|list|remove|update|init|cache`, and scan-and-suggest first-run UX.
 - [x] Resilient pack storage & caching: per-pack/per-repo advisory locks, atomic installs with content-keyed `lib/<hash>/` paths, versioned `installed.toml` receipts, sanitized `git` invocations, and two-tier `git-v0` grammar cache (`bp lang cache clean|prune`).
 - [x] Parallel file discovery (`ignore` + `ThreadBatch`) with `-g`/`--glob` and `--exclude` overrides, raw byte parsing (`bstr`), and colored `tabwriter` / `--json` output.
 - [x] Progressive-disclosure CLI: compact default overview, `--files`, `--functions`, `--sort`, `--top`, `--lang`, `--include-tests`, `--list-languages`.
@@ -22,9 +22,6 @@
 - [x] `devenv` developer shell, strict Clippy + `ast-grep-rules` + `zizmor` + `jactionlint` hooks.
 
 ## Up Next
-
-### Pack Catalog
-- [ ] Expand the official pack catalog (`csharp`, `php`, `elixir`, `kotlin`, `bash`, etc.).
 
 ### Evaluation & Optional Guardrails
 - [ ] Side-by-side coding-agent evals comparing skill alone vs. skill + `bp` to tune default output and `SKILL.md` guidance.

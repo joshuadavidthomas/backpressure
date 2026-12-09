@@ -1,0 +1,25 @@
+[pack]
+name = "lua"
+version = "0.1.0"
+description = "Lua complexity metrics"
+
+[languages.lua]
+name = "Lua"
+extensions = ["lua"]
+aliases = []
+test_files = [
+  "spec/**",
+  "**/spec/**",
+  "test/**",
+  "**/test/**",
+  "tests/**",
+  "**/tests/**",
+  "*_spec.lua",
+  "*_test.lua",
+]
+query = "lua.scm"
+symbol = "tree_sitter_lua"
+
+[languages.lua.grammar]
+repo = "https://github.com/tree-sitter-grammars/tree-sitter-lua"
+rev = "v0.5.0"

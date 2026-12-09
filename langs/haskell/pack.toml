@@ -1,0 +1,23 @@
+[pack]
+name = "haskell"
+version = "0.1.0"
+description = "Haskell complexity metrics"
+
+[languages.haskell]
+name = "Haskell"
+extensions = ["hs"]
+aliases = ["hs"]
+test_files = [
+  "test/**",
+  "**/test/**",
+  "tests/**",
+  "**/tests/**",
+  "*Spec.hs",
+  "*Test.hs",
+]
+query = "haskell.scm"
+symbol = "tree_sitter_haskell"
+
+[languages.haskell.grammar]
+repo = "https://github.com/tree-sitter/tree-sitter-haskell"
+rev = "v0.24.1"

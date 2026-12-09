@@ -312,6 +312,22 @@ fn fetch_and_resolve(
 }
 
 fn fetch_refspec(db_dir: &Utf8Path, repo: &str, refspec: &str) -> Result<(), Error> {
+    let shallow = run_git_capture(
+        Some(db_dir),
+        &[
+            "fetch",
+            "--depth=1",
+            "--force",
+            "--update-head-ok",
+            "--no-tags",
+            repo,
+            refspec,
+        ],
+        Some(repo),
+    );
+    if shallow.is_ok() {
+        return Ok(());
+    }
     let _ = run_git_capture(
         Some(db_dir),
         &[
@@ -376,40 +392,30 @@ fn ensure_checkout(
     rm_rf(ok_marker)?;
     rm_rf(checkout_dir)?;
 
-    if let Some(parent) = checkout_dir.parent() {
-        std::fs::create_dir_all(parent).map_err(|err| Error::Fs {
-            path: parent.to_owned(),
+    std::fs::create_dir_all(checkout_dir).map_err(|err| Error::Fs {
+        path: checkout_dir.to_owned(),
+        source: err,
+    })?;
+    let _ = run_git_capture(Some(checkout_dir), &["init", "-q"], None)?;
+
+    // Point the checkout at `db_dir`'s object store via Git alternates (works for both shallow
+    // and full DBs, including refs outside `refs/heads` / `refs/tags`, with zero object copies).
+    let db_objects = db_dir.join(".git").join("objects");
+    let alternates_path = checkout_dir
+        .join(".git")
+        .join("objects")
+        .join("info")
+        .join("alternates");
+    let alternates_line = format!("{db_objects}\n");
+    write_atomic(&alternates_path, alternates_line.as_bytes())?;
+
+    let db_shallow = db_dir.join(".git").join("shallow");
+    if db_shallow.is_file() {
+        let checkout_shallow = checkout_dir.join(".git").join("shallow");
+        std::fs::copy(&db_shallow, &checkout_shallow).map_err(|err| Error::Fs {
+            path: checkout_shallow,
             source: err,
         })?;
-    }
-
-    // Prefer fast local hardlink clone, falling back to `--no-hardlinks` on unsupported FS.
-    if run_git_capture(
-        None,
-        &[
-            "clone",
-            "--local",
-            "--no-checkout",
-            "-q",
-            db_dir.as_str(),
-            checkout_dir.as_str(),
-        ],
-        None,
-    )
-    .is_err()
-    {
-        let _ = run_git_capture(
-            None,
-            &[
-                "clone",
-                "--no-hardlinks",
-                "--no-checkout",
-                "-q",
-                db_dir.as_str(),
-                checkout_dir.as_str(),
-            ],
-            None,
-        )?;
     }
 
     let _ = run_git_capture(Some(checkout_dir), &["reset", "--hard", "-q", oid], None)?;
@@ -423,7 +429,7 @@ fn checkout_head_matches(checkout_dir: &Utf8Path, expected_oid: &str) -> bool {
     }
     run_git_capture(
         Some(checkout_dir),
-        &["--git-dir=.git", "rev-parse", "HEAD"],
+        &["--git-dir=.git", "rev-parse", "--verify", "HEAD^{commit}"],
         None,
     )
     .is_ok_and(|head| head.eq_ignore_ascii_case(expected_oid))

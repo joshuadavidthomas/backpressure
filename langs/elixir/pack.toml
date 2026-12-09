@@ -1,0 +1,20 @@
+[pack]
+name = "elixir"
+version = "0.1.0"
+description = "Elixir complexity metrics"
+
+[languages.elixir]
+name = "Elixir"
+extensions = ["ex", "exs"]
+aliases = ["ex", "exs"]
+test_files = [
+  "test/**",
+  "**/test/**",
+  "*_test.exs",
+]
+query = "elixir.scm"
+symbol = "tree_sitter_elixir"
+
+[languages.elixir.grammar]
+repo = "https://github.com/elixir-lang/tree-sitter-elixir"
+rev = "v0.3.5"

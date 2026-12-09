@@ -846,15 +846,17 @@ fn walk_branch_children(
 ) {
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
-        let child_nesting = if matches!(
+        if matches!(
             index.role(child),
             Some(ControlRole::Else | ControlRole::ElseIf)
         ) {
-            nesting
+            walk_flow(child, root_fn_id, index, nesting, None, acc);
+        } else if index.role(child).is_none() && wraps_branch_continuation(child, index) {
+            // Grammars like Elixir place `else_block` inside the `if`'s `do_block` wrapper.
+            walk_branch_children(child, root_fn_id, index, nesting, acc);
         } else {
-            nesting + 1
-        };
-        walk_flow(child, root_fn_id, index, child_nesting, None, acc);
+            walk_flow(child, root_fn_id, index, nesting + 1, None, acc);
+        }
     }
 }
 
@@ -882,6 +884,19 @@ fn wraps_elif(node: Node<'_>, index: &QueryIndex) -> bool {
     let mut cursor = node.walk();
     node.named_children(&mut cursor)
         .any(|child| index.role(child) == Some(ControlRole::ElseIf))
+}
+
+fn wraps_branch_continuation(node: Node<'_>, index: &QueryIndex) -> bool {
+    if node.named_child_count() == 0 {
+        return false;
+    }
+    let mut cursor = node.walk();
+    node.named_children(&mut cursor).any(|child| {
+        matches!(
+            index.role(child),
+            Some(ControlRole::Else | ControlRole::ElseIf)
+        )
+    })
 }
 
 /// Stack-allocated `NPath` accumulator that only promotes to `BigUint` on `u64` overflow.
@@ -1045,6 +1060,12 @@ impl IfChainState {
                 self.alt_sum.add_assign(paths);
                 self.merge_termination(term);
             }
+            None if wraps_branch_continuation(child, index) => {
+                let mut cursor = child.walk();
+                for grandchild in child.named_children(&mut cursor) {
+                    self.absorb_child(grandchild, root_fn_id, index);
+                }
+            }
             Some(
                 ControlRole::If
                 | ControlRole::Switch
@@ -1173,8 +1194,8 @@ fn last_named_child(node: Node<'_>) -> Option<Node<'_>> {
 
 fn is_exit_statement(mut node: Node<'_>, index: &QueryIndex) -> bool {
     loop {
-        if index.role(node) == Some(ControlRole::Exit) {
-            return true;
+        if let Some(role) = index.role(node) {
+            return role == ControlRole::Exit;
         }
         if node.named_child_count() == 1
             && let Some(only_child) = node.named_child(0)
@@ -1191,12 +1212,20 @@ fn compute_exits(fn_node: Node<'_>, explicit_exits: u64, index: &QueryIndex) -> 
         return 1;
     }
 
-    let ends_with_exit = last_named_child(fn_node).is_some_and(|body| {
-        if let Some(last) = last_named_child(body) {
-            is_exit_statement(last, index)
-        } else {
-            is_exit_statement(body, index)
+    let ends_with_exit = last_named_child(fn_node).is_some_and(|mut body| {
+        if is_exit_statement(body, index) {
+            return true;
         }
+        // Unwrap single-child body wrappers (e.g. Kotlin `function_body -> block`)
+        // without descending into control-flow nodes.
+        while index.role(body).is_none()
+            && body.named_child_count() == 1
+            && let Some(only_child) = body.named_child(0)
+            && index.role(only_child).is_none()
+        {
+            body = only_child;
+        }
+        last_named_child(body).is_some_and(|last| is_exit_statement(last, index))
     });
 
     if ends_with_exit {
