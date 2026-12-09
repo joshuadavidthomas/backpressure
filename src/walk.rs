@@ -74,7 +74,12 @@ pub fn analyze_paths(
 
     for root in paths {
         if root.is_file() {
-            analyze_single_file(root, root, registry, options, &collected);
+            if let Some(res) = try_analyze_file(root, root, registry, options) {
+                collected
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(res);
+            }
         } else {
             analyze_directory_parallel(root, registry, options, &collected)?;
         }
@@ -96,25 +101,20 @@ pub fn analyze_paths(
     Ok(RepoReport::from_files(files, options.tests()))
 }
 
-fn analyze_single_file(
-    root: &Utf8Path,
-    disk_path: &Utf8Path,
-    registry: &LanguageRegistry,
-    options: &WalkOptions,
-    collected: &Mutex<Vec<Result<FileMetrics, Error>>>,
-) {
-    let Some(spec) = registry.for_path(disk_path) else {
-        return;
-    };
-    if !options.allows_language(spec) {
-        return;
+struct ThreadBatch<'a> {
+    shared: &'a Mutex<Vec<Result<FileMetrics, Error>>>,
+    local: Vec<Result<FileMetrics, Error>>,
+}
+
+impl Drop for ThreadBatch<'_> {
+    fn drop(&mut self) {
+        if !self.local.is_empty() {
+            self.shared
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .append(&mut self.local);
+        }
     }
-    let display_path = display_relative_to(root, disk_path);
-    let result = read_and_analyze(disk_path, &display_path, spec);
-    collected
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .push(result);
 }
 
 fn analyze_directory_parallel(
@@ -130,6 +130,10 @@ fn analyze_directory_parallel(
         .build_parallel();
 
     walker.run(|| {
+        let mut batch = ThreadBatch {
+            shared: collected,
+            local: Vec::new(),
+        };
         Box::new(move |entry_result| {
             let Ok(entry) = entry_result else {
                 return WalkState::Continue;
@@ -140,12 +144,28 @@ fn analyze_directory_parallel(
             let Ok(disk_path) = Utf8PathBuf::from_path_buf(entry.into_path()) else {
                 return WalkState::Continue;
             };
-            analyze_single_file(root, &disk_path, registry, options, collected);
+            if let Some(res) = try_analyze_file(root, &disk_path, registry, options) {
+                batch.local.push(res);
+            }
             WalkState::Continue
         })
     });
 
     Ok(())
+}
+
+fn try_analyze_file(
+    root: &Utf8Path,
+    disk_path: &Utf8Path,
+    registry: &LanguageRegistry,
+    options: &WalkOptions,
+) -> Option<Result<FileMetrics, Error>> {
+    let spec = registry.for_path(disk_path)?;
+    if !options.allows_language(spec) {
+        return None;
+    }
+    let display_path = display_relative_to(root, disk_path);
+    Some(read_and_analyze(disk_path, &display_path, spec))
 }
 
 fn read_and_analyze(

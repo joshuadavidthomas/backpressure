@@ -10,6 +10,7 @@ use libloading::Library;
 use tree_sitter::{Language, Parser, Query};
 
 use crate::error::Error;
+use crate::query::CaptureKind;
 
 /// Whether a language came from the built-in bundle or an external plugin config.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +37,7 @@ pub struct LanguageSpec {
     // Keep `query` and `ts_language` declared before `library`: Rust drops fields
     // in declaration order, ensuring Tree-sitter structures drop before dlclose.
     query: Query,
+    capture_kinds: Vec<CaptureKind>,
     ts_language: Language,
     library: Option<Arc<Library>>,
 }
@@ -127,6 +129,7 @@ impl LanguageSpec {
                 language: def.display_name.clone(),
                 source: err,
             })?;
+        let capture_kinds = CaptureKind::table_for_query(&query);
 
         let test_globs = compile_globs(&def.display_name, &def.test_patterns)?;
 
@@ -149,6 +152,7 @@ impl LanguageSpec {
             aliases,
             test_globs,
             query,
+            capture_kinds,
             ts_language: def.ts_language,
             library: def.library,
         })
@@ -197,6 +201,11 @@ impl LanguageSpec {
     #[must_use]
     pub const fn query(&self) -> &Query {
         &self.query
+    }
+
+    #[must_use]
+    pub fn capture_kinds(&self) -> &[CaptureKind] {
+        &self.capture_kinds
     }
 
     #[must_use]

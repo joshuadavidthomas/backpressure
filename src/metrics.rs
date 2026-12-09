@@ -13,8 +13,16 @@ use crate::error::Error;
 use crate::lang::{FileRole, LanguageSpec};
 use crate::query::{ControlRole, LogicalOp, QueryIndex};
 
+struct CachedParser {
+    language: Option<tree_sitter::Language>,
+    parser: Parser,
+}
+
 thread_local! {
-    static PARSER: RefCell<Parser> = RefCell::new(Parser::new());
+    static PARSER: RefCell<CachedParser> = RefCell::new(CachedParser {
+        language: None,
+        parser: Parser::new(),
+    });
 }
 
 /// Whether a function is production code or a test function.
@@ -488,14 +496,20 @@ pub fn analyze_bytes(
     source: &[u8],
 ) -> Result<FileMetrics, Error> {
     let tree = PARSER.with(|cell| {
-        let mut parser = cell.borrow_mut();
-        parser
-            .set_language(spec.ts_language())
-            .map_err(|err| Error::LanguageSetup {
-                language: spec.display_name().to_owned(),
-                source: err,
-            })?;
-        parser
+        let mut cached = cell.borrow_mut();
+        let target_lang = spec.ts_language();
+        if cached.language.as_ref() != Some(target_lang) {
+            cached
+                .parser
+                .set_language(target_lang)
+                .map_err(|err| Error::LanguageSetup {
+                    language: spec.display_name().to_owned(),
+                    source: err,
+                })?;
+            cached.language = Some(target_lang.clone());
+        }
+        cached
+            .parser
             .parse(source, None)
             .ok_or_else(|| Error::ParseFailed {
                 path: path.to_owned(),
@@ -590,6 +604,10 @@ struct FileCollector<'a> {
 
 impl FileCollector<'_> {
     fn collect(&mut self, node: Node<'_>, scope_role: FileRole) {
+        if !self.index.has_decl_in(node.start_byte(), node.end_byte()) {
+            return;
+        }
+
         let next_role = if self.index.is_test_scope(node) {
             if scope_role == FileRole::Production {
                 self.test_lines += node_line_span(node);
@@ -686,6 +704,10 @@ fn walk_flow(
     parent_logical: Option<LogicalOp>,
     acc: &mut FlowAccumulator,
 ) {
+    if !index.has_flow_in(node.start_byte(), node.end_byte()) {
+        return;
+    }
+
     // Nested named functions are reported independently; avoid double-counting them here.
     if node.id() != root_fn_id && index.is_function(node) {
         return;
@@ -874,6 +896,10 @@ fn compute_function_npath(fn_node: Node<'_>, index: &QueryIndex) -> BigUint {
 }
 
 fn compute_node_npath(node: Node<'_>, root_fn_id: usize, index: &QueryIndex) -> NPathAcc {
+    if !index.has_flow_in(node.start_byte(), node.end_byte()) {
+        return NPathAcc::ONE;
+    }
+
     if node.id() != root_fn_id && index.is_function(node) {
         return NPathAcc::ONE;
     }

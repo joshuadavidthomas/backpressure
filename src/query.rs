@@ -1,12 +1,61 @@
 use std::cell::RefCell;
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use tree_sitter::{Node, QueryCursor, StreamingIterator, Tree};
+use tree_sitter::{Node, Query, QueryCursor, StreamingIterator, Tree};
 
 use crate::lang::LanguageSpec;
 
 thread_local! {
     static QUERY_CURSOR: RefCell<QueryCursor> = RefCell::new(QueryCursor::new());
+}
+
+/// Pre-resolved capture role mapped from a compiled Tree-sitter query's capture names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureKind {
+    Function,
+    FunctionName,
+    Role(ControlRole),
+    Test,
+    TestScope,
+    Comment,
+    Ignored,
+}
+
+impl CaptureKind {
+    /// Resolve all capture names of `query` once at language registration time.
+    #[must_use]
+    pub fn table_for_query(query: &Query) -> Vec<Self> {
+        query
+            .capture_names()
+            .iter()
+            .map(|&name| Self::from_name(name))
+            .collect()
+    }
+
+    fn from_name(name: &str) -> Self {
+        match name {
+            "function" => Self::Function,
+            "function.name" => Self::FunctionName,
+            "lambda" => Self::Role(ControlRole::Lambda),
+            "branch.if" => Self::Role(ControlRole::If),
+            "branch.elif" => Self::Role(ControlRole::ElseIf),
+            "branch.else" => Self::Role(ControlRole::Else),
+            "branch.switch" => Self::Role(ControlRole::Switch),
+            "branch.arm" => Self::Role(ControlRole::SwitchArm),
+            "branch.arm.default" => Self::Role(ControlRole::SwitchDefaultArm),
+            "branch.ternary" => Self::Role(ControlRole::Ternary),
+            "branch.catch" => Self::Role(ControlRole::Catch),
+            "loop" => Self::Role(ControlRole::Loop),
+            "logical.and" => Self::Role(ControlRole::Logical(LogicalOp::And)),
+            "logical.or" => Self::Role(ControlRole::Logical(LogicalOp::Or)),
+            "exit" => Self::Role(ControlRole::Exit),
+            "jump.labeled" => Self::Role(ControlRole::LabeledJump),
+            "test" => Self::Test,
+            "test.scope" => Self::TestScope,
+            "comment" => Self::Comment,
+            _ => Self::Ignored,
+        }
+    }
 }
 
 /// Logical operator kind for cognitive complexity operator-switch detection.
@@ -41,7 +90,9 @@ pub struct QueryIndex {
     roles: FxHashMap<usize, ControlRole>,
     test_nodes: FxHashSet<usize>,
     test_scopes: FxHashSet<usize>,
-    comment_lines: FxHashSet<usize>,
+    decl_offsets: Vec<usize>,
+    flow_offsets: Vec<usize>,
+    comment_line_count: usize,
 }
 
 impl QueryIndex {
@@ -49,14 +100,14 @@ impl QueryIndex {
     #[must_use]
     pub fn build(spec: &LanguageSpec, tree: &Tree, source: &[u8]) -> Self {
         let query = spec.query();
-        let capture_names = query.capture_names();
+        let capture_kinds = spec.capture_kinds();
         let mut builder = IndexBuilder::default();
 
         QUERY_CURSOR.with(|cell| {
             let mut cursor = cell.borrow_mut();
             let mut matches = cursor.matches(query, tree.root_node(), source);
             while let Some(query_match) = matches.next() {
-                builder.record_match(query_match.captures(), capture_names, source);
+                builder.record_match(query_match.captures(), capture_kinds, source);
             }
         });
 
@@ -94,10 +145,30 @@ impl QueryIndex {
         !self.test_scopes.is_empty() && self.test_scopes.contains(&node.id())
     }
 
+    /// Return true if `[start_byte, end_byte)` contains any `@function`, `@test`, or `@test.scope`.
     #[must_use]
-    pub fn comment_line_count(&self) -> usize {
-        self.comment_lines.len()
+    pub fn has_decl_in(&self, start_byte: usize, end_byte: usize) -> bool {
+        has_offset_in(&self.decl_offsets, start_byte, end_byte)
     }
+
+    /// Return true if `[start_byte, end_byte)` contains any control-flow role or nested `@function`.
+    #[must_use]
+    pub fn has_flow_in(&self, start_byte: usize, end_byte: usize) -> bool {
+        has_offset_in(&self.flow_offsets, start_byte, end_byte)
+    }
+
+    #[must_use]
+    pub const fn comment_line_count(&self) -> usize {
+        self.comment_line_count
+    }
+}
+
+fn has_offset_in(offsets: &[usize], start_byte: usize, end_byte: usize) -> bool {
+    if offsets.is_empty() || start_byte >= end_byte {
+        return false;
+    }
+    let idx = offsets.partition_point(|&pos| pos < start_byte);
+    offsets.get(idx).is_some_and(|&pos| pos < end_byte)
 }
 
 #[derive(Default)]
@@ -106,99 +177,82 @@ struct IndexBuilder {
     roles: FxHashMap<usize, ControlRole>,
     test_nodes: FxHashSet<usize>,
     test_scopes: FxHashSet<usize>,
-    comment_lines: FxHashSet<usize>,
+    decl_offsets: Vec<usize>,
+    flow_offsets: Vec<usize>,
+    comment_spans: Vec<(usize, usize)>,
 }
 
 impl IndexBuilder {
     fn record_match(
         &mut self,
         captures: &[tree_sitter::QueryCapture<'_>],
-        capture_names: &[&str],
+        capture_kinds: &[CaptureKind],
         source: &[u8],
     ) {
-        let mut matched_fn_id: Option<usize> = None;
+        let mut matched_fn: Option<(usize, usize)> = None;
         let mut matched_fn_name: Option<String> = None;
 
         for capture in captures {
-            let Some(name) = capture_names.get(capture.index as usize).copied() else {
+            let Some(&kind) = capture_kinds.get(capture.index as usize) else {
                 continue;
             };
             let node = capture.node;
-            match name {
-                "function" => matched_fn_id = Some(node.id()),
-                "function.name" => {
+            match kind {
+                CaptureKind::Function => matched_fn = Some((node.id(), node.start_byte())),
+                CaptureKind::FunctionName => {
                     if let Ok(text) = node.utf8_text(source) {
                         matched_fn_name = Some(text.to_owned());
                     }
                 }
-                "test" => {
-                    self.test_nodes.insert(node.id());
-                }
-                "test.scope" => {
-                    self.test_scopes.insert(node.id());
-                }
-                "comment" => {
-                    for row in node.start_position().row..=node.end_position().row {
-                        self.comment_lines.insert(row);
+                CaptureKind::Test => {
+                    if self.test_nodes.insert(node.id()) {
+                        self.decl_offsets.push(node.start_byte());
                     }
                 }
-                role_name => self.record_role(node.id(), role_name),
+                CaptureKind::TestScope => {
+                    if self.test_scopes.insert(node.id()) {
+                        self.decl_offsets.push(node.start_byte());
+                    }
+                }
+                CaptureKind::Comment => {
+                    self.comment_spans
+                        .push((node.start_position().row, node.end_position().row));
+                }
+                CaptureKind::Ignored => {}
+                CaptureKind::Role(role) => self.record_role(node.id(), node.start_byte(), role),
             }
         }
 
-        if let Some(fn_id) = matched_fn_id {
+        if let Some((fn_id, start_byte)) = matched_fn {
             let fn_name = matched_fn_name.unwrap_or_else(|| String::from("<anonymous>"));
             self.functions.entry(fn_id).or_insert(fn_name);
+            self.decl_offsets.push(start_byte);
+            self.flow_offsets.push(start_byte);
         }
     }
 
-    fn record_role(&mut self, id: usize, name: &str) {
-        match name {
-            "lambda" => {
-                self.roles.entry(id).or_insert(ControlRole::Lambda);
+    fn record_role(&mut self, id: usize, start_byte: usize, role: ControlRole) {
+        let should_overwrite = matches!(
+            role,
+            ControlRole::ElseIf
+                | ControlRole::Switch
+                | ControlRole::SwitchDefaultArm
+                | ControlRole::Ternary
+                | ControlRole::Catch
+                | ControlRole::Loop
+                | ControlRole::Logical(_)
+                | ControlRole::Exit
+                | ControlRole::LabeledJump
+        );
+        if should_overwrite {
+            if self.roles.insert(id, role).is_none() {
+                self.flow_offsets.push(start_byte);
             }
-            "branch.if" => {
-                self.roles.entry(id).or_insert(ControlRole::If);
-            }
-            "branch.elif" => {
-                // `else if` takes precedence over plain `if`.
-                self.roles.insert(id, ControlRole::ElseIf);
-            }
-            "branch.else" => {
-                self.roles.entry(id).or_insert(ControlRole::Else);
-            }
-            "branch.switch" => {
-                self.roles.insert(id, ControlRole::Switch);
-            }
-            "branch.arm" => {
-                self.roles.entry(id).or_insert(ControlRole::SwitchArm);
-            }
-            "branch.arm.default" => {
-                // Default/wildcard arm takes precedence over generic arm.
-                self.roles.insert(id, ControlRole::SwitchDefaultArm);
-            }
-            "branch.ternary" => {
-                self.roles.insert(id, ControlRole::Ternary);
-            }
-            "branch.catch" => {
-                self.roles.insert(id, ControlRole::Catch);
-            }
-            "loop" => {
-                self.roles.insert(id, ControlRole::Loop);
-            }
-            "logical.and" => {
-                self.roles.insert(id, ControlRole::Logical(LogicalOp::And));
-            }
-            "logical.or" => {
-                self.roles.insert(id, ControlRole::Logical(LogicalOp::Or));
-            }
-            "exit" => {
-                self.roles.insert(id, ControlRole::Exit);
-            }
-            "jump.labeled" => {
-                self.roles.insert(id, ControlRole::LabeledJump);
-            }
-            _ => {}
+        } else {
+            self.roles.entry(id).or_insert_with(|| {
+                self.flow_offsets.push(start_byte);
+                role
+            });
         }
     }
 
@@ -209,12 +263,42 @@ impl IndexBuilder {
                 self.roles.remove(fn_id);
             }
         }
+
+        self.decl_offsets.sort_unstable();
+        self.decl_offsets.dedup();
+        self.flow_offsets.sort_unstable();
+        self.flow_offsets.dedup();
+
+        let comment_line_count = count_merged_rows(&mut self.comment_spans);
+
         QueryIndex {
             functions: self.functions,
             roles: self.roles,
             test_nodes: self.test_nodes,
             test_scopes: self.test_scopes,
-            comment_lines: self.comment_lines,
+            decl_offsets: self.decl_offsets,
+            flow_offsets: self.flow_offsets,
+            comment_line_count,
         }
     }
+}
+
+fn count_merged_rows(spans: &mut [(usize, usize)]) -> usize {
+    if spans.is_empty() {
+        return 0;
+    }
+    spans.sort_unstable();
+    let mut total = 0usize;
+    let (mut cur_start, mut cur_end) = spans[0];
+    for &(start, end) in &spans[1..] {
+        if start <= cur_end.saturating_add(1) {
+            cur_end = cur_end.max(end);
+        } else {
+            total += cur_end.saturating_sub(cur_start) + 1;
+            cur_start = start;
+            cur_end = end;
+        }
+    }
+    total += cur_end.saturating_sub(cur_start) + 1;
+    total
 }
