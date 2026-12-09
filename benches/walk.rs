@@ -2,11 +2,14 @@ use std::collections::HashSet;
 
 use camino::Utf8PathBuf;
 use divan::counter::BytesCount;
-use divan::{Bencher, black_box};
+use divan::{AllocProfiler, Bencher, black_box};
 
 use backpressure::lang::LanguageRegistry;
 use backpressure::metrics::TestInclusion;
 use backpressure::walk::{WalkOptions, analyze_paths};
+
+#[global_allocator]
+static ALLOC: AllocProfiler = AllocProfiler::system();
 
 fn main() {
     divan::main();

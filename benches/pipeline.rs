@@ -2,13 +2,16 @@ use std::fmt::Write as _;
 
 use camino::Utf8Path;
 use divan::counter::BytesCount;
-use divan::{Bencher, black_box};
+use divan::{AllocProfiler, Bencher, black_box};
 use tree_sitter::Parser;
 
 use backpressure::lang::LanguageRegistry;
 use backpressure::metrics::{MetricKind, RepoReport, TestInclusion, analyze_bytes};
 use backpressure::query::QueryIndex;
 use backpressure::report::{ColorPreference, OutputFormat, RenderOptions, ViewMode, render};
+
+#[global_allocator]
+static ALLOC: AllocProfiler = AllocProfiler::system();
 
 fn main() {
     divan::main();
