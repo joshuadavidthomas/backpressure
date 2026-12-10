@@ -7,6 +7,8 @@ use clap::ArgAction;
 use clap::Parser;
 use clap::Subcommand;
 use clap::ValueEnum;
+use clap::builder::BoolishValueParser;
+use clap::builder::TypedValueParser;
 
 use crate::error::Error;
 use crate::lang::LanguageRegistry;
@@ -95,8 +97,13 @@ pub struct Cli {
     config: Option<Utf8PathBuf>,
 
     /// List all active installed packs and configured languages and exit.
-    #[arg(long, action = ArgAction::Count)]
-    list_languages: u8,
+    #[arg(
+        long,
+        action = ArgAction::SetTrue,
+        overrides_with = "list_languages",
+        value_parser = flag(CommandMode::ListLanguages, CommandMode::Analyze)
+    )]
+    list_languages: CommandMode,
 
     /// Compare working tree against a git ref (default: HEAD), showing per-function deltas.
     #[arg(
@@ -109,12 +116,24 @@ pub struct Cli {
     diff: Option<String>,
 
     /// Show per-file complexity summary.
-    #[arg(long, action = ArgAction::Count, conflicts_with = "functions")]
-    files: u8,
+    #[arg(
+        long,
+        action = ArgAction::SetTrue,
+        overrides_with = "files",
+        conflicts_with = "functions",
+        value_parser = flag(ViewMode::Files, ViewMode::Overview)
+    )]
+    files: ViewMode,
 
     /// Show per-function complexity details.
-    #[arg(long, action = ArgAction::Count, conflicts_with = "files")]
-    functions: u8,
+    #[arg(
+        long,
+        action = ArgAction::SetTrue,
+        overrides_with = "functions",
+        conflicts_with = "files",
+        value_parser = flag(ViewMode::Functions, ViewMode::Overview)
+    )]
+    functions: ViewMode,
 
     /// Sort key for --files, --functions, and --diff views.
     #[arg(long, value_enum, default_value_t = SortKey::Cognitive)]
@@ -141,16 +160,26 @@ pub struct Cli {
     threads: Option<NonZeroUsize>,
 
     /// Include test functions in complexity calculations.
-    #[arg(long, action = ArgAction::Count)]
-    include_tests: u8,
+    #[arg(
+        long,
+        action = ArgAction::SetTrue,
+        overrides_with = "include_tests",
+        value_parser = flag(TestInclusion::Include, TestInclusion::Exclude)
+    )]
+    include_tests: TestInclusion,
 
     /// Control ANSI color output.
     #[arg(long, global = true, value_enum, default_value_t = ColorArg::Auto)]
     color: ColorArg,
 
     /// Output machine-readable JSON.
-    #[arg(long, action = ArgAction::Count)]
-    json: u8,
+    #[arg(
+        long,
+        action = ArgAction::SetTrue,
+        overrides_with = "json",
+        value_parser = flag(OutputFormat::Json, OutputFormat::Text)
+    )]
+    json: OutputFormat,
 }
 
 #[derive(Debug, Subcommand)]
@@ -171,14 +200,25 @@ enum LangSubcommand {
         #[arg(required = true, value_name = "PACK")]
         targets: Vec<String>,
         /// Rebuild and reinstall even if the pack is already up to date.
-        #[arg(long, alias = "force", action = ArgAction::Count)]
-        reinstall: u8,
+        #[arg(
+            long,
+            alias = "force",
+            action = ArgAction::SetTrue,
+            overrides_with = "reinstall",
+            value_parser = flag(ReinstallMode::Force, ReinstallMode::IfNeeded)
+        )]
+        reinstall: ReinstallMode,
     },
     /// List installed language packs (or `--available` catalog packs).
     List {
         /// Show all packs available in the official catalog.
-        #[arg(long, action = ArgAction::Count)]
-        available: u8,
+        #[arg(
+            long,
+            action = ArgAction::SetTrue,
+            overrides_with = "available",
+            value_parser = flag(PackListScope::Available, PackListScope::Installed)
+        )]
+        available: PackListScope,
     },
     /// Remove one or more installed language packs.
     Remove {
@@ -190,8 +230,14 @@ enum LangSubcommand {
         #[arg(value_name = "NAME")]
         names: Vec<PackName>,
         /// Rebuild and reinstall even if packs match the latest manifest.
-        #[arg(long, alias = "force", action = ArgAction::Count)]
-        reinstall: u8,
+        #[arg(
+            long,
+            alias = "force",
+            action = ArgAction::SetTrue,
+            overrides_with = "reinstall",
+            value_parser = flag(ReinstallMode::Force, ReinstallMode::IfNeeded)
+        )]
+        reinstall: ReinstallMode,
     },
     /// Scaffold a starter language pack directory (`pack.toml` + `.scm` query).
     Init {
@@ -263,6 +309,14 @@ impl From<ColorArg> for ColorPreference {
     }
 }
 
+/// Value parser for a flag that takes no value: `set` when it is passed, `unset` otherwise.
+fn flag<T>(set: T, unset: T) -> impl TypedValueParser<Value = T>
+where
+    T: Clone + Send + Sync + 'static,
+{
+    BoolishValueParser::new().map(move |passed| if passed { set.clone() } else { unset.clone() })
+}
+
 impl Cli {
     /// Determine which top-level command mode was requested.
     #[must_use]
@@ -271,29 +325,15 @@ impl Cli {
             let lang_cmd = match action {
                 LangSubcommand::Add { targets, reinstall } => LangCommand::Add {
                     targets: targets.clone(),
-                    reinstall: if *reinstall > 0 {
-                        ReinstallMode::Force
-                    } else {
-                        ReinstallMode::IfNeeded
-                    },
+                    reinstall: *reinstall,
                 },
-                LangSubcommand::List { available } => LangCommand::List {
-                    scope: if *available > 0 {
-                        PackListScope::Available
-                    } else {
-                        PackListScope::Installed
-                    },
-                },
+                LangSubcommand::List { available } => LangCommand::List { scope: *available },
                 LangSubcommand::Remove { names } => LangCommand::Remove {
                     names: names.clone(),
                 },
                 LangSubcommand::Update { names, reinstall } => LangCommand::Update {
                     names: names.clone(),
-                    reinstall: if *reinstall > 0 {
-                        ReinstallMode::Force
-                    } else {
-                        ReinstallMode::IfNeeded
-                    },
+                    reinstall: *reinstall,
                 },
                 LangSubcommand::Init { dir, name } => LangCommand::Init {
                     dir: dir.clone(),
@@ -309,12 +349,10 @@ impl Cli {
             return CommandMode::Lang(lang_cmd);
         }
 
-        if self.list_languages > 0 {
-            CommandMode::ListLanguages
-        } else if let Some(base_ref) = &self.diff {
-            CommandMode::Diff(base_ref.clone())
-        } else {
-            CommandMode::Analyze
+        // `--diff` conflicts with `--list-languages`, so at most one of them is set.
+        match &self.diff {
+            Some(base_ref) => CommandMode::Diff(base_ref.clone()),
+            None => self.list_languages.clone(),
         }
     }
 
@@ -353,12 +391,6 @@ impl Cli {
             selected.insert(spec.slug().to_owned());
         }
 
-        let tests = if self.include_tests > 0 {
-            TestInclusion::Include
-        } else {
-            TestInclusion::Exclude
-        };
-
         let mut globs = self.globs.clone();
         for exclude in &self.excludes {
             if exclude.starts_with('!') {
@@ -368,7 +400,7 @@ impl Cli {
             }
         }
 
-        let options = WalkOptions::new(selected, tests).with_globs(globs);
+        let options = WalkOptions::new(selected, self.include_tests).with_globs(globs);
         Ok(match self.threads {
             Some(threads) => options.with_threads(threads),
             None => options,
@@ -378,27 +410,19 @@ impl Cli {
     /// Build output rendering options.
     #[must_use]
     pub fn render_options(&self) -> RenderOptions {
-        let view = if self.functions > 0 {
-            ViewMode::Functions
-        } else if self.files > 0 {
-            ViewMode::Files
+        // `--files` and `--functions` conflict, so at most one of them is not the overview.
+        let view = if self.functions == ViewMode::Functions {
+            self.functions
         } else {
-            ViewMode::Overview
+            self.files
         };
-
-        let format = if self.json > 0 {
-            OutputFormat::Json
-        } else {
-            OutputFormat::Text
-        };
-
-        let tests = if self.include_tests > 0 {
-            TestInclusion::Include
-        } else {
-            TestInclusion::Exclude
-        };
-
-        RenderOptions::new(view, format, self.sort.into(), self.top, tests)
-            .with_color(self.color.into())
+        RenderOptions::new(
+            view,
+            self.json,
+            self.sort.into(),
+            self.top,
+            self.include_tests,
+        )
+        .with_color(self.color.into())
     }
 }
