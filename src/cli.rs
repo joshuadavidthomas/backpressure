@@ -99,7 +99,7 @@ bp is triage, not a score to chase: judge clarity from the code itself. Inherent
 
 const AFTER_LONG_HELP: &str = "\
 Workflow:
-  1. Triage (when auditing or refactoring): `bp report` shows where complexity and duplication concentrate, and its views narrow that to directories, files, functions, one metric's distribution, or duplicate clusters, and `bp hotspots` ranks the complex files that change most often. Read the flagged code, using `bp explain` to see which lines drive a function's score, to separate accidental complexity or duplication from inherent structure.
+  1. Triage (when auditing or refactoring): `bp report` shows where complexity and duplication concentrate, with views that narrow to directories, files, functions, one metric's distribution, or duplicate clusters; `bp hotspots` ranks the complex files that change most often. Read the flagged code, using `bp explain` to see which lines drive a function's score, to separate accidental complexity or duplication from inherent structure.
   2. Simplify accidental complexity and consolidate repeated blocks using the moves below.
   3. Verify as you go (after each refactor, feature, or optimization): `bp diff` shows how the functions you touched changed and which duplicates you introduced, for uncommitted work or a commit range. Every touched function with a sharp complexity jump or newly introduced duplicate cluster is either simplified or surfaced to the user with the tradeoff.
 
@@ -163,8 +163,31 @@ Examples:
   bp explain src/metrics.rs --function walk_flow
   bp explain script --lang rust --json";
 
+const HOTSPOTS_AFTER_LONG_HELP: &str = "\
+Ranks files by score = commits * max_cog: how many commits touched the file within --since, times the cognitive complexity of its most complex function. Complex code that changes often costs the most to maintain; complex code nobody touches can usually wait.
+
+Output:
+  score     commits * max_cog.
+  commits   Commits that touched the file within the --since window.
+  max_cog   Cognitive complexity of the file's most complex function.
+  tot_cog   Total cognitive complexity of all the file's functions.
+  max_nest  Deepest control-flow nesting in the file.
+  lines     Total lines in the file.
+
+--since accepts a number followed by d, w, m, or y (days, weeks, months, years), or any date `git log --since` understands.
+
+Examples:
+  bp hotspots
+  bp hotspots --since 30d --top 10
+  bp hotspots --sort churn src
+  bp hotspots --since 2026-01-01 --json";
+
 const DIFF_AFTER_LONG_HELP: &str = "\
-Compares the working tree, including untracked files that are not ignored, against REF (default: HEAD). Pass PATHs after `--` to limit the comparison.
+What is compared:
+  REF           The working tree, including untracked files that are not ignored, against REF (default: HEAD).
+  BASE..HEAD    Commit HEAD against commit BASE, ignoring the working tree.
+  BASE...HEAD   Commit HEAD against the merge base of BASE and HEAD: only the branch's own changes, as in a pull request. Ignores the working tree.
+Pass PATHs after `--` to limit the comparison.
 
 Output:
   A summary line of added, changed, and removed functions with the net change in cognitive and cyclomatic complexity, then one row per touched function sorted by --sort. Added functions show `+value`, removed functions `-value`, and changed functions `before->after (delta)`.
@@ -173,6 +196,8 @@ Output:
 Examples:
   bp diff
   bp diff main --top 20
+  bp diff main...HEAD
+  bp diff v1.2.0..v1.3.0
   bp diff main -- src
   bp diff --normalized --snippet
   bp diff --json";
@@ -207,6 +232,7 @@ enum Command {
     #[command(after_long_help = EXPLAIN_AFTER_LONG_HELP)]
     Explain(ExplainArgs),
     /// Rank files by git churn weighted by complexity (`commits * max_cognitive`).
+    #[command(after_long_help = HOTSPOTS_AFTER_LONG_HELP)]
     Hotspots(HotspotsArgs),
     /// Manage language packs (`add`, `list`, `remove`, `update`, `init`, `cache`).
     Lang {
