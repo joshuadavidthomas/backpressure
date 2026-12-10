@@ -163,6 +163,24 @@ impl SourceToken {
     }
 }
 
+/// One file's leaf tokens, plus what normalized detection needs to judge a match.
+#[derive(Debug, Clone, Default)]
+pub struct TokenStream {
+    tokens: Vec<SourceToken>,
+    /// Normalized mode only: each token's verbatim hash, which tells identical copies apart
+    /// from copies that differ in identifier names or literal values.
+    verbatim_hashes: Vec<u64>,
+    /// Normalized mode only: sorted indices of tokens that start a branching construct.
+    branch_starts: Vec<u32>,
+}
+
+impl TokenStream {
+    #[must_use]
+    pub fn tokens(&self) -> &[SourceToken] {
+        &self.tokens
+    }
+}
+
 /// Token stream input for one parsed source file.
 #[derive(Debug, Clone, Copy)]
 pub struct FileTokenInput<'a> {
@@ -170,22 +188,62 @@ pub struct FileTokenInput<'a> {
     language: &'a Arc<str>,
     language_display: &'a Arc<str>,
     tokens: &'a [SourceToken],
+    verbatim_hashes: &'a [u64],
+    branch_starts: &'a [u32],
+    hash_source: HashSource,
+}
+
+/// Which hash a detection pass matches tokens by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HashSource {
+    /// The token's own hash: verbatim in exact mode, normalized in normalized mode.
+    Token,
+    /// The verbatim hash kept alongside a normalized token.
+    Verbatim,
 }
 
 impl<'a> FileTokenInput<'a> {
     #[must_use]
-    pub const fn new(
+    pub fn new(
         path: &'a Arc<Utf8Path>,
         language: &'a Arc<str>,
         language_display: &'a Arc<str>,
-        tokens: &'a [SourceToken],
+        stream: &'a TokenStream,
     ) -> Self {
         Self {
             path,
             language,
             language_display,
-            tokens,
+            tokens: &stream.tokens,
+            verbatim_hashes: &stream.verbatim_hashes,
+            branch_starts: &stream.branch_starts,
+            hash_source: HashSource::Token,
         }
+    }
+
+    /// The same file, matched by verbatim hashes when it carries normalized tokens.
+    const fn verbatim(mut self) -> Self {
+        if !self.verbatim_hashes.is_empty() {
+            self.hash_source = HashSource::Verbatim;
+        }
+        self
+    }
+
+    fn hash(&self, idx: usize) -> u64 {
+        match self.hash_source {
+            HashSource::Token => self.tokens[idx].hash,
+            HashSource::Verbatim => self.verbatim_hashes[idx],
+        }
+    }
+
+    /// Whether `tokens[start..start + len]` contains the start of a branching construct.
+    fn has_branch_in(&self, start: usize, len: usize) -> bool {
+        let idx = self
+            .branch_starts
+            .partition_point(|&tok| (tok as usize) < start);
+        self.branch_starts
+            .get(idx)
+            .is_some_and(|&tok| (tok as usize) < start + len)
     }
 }
 
@@ -400,12 +458,51 @@ pub fn extract_tokens(
     source: &[u8],
     index: &QueryIndex,
     normalization: TokenNormalization,
-) -> Vec<SourceToken> {
+) -> TokenStream {
     match normalization {
-        TokenNormalization::Exact => extract_tokens_with(tree, source, index, push_leaf_token),
-        TokenNormalization::Normalized => {
-            extract_tokens_with(tree, source, index, push_leaf_token_normalized)
+        TokenNormalization::Exact => TokenStream {
+            tokens: extract_tokens_with(tree, source, index, |tokens, node, source| {
+                push_leaf_token(tokens, node, source);
+            }),
+            ..TokenStream::default()
+        },
+        TokenNormalization::Normalized => extract_normalized_stream(tree, source, index),
+    }
+}
+
+/// Extract normalized tokens along with their verbatim hashes and the tokens that start each
+/// branching construct.
+fn extract_normalized_stream(tree: &Tree, source: &[u8], index: &QueryIndex) -> TokenStream {
+    let branch_offsets = index.branch_offsets();
+    let mut next_branch = 0usize;
+    let mut verbatim_hashes = Vec::with_capacity(source.len() / 4);
+    let mut branch_starts = Vec::new();
+
+    let tokens = extract_tokens_with(tree, source, index, |tokens, node, source| {
+        let Some(verbatim) = push_leaf_token_normalized(tokens, node, source) else {
+            return;
+        };
+        verbatim_hashes.push(verbatim);
+        // A construct starts at its first leaf; one opening on a skipped comment or blank maps
+        // to the next real token.
+        let token_idx = u32::try_from(tokens.len() - 1).unwrap_or(u32::MAX);
+        let mut starts_branch = false;
+        while branch_offsets
+            .get(next_branch)
+            .is_some_and(|&offset| offset <= node.start_byte())
+        {
+            starts_branch = true;
+            next_branch += 1;
         }
+        if starts_branch {
+            branch_starts.push(token_idx);
+        }
+    });
+
+    TokenStream {
+        tokens,
+        verbatim_hashes,
+        branch_starts,
     }
 }
 
@@ -413,10 +510,10 @@ fn extract_tokens_with<F>(
     tree: &Tree,
     source: &[u8],
     index: &QueryIndex,
-    push_leaf: F,
+    mut push_leaf: F,
 ) -> Vec<SourceToken>
 where
-    F: Fn(&mut Vec<SourceToken>, tree_sitter::Node<'_>, &[u8]),
+    F: FnMut(&mut Vec<SourceToken>, tree_sitter::Node<'_>, &[u8]),
 {
     let mut tokens = Vec::with_capacity(source.len() / 4);
     let mut cursor = tree.walk();
@@ -528,14 +625,13 @@ fn hash_verbatim_bytes(kind_id: u16, bytes: &[u8]) -> (u64, u32) {
     (fmix64(h), newlines)
 }
 
+/// Push the normalized token for `node`, returning its verbatim hash when a token was pushed.
 fn push_leaf_token_normalized(
     tokens: &mut Vec<SourceToken>,
     node: tree_sitter::Node<'_>,
     source: &[u8],
-) {
-    let Some(bytes) = leaf_bytes(node, source) else {
-        return;
-    };
+) -> Option<u64> {
+    let bytes = leaf_bytes(node, source)?;
 
     let kind = if node.is_named() {
         classify_normalized_kind(node.kind())
@@ -543,12 +639,13 @@ fn push_leaf_token_normalized(
         NormalizedTokenKind::Verbatim
     };
 
-    let (hash, newlines) = match kind {
-        NormalizedTokenKind::Identifier => (NORMALIZED_IDENT_HASH, count_newlines(bytes)),
-        NormalizedTokenKind::StringLiteral => (NORMALIZED_STR_HASH, count_newlines(bytes)),
-        NormalizedTokenKind::NumberLiteral => (NORMALIZED_NUM_HASH, count_newlines(bytes)),
-        NormalizedTokenKind::CharLiteral => (NORMALIZED_CHAR_HASH, count_newlines(bytes)),
-        NormalizedTokenKind::Verbatim => hash_verbatim_bytes(node.kind_id(), bytes),
+    let (verbatim, newlines) = hash_verbatim_bytes(node.kind_id(), bytes);
+    let hash = match kind {
+        NormalizedTokenKind::Identifier => NORMALIZED_IDENT_HASH,
+        NormalizedTokenKind::StringLiteral => NORMALIZED_STR_HASH,
+        NormalizedTokenKind::NumberLiteral => NORMALIZED_NUM_HASH,
+        NormalizedTokenKind::CharLiteral => NORMALIZED_CHAR_HASH,
+        NormalizedTokenKind::Verbatim => verbatim,
     };
 
     let start_line = clamp_line(node.start_position().row.saturating_add(1));
@@ -557,14 +654,7 @@ fn push_leaf_token_normalized(
         start_line,
         end_line: start_line.saturating_add(newlines),
     });
-}
-
-fn count_newlines(bytes: &[u8]) -> u32 {
-    let mut newlines = 0u32;
-    for &byte in bytes {
-        newlines += u32::from(byte == b'\n');
-    }
-    newlines
+    Some(verbatim)
 }
 
 fn push_leaf_token(tokens: &mut Vec<SourceToken>, node: tree_sitter::Node<'_>, source: &[u8]) {
@@ -630,7 +720,15 @@ pub fn detect_duplicates(
     let mut clusters = Vec::new();
     for group in by_language.values_mut() {
         group.sort_by(|a, b| a.path.cmp(b.path));
-        detect_language_duplicates(group, effective, &mut clusters);
+        match effective.normalization {
+            TokenNormalization::Exact => {
+                let mut pass = DetectionPass::new(MatchFilter::AnyMatch, &[], &mut clusters);
+                detect_language_duplicates(group, effective, &mut pass);
+            }
+            TokenNormalization::Normalized => {
+                detect_normalized_duplicates(group, effective, &mut clusters);
+            }
+        }
     }
 
     clusters.sort_by(DuplicateCluster::cmp_by_impact_desc);
@@ -706,6 +804,29 @@ struct FileLayout<'a> {
 }
 
 impl FileLayout<'_> {
+    /// Mark the active stream positions of `range` as covered, so candidates that mostly repeat
+    /// it are not reported again.
+    fn mark_reported(&mut self, range: ReportedRange, state: &mut AcceptanceState) {
+        let end = range.offset + range.len;
+        // Segments are ordered by file, then by token offset.
+        let first = self.segments.partition_point(|seg| {
+            let seg_end = seg.token_offset as usize + seg.len as usize;
+            (seg.file_idx as usize, seg_end) <= (range.file_idx, range.offset)
+        });
+        for seg in &self.segments[first..] {
+            let seg_start = seg.token_offset as usize;
+            if seg.file_idx as usize != range.file_idx || seg_start >= end {
+                break;
+            }
+            let from = range.offset.max(seg_start);
+            let to = end.min(seg_start + seg.len as usize);
+            if from < to {
+                let pos = seg.stream_start + (from - seg_start);
+                state.mark_range(pos, to - from, range.file_idx, &mut self.file_uncovered);
+            }
+        }
+    }
+
     /// Resolve a global stream position to `(file_idx, local_token_offset)` if it points at a
     /// real token (returns `None` for segment-boundary sentinels).
     fn locate(&self, pos: usize) -> Option<(usize, usize)> {
@@ -784,25 +905,26 @@ impl BloomBits {
 }
 
 fn for_each_window_hash(
-    tokens: &[SourceToken],
+    len: usize,
+    hash_at: impl Fn(usize) -> u64,
     window: usize,
     pow_base: u64,
     mut visit: impl FnMut(usize, u64),
 ) {
-    if tokens.len() < window {
+    if len < window {
         return;
     }
     let mut hash = 0u64;
-    for token in &tokens[..window] {
-        hash = hash.wrapping_mul(ROLLING_BASE).wrapping_add(token.hash);
+    for idx in 0..window {
+        hash = hash.wrapping_mul(ROLLING_BASE).wrapping_add(hash_at(idx));
     }
     visit(0, hash);
 
-    for i in 0..(tokens.len() - window) {
+    for i in 0..(len - window) {
         hash = hash
-            .wrapping_sub(tokens[i].hash.wrapping_mul(pow_base))
+            .wrapping_sub(hash_at(i).wrapping_mul(pow_base))
             .wrapping_mul(ROLLING_BASE)
-            .wrapping_add(tokens[i + window].hash);
+            .wrapping_add(hash_at(i + window));
         visit(i + 1, hash);
     }
 }
@@ -829,12 +951,18 @@ fn collect_candidate_segments(
     let mut any_dup = false;
 
     for file in files {
-        for_each_window_hash(file.tokens, window, pow_base, |_, hash| {
-            if seen.insert_and_was_present(hash) {
-                dup.insert(hash);
-                any_dup = true;
-            }
-        });
+        for_each_window_hash(
+            file.tokens.len(),
+            |i| file.hash(i),
+            window,
+            pow_base,
+            |_, hash| {
+                if seen.insert_and_was_present(hash) {
+                    dup.insert(hash);
+                    any_dup = true;
+                }
+            },
+        );
     }
     drop(seen);
 
@@ -846,20 +974,26 @@ fn collect_candidate_segments(
     for (file_idx, file) in files.iter().enumerate() {
         let file_idx_u32 = u32::try_from(file_idx).unwrap_or(u32::MAX);
         let mut active: Option<(usize, usize)> = None;
-        for_each_window_hash(file.tokens, window, pow_base, |pos, hash| {
-            if !dup.contains(hash) {
-                return;
-            }
-            let end = pos + window;
-            match active {
-                Some((start, cur_end)) if pos <= cur_end => active = Some((start, end)),
-                Some((start, cur_end)) => {
-                    segments.push((file_idx_u32, start, cur_end));
-                    active = Some((pos, end));
+        for_each_window_hash(
+            file.tokens.len(),
+            |i| file.hash(i),
+            window,
+            pow_base,
+            |pos, hash| {
+                if !dup.contains(hash) {
+                    return;
                 }
-                None => active = Some((pos, end)),
-            }
-        });
+                let end = pos + window;
+                match active {
+                    Some((start, cur_end)) if pos <= cur_end => active = Some((start, end)),
+                    Some((start, cur_end)) => {
+                        segments.push((file_idx_u32, start, cur_end));
+                        active = Some((pos, end));
+                    }
+                    None => active = Some((pos, end)),
+                }
+            },
+        );
         if let Some((start, end)) = active {
             segments.push((file_idx_u32, start, end));
         }
@@ -884,10 +1018,10 @@ fn build_segmented_stream<'a>(
 
     for &(file_idx, start, end) in raw_segments {
         let stream_start = stream.len();
-        let slice = &files[file_idx as usize].tokens[start..end];
-        file_uncovered[file_idx as usize] += slice.len();
-        for token in slice {
-            let id = *intern.entry(token.hash).or_insert_with(|| {
+        let file = &files[file_idx as usize];
+        file_uncovered[file_idx as usize] += end - start;
+        for idx in start..end {
+            let id = *intern.entry(file.hash(idx)).or_insert_with(|| {
                 let assigned = next_id;
                 next_id = next_id.saturating_add(1);
                 assigned
@@ -901,7 +1035,7 @@ fn build_segmented_stream<'a>(
             stream_start,
             file_idx,
             token_offset: u32::try_from(start).unwrap_or(u32::MAX),
-            len: u32::try_from(slice.len()).unwrap_or(u32::MAX),
+            len: u32::try_from(end - start).unwrap_or(u32::MAX),
         });
     }
 
@@ -920,10 +1054,71 @@ fn build_segmented_stream<'a>(
     (stream, layout, max_val as usize, active_tokens)
 }
 
-fn detect_language_duplicates(
+/// Normalized detection in two passes over one language's files.
+///
+/// Pass 1 matches verbatim hashes, so every identical copy is reported exactly as without
+/// `--normalized`. Pass 2 matches normalized hashes and adds what pass 1 missed, starting with
+/// pass 1's ranges already covered. It keeps only matches containing a branching construct (a
+/// branch, loop, handler, boolean operator, or jump): with names and values abstracted away,
+/// import blocks, `__all__` lists, column and route tables, and enum members all look alike, and
+/// they would swamp the logic worth extracting.
+fn detect_normalized_duplicates(
     files: &[FileTokenInput<'_>],
     config: DuplicationConfig,
     out: &mut Vec<DuplicateCluster>,
+) {
+    let verbatim: Vec<FileTokenInput<'_>> = files.iter().map(|file| file.verbatim()).collect();
+    let mut exact = DetectionPass::new(MatchFilter::AnyMatch, &[], out);
+    detect_language_duplicates(&verbatim, config, &mut exact);
+    let reported = exact.reported;
+
+    let mut normalized = DetectionPass::new(MatchFilter::BranchingOnly, &reported, out);
+    detect_language_duplicates(files, config, &mut normalized);
+}
+
+/// Which matches a detection pass reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MatchFilter {
+    AnyMatch,
+    /// Only matches containing the start of a branching construct.
+    BranchingOnly,
+}
+
+/// One occurrence's token range, so a later pass can treat it as already reported.
+#[derive(Debug, Clone, Copy)]
+struct ReportedRange {
+    file_idx: usize,
+    offset: usize,
+    len: usize,
+}
+
+/// What one detection pass accepts, what earlier passes reported, and where clusters go.
+struct DetectionPass<'r> {
+    filter: MatchFilter,
+    already_reported: &'r [ReportedRange],
+    reported: Vec<ReportedRange>,
+    out: &'r mut Vec<DuplicateCluster>,
+}
+
+impl<'r> DetectionPass<'r> {
+    const fn new(
+        filter: MatchFilter,
+        already_reported: &'r [ReportedRange],
+        out: &'r mut Vec<DuplicateCluster>,
+    ) -> Self {
+        Self {
+            filter,
+            already_reported,
+            reported: Vec::new(),
+            out,
+        }
+    }
+}
+
+fn detect_language_duplicates(
+    files: &[FileTokenInput<'_>],
+    config: DuplicationConfig,
+    pass: &mut DetectionPass<'_>,
 ) {
     let total_tokens: usize = files.iter().map(|f| f.tokens.len()).sum();
     if total_tokens < config.tokens.saturating_mul(config.occurrences) {
@@ -964,6 +1159,9 @@ fn detect_language_duplicates(
     });
 
     let mut state = AcceptanceState::new(n);
+    for &range in pass.already_reported {
+        layout.mark_reported(range, &mut state);
+    }
     let mut scratch = AcceptanceScratch::default();
 
     for candidate in candidates {
@@ -977,7 +1175,7 @@ fn detect_language_duplicates(
             &mut state,
             config,
             &mut scratch,
-            out,
+            pass,
         );
     }
 }
@@ -1072,7 +1270,7 @@ fn try_accept_candidate(
     state: &mut AcceptanceState,
     config: DuplicationConfig,
     scratch: &mut AcceptanceScratch,
-    out: &mut Vec<DuplicateCluster>,
+    pass: &mut DetectionPass<'_>,
 ) {
     let lo = candidate.lo as usize;
     let hi = candidate.hi as usize;
@@ -1128,6 +1326,15 @@ fn try_accept_candidate(
         return;
     }
 
+    if pass.filter == MatchFilter::BranchingOnly
+        && !scratch
+            .kept
+            .iter()
+            .any(|occ| layout.files[occ.file_idx].has_branch_in(occ.local_offset, effective_len))
+    {
+        return;
+    }
+
     let cluster = accept_cluster(
         &scratch.kept,
         effective_len,
@@ -1135,7 +1342,13 @@ fn try_accept_candidate(
         state,
         &mut scratch.hashes,
     );
-    out.push(cluster);
+    pass.reported
+        .extend(scratch.kept.iter().map(|occ| ReportedRange {
+            file_idx: occ.file_idx,
+            offset: occ.local_offset,
+            len: effective_len,
+        }));
+    pass.out.push(cluster);
 }
 
 /// Fast-path check: whether at least one suffix in `[lo..=hi]` lives in a file that still has
@@ -1279,10 +1492,9 @@ fn accept_cluster(
     }
 
     let sample = kept[0];
-    let sample_tokens =
-        &layout.files[sample.file_idx].tokens[sample.local_offset..sample.local_offset + len];
+    let sample_file = layout.files[sample.file_idx];
     hash_buf.clear();
-    hash_buf.extend(sample_tokens.iter().map(SourceToken::hash));
+    hash_buf.extend((sample.local_offset..sample.local_offset + len).map(|i| sample_file.hash(i)));
     let fingerprint = fingerprint_tokens(hash_buf);
 
     occurrences.sort_by(|a, b| {
@@ -1522,7 +1734,8 @@ impl DiffWindowFilter {
                 .copied()
                 .unwrap_or(1);
 
-            for_each_window_hash(file.tokens, window, pow_base, |pos, hash| {
+            let hash_at = |i: usize| file.tokens[i].hash;
+            for_each_window_hash(file.tokens.len(), hash_at, window, pow_base, |pos, hash| {
                 let start_line = file.tokens[pos].start_line as usize;
                 let end_line = file.tokens[pos + window - 1].end_line as usize;
                 if !ranges.iter().any(|r| r.overlaps(start_line, end_line)) {

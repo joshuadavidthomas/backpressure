@@ -17,6 +17,7 @@ use crate::dupes::DuplicationReport;
 use crate::dupes::FileTokenInput;
 use crate::dupes::SourceToken;
 use crate::dupes::TokenNormalization;
+use crate::dupes::TokenStream;
 use crate::dupes::detect_duplicates;
 use crate::dupes::extract_tokens;
 use crate::error::Error;
@@ -184,7 +185,7 @@ pub struct FileMetrics {
     blank_lines: usize,
     functions: Vec<FunctionMetrics>,
     #[serde(skip)]
-    tokens: Vec<SourceToken>,
+    tokens: TokenStream,
 }
 
 impl FileMetrics {
@@ -230,7 +231,7 @@ impl FileMetrics {
 
     #[must_use]
     pub fn tokens(&self) -> &[SourceToken] {
-        &self.tokens
+        self.tokens.tokens()
     }
 
     #[must_use]
@@ -699,7 +700,7 @@ pub fn analyze_bytes_with_tokens(
         TokenExtraction::Collect(normalization) => {
             extract_tokens(&tree, source, &index, normalization)
         }
-        TokenExtraction::Skip => Vec::new(),
+        TokenExtraction::Skip => TokenStream::default(),
     };
     let shared_path: Arc<Utf8Path> = Arc::from(path);
     let shared_lang = spec.slug_arc();
@@ -731,7 +732,7 @@ pub fn extract_file_tokens(
     spec: &LanguageSpec,
     source: &[u8],
     normalization: TokenNormalization,
-) -> Result<Vec<SourceToken>, Error> {
+) -> Result<TokenStream, Error> {
     let compiled = spec.compiled()?;
     let tree = parse_with_cached_parser(path, spec, compiled, source)?;
     let index = QueryIndex::comments_only(compiled, &tree, source);

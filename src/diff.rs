@@ -24,6 +24,7 @@ use crate::dupes::FileTokenInput;
 use crate::dupes::LineRange;
 use crate::dupes::SourceToken;
 use crate::dupes::TokenNormalization;
+use crate::dupes::TokenStream;
 use crate::dupes::detect_duplicates;
 use crate::dupes::filter_diff_duplicates;
 use crate::error::Error;
@@ -876,7 +877,7 @@ struct UntouchedFileTokens {
     path: Arc<Utf8Path>,
     language: Arc<str>,
     language_display: Arc<str>,
-    tokens: Vec<SourceToken>,
+    tokens: TokenStream,
 }
 
 impl UntouchedFileTokens {
@@ -890,7 +891,7 @@ impl UntouchedFileTokens {
     }
 
     fn max_line(&self) -> usize {
-        self.tokens.last().map_or(0, SourceToken::end_line)
+        self.tokens.tokens().last().map_or(0, SourceToken::end_line)
     }
 }
 
@@ -1313,7 +1314,7 @@ fn scan_untouched_bytes(
     normalization: TokenNormalization,
 ) -> Result<Option<UntouchedFileTokens>, Error> {
     let tokens = extract_file_tokens(rel_path, spec, bytes, normalization)?;
-    if !window_filter.matches_tokens(spec.slug().as_str(), &tokens) {
+    if !window_filter.matches_tokens(spec.slug().as_str(), tokens.tokens()) {
         return Ok(None);
     }
     Ok(Some(UntouchedFileTokens {
