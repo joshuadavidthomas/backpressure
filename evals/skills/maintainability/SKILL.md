@@ -19,3 +19,4 @@ Judge clarity from the code itself. Inherently algorithmic code (parsers, state 
 - Collapse branching state or stringly-typed flags into enums, discriminated unions, or structs with exhaustive `match`/`switch` dispatch.
 - Use declarative pipelines (`filter`, `map`, iterators, comprehensions) for collection transforms.
 - Extract a cohesive sub-operation at nesting depth 4+ or when a function mixes distinct phases (parsing, validation, calculation, formatting); keep clear linear code inline.
+- When identical setup or context blocks repeat across call sites, push that work into the callee or context manager instead of copying it at each site.
