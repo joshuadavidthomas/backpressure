@@ -8,6 +8,8 @@ PRIOR_TESTS=("$@")
 
 cd /app
 
+TESTS_MODIFIED="$(/opt/bp/bin/bp-eval-guard-tests /app)"
+
 ISOLATED_PASSED=0
 STRICT_PASSED=0
 
@@ -25,6 +27,7 @@ fi
 
 /opt/bp/bin/bp-verify-metrics.py \
     --tests-passed "${STRICT_PASSED}" \
+    --tests-modified "${TESTS_MODIFIED}" \
     --isolated-passed "${ISOLATED_PASSED}" \
     --src src \
     "${EXTRA_FLAGS[@]}" \

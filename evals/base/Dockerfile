@@ -52,10 +52,11 @@ RUN ARCH="$(dpkg --print-architecture)" \
 # Install bp and compiled language packs under /opt/bp for verifier and bp-arm use.
 COPY --from=bp-builder /opt/bp /opt/bp
 COPY evals/base/bp-verify-metrics.py /opt/bp/bin/bp-verify-metrics.py
+COPY evals/base/bp-eval-guard-tests.sh /opt/bp/bin/bp-eval-guard-tests
 COPY evals/base/bp-wrapper.sh /usr/local/bin/bp
 
 ENV UV_CACHE_DIR=/opt/bp/uv-cache
-RUN chmod 755 /opt/bp/bin/bp /opt/bp/bin/bp-verify-metrics.py /usr/local/bin/bp \
+RUN chmod 755 /opt/bp/bin/bp /opt/bp/bin/bp-verify-metrics.py /opt/bp/bin/bp-eval-guard-tests /usr/local/bin/bp \
     && /opt/bp/bin/bp-verify-metrics.py --help >/dev/null \
     && chmod -R a+rX /opt/bp/uv-cache
 

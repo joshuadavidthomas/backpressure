@@ -5,4 +5,5 @@ COPY app/ /app/
 
 RUN git init -q \
     && git add -A \
-    && git commit -q -m "Baseline messy config loader"
+    && git commit -q -m "Baseline messy config loader" \
+    && git tag bp-eval-baseline

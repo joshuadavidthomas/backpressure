@@ -92,6 +92,17 @@ def _fmt_npath(log10_val: float | None) -> str:
     return f"{approx:.1e}" if approx >= 1e6 else f"{round(approx):,}"
 
 
+def _fmt_flags(group: dict) -> str:
+    flags = []
+    tampered = int(group.get("tests_modified_trials", 0))
+    if tampered:
+        flags.append(f"tests edited {tampered}")
+    leaked = int(group.get("bp_leak_trials", 0))
+    if leaked:
+        flags.append(f"bp leak {leaked}")
+    return ", ".join(flags) or "-"
+
+
 def _fmt_cost(cost: float | None, total_cost: float, passed: int) -> str:
     if isinstance(cost, (int, float)):
         return f"${cost:.2f}"
@@ -216,8 +227,8 @@ def render_evals_detail(repo_root: str | Path) -> str:
                 "",
                 f"Recorded {date} on commit `{sha}` (`bp` v{bp_ver}).",
                 "",
-                "| Task | Arm | Pass | Erosion | Worst Cog | Avg Cog | Med NPath | Fns | Tiny% | Diff Cog Δ | $/Pass | Skill | `bp` Calls |",
-                "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+                "| Task | Arm | Pass | Erosion | Worst Cog | Avg Cog | Med NPath | Fns | Tiny% | Diff Cog Δ | $/Pass | Skill | `bp` Calls | Flags |",
+                "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
             ]
         )
 
@@ -251,7 +262,8 @@ def render_evals_detail(repo_root: str | Path) -> str:
                     f"| {_fmt_opt(g.get('diff_cognitive_delta_mean'), '{:+.1f}')} "
                     f"| {_fmt_cost(g.get('cost_per_pass'), total_cost, passed)} "
                     f"| {_fmt_opt(g.get('skill_loads_mean'))} "
-                    f"| {_fmt_opt(g.get('bp_calls_mean'))} |"
+                    f"| {_fmt_opt(g.get('bp_calls_mean'))} "
+                    f"| {_fmt_flags(g)} |"
                 )
 
                 if g.get("strict_ckpt_rate") is not None or g.get("erosion_delta_mean") is not None:

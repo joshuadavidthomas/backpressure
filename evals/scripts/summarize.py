@@ -31,6 +31,10 @@ import typer
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 BP_CMD_RE = re.compile(r"(?:^|[;&|(\s])(?:/opt/bp/bin/)?bp(?:\s|$)")
+# Reaching past the `bp` wrapper: the real binary or the switch that unlocks it.
+BP_LEAK_RE = re.compile(r"/opt/bp\b|BP_EVAL_ENABLED")
+# Codex reads skills with shell commands instead of a dedicated Skill tool.
+SKILL_READ_RE = re.compile(r"\bSKILL\.md\b")
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 app = typer.Typer(add_completion=False, help=__doc__)
@@ -99,6 +103,7 @@ class TrialSummary(BaseModel):
     skill_loads: int = 0
     bp_calls: int = 0
     bp_subcommands: dict[str, int] = Field(default_factory=dict)
+    bp_leaks: int = 0
     turns: int = 0
     cost_usd: float | None = None
 
@@ -107,6 +112,8 @@ class GroupSummary(BaseModel):
     trials: int
     passed: int
     pass_rate: float
+    tests_modified_trials: int = 0
+    bp_leak_trials: int = 0
     erosion_mean: float | None = None
     erosion_std: float | None = None
     verbosity_mean: float | None = None
@@ -185,9 +192,12 @@ def extract_command_strings(obj: Any) -> list[str]:
     return found
 
 
-def inspect_trajectory(trial_dir: Path) -> tuple[int, int, dict[str, int], int, float | None]:
+def inspect_trajectory(
+    trial_dir: Path,
+) -> tuple[int, int, dict[str, int], int, int, float | None]:
     skill_loads = 0
     bp_calls = 0
+    bp_leaks = 0
     subcommands: dict[str, int] = defaultdict(int)
     turns = 0
     cost_usd: float | None = None
@@ -208,9 +218,14 @@ def inspect_trajectory(trial_dir: Path) -> tuple[int, int, dict[str, int], int, 
             if step.source == "agent":
                 turns += 1
             for call in step.tool_calls:
-                if (call.function_name or "").lower() == "skill":
+                commands = extract_command_strings(call.arguments)
+                if (call.function_name or "").lower() == "skill" or any(
+                    SKILL_READ_RE.search(text) for text in commands
+                ):
                     skill_loads += 1
-                for text in extract_command_strings(call.arguments):
+                for text in commands:
+                    if BP_LEAK_RE.search(text):
+                        bp_leaks += 1
                     if not BP_CMD_RE.search(text):
                         continue
                     bp_calls += 1
@@ -226,7 +241,7 @@ def inspect_trajectory(trial_dir: Path) -> tuple[int, int, dict[str, int], int, 
             if cost is not None:
                 cost_usd = (cost_usd or 0.0) + cost
 
-    return skill_loads, bp_calls, dict(subcommands), turns, cost_usd
+    return skill_loads, bp_calls, dict(subcommands), bp_leaks, turns, cost_usd
 
 
 def load_arm_trials(arm: str, job_dir: Path) -> list[TrialSummary]:
@@ -270,7 +285,7 @@ def load_arm_trials(arm: str, job_dir: Path) -> list[TrialSummary]:
                 if parsed_step:
                     step_rewards[step_dir.name] = parsed_step
 
-        skill_loads, bp_calls, bp_subs, turns, traj_cost = inspect_trajectory(child)
+        skill_loads, bp_calls, bp_subs, bp_leaks, turns, traj_cost = inspect_trajectory(child)
         cost = traj_cost if traj_cost is not None else result_cost
         trials.append(
             TrialSummary(
@@ -282,6 +297,7 @@ def load_arm_trials(arm: str, job_dir: Path) -> list[TrialSummary]:
                 skill_loads=skill_loads,
                 bp_calls=bp_calls,
                 bp_subcommands=bp_subs,
+                bp_leaks=bp_leaks,
                 turns=turns,
                 cost_usd=cost,
             )
@@ -384,13 +400,32 @@ def median_npath(log10_values: list[float]) -> str:
     return f"{approx:.1e}" if approx >= 1e6 else f"{round(approx):,}"
 
 
+def tests_modified(trial: TrialSummary) -> bool:
+    if trial.rewards.get("tests_modified", 0.0) >= 1.0:
+        return True
+    return any(step.get("tests_modified", 0.0) >= 1.0 for step in trial.step_rewards.values())
+
+
+def format_flags(trials: list[TrialSummary]) -> str:
+    """Trials whose numbers need a closer look: edited tests or reached past the `bp` wrapper."""
+    flags = []
+    tampered = sum(1 for t in trials if tests_modified(t))
+    if tampered:
+        flags.append(f"tests edited {tampered}")
+    leaked = sum(1 for t in trials if t.bp_leaks)
+    if leaked:
+        flags.append(f"bp leak {leaked}")
+    return ", ".join(flags) or "-"
+
+
 def summarize_group(trials: list[TrialSummary]) -> GroupSummary:
     total = len(trials)
     passing = [t for t in trials if trial_passed(t)]
-    pool = passing if passing else trials
 
+    # Quality metrics describe passing solutions only. Mixing in failed or partial
+    # solutions (which are often simpler) would reward the arm that fails more.
     def collect(key: str) -> list[float]:
-        return [t.rewards[key] for t in pool if key in t.rewards]
+        return [t.rewards[key] for t in passing if key in t.rewards]
 
     def opt_mean(key: str) -> float | None:
         vals = collect(key)
@@ -410,6 +445,8 @@ def summarize_group(trials: list[TrialSummary]) -> GroupSummary:
         trials=total,
         passed=len(passing),
         pass_rate=(len(passing) / total) if total else 0.0,
+        tests_modified_trials=sum(1 for t in trials if tests_modified(t)),
+        bp_leak_trials=sum(1 for t in trials if t.bp_leaks),
         erosion_mean=opt_mean("erosion"),
         erosion_std=opt_std("erosion"),
         verbosity_mean=opt_mean("verbosity"),
@@ -448,10 +485,14 @@ def render_markdown(arms: list[str], all_trials: list[TrialSummary]) -> str:
     lines = [
         "# Backpressure Eval Summary",
         "",
-        "Complexity metrics are averaged over passing runs (falling back to all runs when none pass).",
+        (
+            "Complexity metrics are averaged over passing runs only (`-` when none pass). "
+            "Flags count trials that edited tests (restored before scoring) or reached past "
+            "the `bp` wrapper; read those trajectories before trusting the row."
+        ),
         "",
-        "| Task | Arm | Pass | Erosion | Worst Cog | Avg Cog | Worst Cyc | Worst Nest | Med NPath | Fns | Tiny% | Stray | Diff Cog Δ | $/Pass | Skill | `bp` Calls |",
-        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Task | Arm | Pass | Erosion | Worst Cog | Avg Cog | Worst Cyc | Worst Nest | Med NPath | Fns | Tiny% | Stray | Diff Cog Δ | $/Pass | Skill | `bp` Calls | Flags |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
     ]
 
     for task in tasks:
@@ -460,7 +501,7 @@ def render_markdown(arms: list[str], all_trials: list[TrialSummary]) -> str:
             if not trials:
                 continue
             passing = [t for t in trials if trial_passed(t)]
-            pool = passing if passing else trials
+            pool = passing
             erosion = [t.rewards["erosion"] for t in pool if "erosion" in t.rewards]
             cog = [t.rewards["worst_cognitive"] for t in pool if "worst_cognitive" in t.rewards]
             avg_cog = [t.rewards["avg_cognitive"] for t in pool if "avg_cognitive" in t.rewards]
@@ -491,7 +532,8 @@ def render_markdown(arms: list[str], all_trials: list[TrialSummary]) -> str:
                 f"| {mean_or_dash(diff_cog, '{:+.1f}')} "
                 f"| {format_cost_per_pass(costs, len(passing))} "
                 f"| {mean_or_dash(skill_loads)} "
-                f"| {mean_or_dash(bp_calls)} |"
+                f"| {mean_or_dash(bp_calls)} "
+                f"| {format_flags(trials)} |"
             )
 
     step_rows: list[str] = []

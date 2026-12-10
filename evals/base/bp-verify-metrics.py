@@ -111,6 +111,7 @@ class BpDiff(BaseModel):
 class RewardPayload(BaseModel):
     reward: float
     tests_passed: int
+    tests_modified: int
     strict_passed: int | None = None
     isolated_passed: int | None = None
     functions: int
@@ -259,6 +260,14 @@ def verify(
         int,
         typer.Option(min=0, max=1, help="1 if the functional test suite passed, 0 otherwise."),
     ],
+    tests_modified: Annotated[
+        int,
+        typer.Option(
+            min=0,
+            max=1,
+            help="1 if the agent changed tests/ (restored before the suite ran), 0 otherwise.",
+        ),
+    ] = 0,
     isolated_passed: Annotated[
         int | None,
         typer.Option(
@@ -305,6 +314,7 @@ def verify(
     payload = RewardPayload(
         reward=float(tests_passed),
         tests_passed=tests_passed,
+        tests_modified=tests_modified,
         strict_passed=tests_passed if isolated_passed is not None else None,
         isolated_passed=isolated_passed,
         functions=report.overview.functions,
