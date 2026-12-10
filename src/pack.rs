@@ -555,10 +555,10 @@ impl InstallMetadata {
             languages: self.languages.clone(),
             libraries: BTreeMap::new(),
         };
-        toml::to_string_pretty(&wire).map_err(|err| Error::InvalidPackManifest {
+        toml::to_string_pretty(&wire).map_err(|err| Error::SerializeReceipt {
             pack: pack_name.to_owned(),
             path: path.to_owned(),
-            detail: err.to_string(),
+            source: err,
         })
     }
 

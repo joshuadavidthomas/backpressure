@@ -1,5 +1,9 @@
+use std::sync::Arc;
+
 use camino::Utf8PathBuf;
 use thiserror::Error;
+
+use crate::fs::LockMode;
 
 /// Errors produced while loading configuration, language packs, grammars, or analyzing files.
 #[derive(Debug, Error)]
@@ -127,7 +131,7 @@ pub enum Error {
 
     #[error("failed to acquire {mode} lock for `{resource}` at {path}: {source}")]
     LockFailed {
-        mode: String,
+        mode: LockMode,
         resource: String,
         path: Utf8PathBuf,
         #[source]
@@ -150,8 +154,29 @@ pub enum Error {
     #[error("failed to compile Tree-sitter grammar for `{language}`: {detail}")]
     CompileGrammar { language: String, detail: String },
 
-    #[error("failed to load language `{language}`: {detail}")]
-    LoadPackRuntime { language: String, detail: String },
+    #[error("failed to load language `{language}`: {source}")]
+    LoadPackRuntime {
+        language: String,
+        #[source]
+        source: Arc<Self>,
+    },
+
+    #[error("failed to serialize install receipt for pack `{pack}` at {path}: {source}")]
+    SerializeReceipt {
+        pack: String,
+        path: Utf8PathBuf,
+        #[source]
+        source: toml::ser::Error,
+    },
+
+    #[error(
+        "unknown language `{name}` ({})",
+        unknown_language_hint(name, installed)
+    )]
+    UnknownLanguage {
+        name: String,
+        installed: Vec<String>,
+    },
 
     #[error("path is not valid UTF-8: {}", path.display())]
     NonUtf8Path { path: std::path::PathBuf },
@@ -181,4 +206,15 @@ pub enum Error {
 
     #[error("failed to write output: {0}")]
     Write(#[from] std::io::Error),
+}
+
+fn unknown_language_hint(name: &str, installed: &[String]) -> String {
+    if installed.is_empty() {
+        format!("no language packs installed — run `bp lang add {name}`")
+    } else {
+        format!(
+            "installed: {}; try `bp lang add {name}`",
+            installed.join(", ")
+        )
+    }
 }

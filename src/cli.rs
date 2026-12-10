@@ -8,6 +8,7 @@ use clap::Parser;
 use clap::Subcommand;
 use clap::ValueEnum;
 
+use crate::error::Error;
 use crate::lang::LanguageRegistry;
 use crate::metrics::MetricKind;
 use crate::metrics::TestInclusion;
@@ -340,24 +341,14 @@ impl Cli {
     }
 
     /// Build file-discovery options, validating `--lang` names against `registry`.
-    pub fn walk_options(&self, registry: &LanguageRegistry) -> Result<WalkOptions, String> {
+    pub fn walk_options(&self, registry: &LanguageRegistry) -> Result<WalkOptions, Error> {
         let mut selected = HashSet::new();
         for name in &self.languages {
             let Some(spec) = registry.resolve_cli_name(name) else {
-                let supported = registry
-                    .iter()
-                    .map(crate::lang::LanguageSpec::slug)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                return if supported.is_empty() {
-                    Err(format!(
-                        "unknown language `{name}` (no language packs installed — run `bp lang add {name}`)"
-                    ))
-                } else {
-                    Err(format!(
-                        "unknown language `{name}` (installed: {supported}; try `bp lang add {name}`)"
-                    ))
-                };
+                return Err(Error::UnknownLanguage {
+                    name: name.clone(),
+                    installed: registry.iter().map(|spec| spec.slug().to_owned()).collect(),
+                });
             };
             selected.insert(spec.slug().to_owned());
         }

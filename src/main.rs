@@ -184,8 +184,8 @@ fn run_diff_mode<W: Write>(cli: &Cli, base_ref: &str, writer: &mut W) -> ExitCod
     };
     let walk_options = match cli.walk_options(&registry) {
         Ok(opts) => opts,
-        Err(msg) => {
-            eprintln!("error: {msg}");
+        Err(err) => {
+            eprintln!("error: {err}");
             return ExitCode::from(2);
         }
     };
@@ -210,8 +210,8 @@ fn run_analyze_mode<W: Write>(cli: &Cli, writer: &mut W) -> ExitCode {
     };
     let walk_options = match cli.walk_options(&registry) {
         Ok(opts) => opts,
-        Err(msg) => {
-            eprintln!("error: {msg}");
+        Err(err) => {
+            eprintln!("error: {err}");
             return ExitCode::from(2);
         }
     };
