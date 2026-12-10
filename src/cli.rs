@@ -11,6 +11,7 @@ use clap::ValueEnum;
 use crate::lang::LanguageRegistry;
 use crate::metrics::MetricKind;
 use crate::metrics::TestInclusion;
+use crate::pack::PackName;
 use crate::pack::install::CacheMaintenance;
 use crate::pack::install::ReinstallMode;
 use crate::report::ColorPreference;
@@ -40,15 +41,15 @@ pub enum LangCommand {
         scope: PackListScope,
     },
     Remove {
-        names: Vec<String>,
+        names: Vec<PackName>,
     },
     Update {
-        names: Vec<String>,
+        names: Vec<PackName>,
         reinstall: ReinstallMode,
     },
     Init {
         dir: Utf8PathBuf,
-        name: Option<String>,
+        name: Option<PackName>,
     },
     Cache {
         mode: CacheMaintenance,
@@ -181,12 +182,12 @@ enum LangSubcommand {
     /// Remove one or more installed language packs.
     Remove {
         #[arg(required = true, value_name = "NAME")]
-        names: Vec<String>,
+        names: Vec<PackName>,
     },
     /// Update installed language packs (all if none specified).
     Update {
         #[arg(value_name = "NAME")]
-        names: Vec<String>,
+        names: Vec<PackName>,
         /// Rebuild and reinstall even if packs match the latest manifest.
         #[arg(long, alias = "force", action = ArgAction::Count)]
         reinstall: u8,
@@ -198,7 +199,7 @@ enum LangSubcommand {
         dir: Utf8PathBuf,
         /// Pack name (defaults to directory name).
         #[arg(long, value_name = "NAME")]
-        name: Option<String>,
+        name: Option<PackName>,
     },
     /// Maintain the git grammar cache (`clean`, `prune`).
     Cache {

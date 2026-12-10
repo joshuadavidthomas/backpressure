@@ -9,6 +9,7 @@ use backpressure::config::load_registry;
 use backpressure::diff::analyze_diff;
 use backpressure::error::Error;
 use backpressure::lang::LanguageRegistry;
+use backpressure::pack::PackName;
 use backpressure::pack::cache_dir;
 use backpressure::pack::inspect_installed_packs;
 use backpressure::pack::install::CacheMaintenance;
@@ -86,12 +87,12 @@ fn execute_lang_command<W: Write>(
         }
         LangCommand::Init { dir, name } => {
             let pack_name = match name {
-                Some(explicit) => explicit.as_str(),
-                None => dir.file_name().ok_or_else(|| Error::InvalidPackName {
+                Some(explicit) => explicit.clone(),
+                None => PackName::new(dir.file_name().ok_or_else(|| Error::InvalidPackName {
                     name: dir.to_string(),
-                })?,
+                })?)?,
             };
-            let manifest = init_pack(dir, pack_name)?;
+            let manifest = init_pack(dir, &pack_name)?;
             writeln!(
                 writer,
                 "Initialized language pack `{pack_name}` at {manifest}"
