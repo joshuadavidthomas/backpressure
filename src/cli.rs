@@ -4,6 +4,7 @@ use std::num::NonZeroUsize;
 use camino::Utf8Path;
 use camino::Utf8PathBuf;
 use clap::ArgAction;
+use clap::Args;
 use clap::Parser;
 use clap::Subcommand;
 use clap::ValueEnum;
@@ -24,12 +25,11 @@ use crate::report::RenderOptions;
 use crate::report::ViewMode;
 use crate::walk::WalkOptions;
 
-/// Top-level command mode requested by the CLI.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CommandMode {
-    Analyze,
-    Diff(String),
-    ListLanguages,
+/// Top-level command requested by the CLI.
+#[derive(Debug, Clone)]
+pub enum CommandMode<'a> {
+    Report(&'a ReportArgs),
+    Diff(&'a DiffArgs),
     Lang(LangCommand),
 }
 
@@ -42,6 +42,10 @@ pub enum LangCommand {
     },
     List {
         scope: PackListScope,
+    },
+    /// List every language active from the current directory: installed packs plus config-defined languages.
+    ListActive {
+        config: Option<Utf8PathBuf>,
     },
     Remove {
         names: Vec<PackName>,
@@ -66,9 +70,9 @@ bp is triage, not a score to chase: judge clarity from the code itself. Inherent
 
 const AFTER_LONG_HELP: &str = "\
 Workflow:
-  1. Triage hotspots (when auditing or refactoring): run `bp` or `bp --functions --top 20 [PATH]`, then read the flagged functions to separate accidental from inherent complexity.
+  1. Triage hotspots (when auditing or refactoring): run `bp report` or `bp report --functions --top 20 [PATH]`, then read the flagged functions to separate accidental from inherent complexity.
   2. Simplify accidental complexity using the moves below.
-  3. Verify as you go (after each refactor, feature, or optimization): run `bp --diff` (or `bp --diff <ref>`). Every touched function with a sharp complexity jump is either simplified or surfaced to the user with the tradeoff.
+  3. Verify as you go (after each refactor, feature, or optimization): run `bp diff` (or `bp diff <ref>`). Every touched function with a sharp complexity jump is either simplified or surfaced to the user with the tradeoff.
 
 Refactoring moves:
   - Flatten nesting with guard clauses and early returns; a higher `exits` count is expected and healthy.
@@ -83,37 +87,36 @@ Refactoring moves:
     about = "Code complexity backpressure via Tree-sitter",
     long_about = LONG_ABOUT,
     after_long_help = AFTER_LONG_HELP,
+    arg_required_else_help = true,
 )]
 pub struct Cli {
     #[command(subcommand)]
-    command: Option<Subcommands>,
+    command: Command,
 
+    /// Control ANSI color output.
+    #[arg(long, global = true, value_enum, default_value_t = ColorArg::Auto)]
+    color: ColorArg,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Report complexity metrics: a project overview, or per-file and per-function tables.
+    Report(ReportArgs),
+    /// Compare the working tree against a git ref, showing per-function complexity deltas.
+    Diff(DiffArgs),
+    /// Manage language packs (`add`, `list`, `remove`, `update`, `init`, `cache`).
+    Lang {
+        #[command(subcommand)]
+        action: LangSubcommand,
+    },
+}
+
+/// Arguments for `bp report`.
+#[derive(Debug, Args)]
+pub struct ReportArgs {
     /// Files or directories to analyze (defaults to current directory).
     #[arg(value_name = "PATH")]
     paths: Vec<Utf8PathBuf>,
-
-    /// Path to a backpressure TOML config defining external languages.
-    #[arg(long, value_name = "FILE")]
-    config: Option<Utf8PathBuf>,
-
-    /// List all active installed packs and configured languages and exit.
-    #[arg(
-        long,
-        action = ArgAction::SetTrue,
-        overrides_with = "list_languages",
-        value_parser = flag(CommandMode::ListLanguages, CommandMode::Analyze)
-    )]
-    list_languages: CommandMode,
-
-    /// Compare working tree against a git ref (default: HEAD), showing per-function deltas.
-    #[arg(
-        long,
-        value_name = "REF",
-        num_args = 0..=1,
-        default_missing_value = "HEAD",
-        conflicts_with_all = ["files", "functions", "list_languages"]
-    )]
-    diff: Option<String>,
 
     /// Show per-file complexity summary.
     #[arg(
@@ -135,11 +138,37 @@ pub struct Cli {
     )]
     functions: ViewMode,
 
-    /// Sort key for --files, --functions, and --diff views.
+    #[command(flatten)]
+    analysis: AnalysisArgs,
+}
+
+/// Arguments for `bp diff`.
+#[derive(Debug, Args)]
+pub struct DiffArgs {
+    /// Git ref to compare the working tree against.
+    #[arg(value_name = "REF", default_value = "HEAD")]
+    base_ref: String,
+
+    /// Files or directories to compare (defaults to current directory).
+    #[arg(value_name = "PATH", last = true)]
+    paths: Vec<Utf8PathBuf>,
+
+    #[command(flatten)]
+    analysis: AnalysisArgs,
+}
+
+/// Discovery, filtering, and output options shared by `bp report` and `bp diff`.
+#[derive(Debug, Args)]
+pub struct AnalysisArgs {
+    /// Path to a backpressure TOML config defining external languages.
+    #[arg(long, value_name = "FILE")]
+    config: Option<Utf8PathBuf>,
+
+    /// Sort key for table rows.
     #[arg(long, value_enum, default_value_t = SortKey::Cognitive)]
     sort: SortKey,
 
-    /// Limit number of rows shown in --files, --functions, and --diff views.
+    /// Limit number of table rows shown.
     #[arg(long, value_name = "N")]
     top: Option<usize>,
 
@@ -168,10 +197,6 @@ pub struct Cli {
     )]
     include_tests: TestInclusion,
 
-    /// Control ANSI color output.
-    #[arg(long, global = true, value_enum, default_value_t = ColorArg::Auto)]
-    color: ColorArg,
-
     /// Output machine-readable JSON.
     #[arg(
         long,
@@ -180,17 +205,6 @@ pub struct Cli {
         value_parser = flag(OutputFormat::Json, OutputFormat::Text)
     )]
     json: OutputFormat,
-}
-
-#[derive(Debug, Subcommand)]
-// clap's `#[derive(Subcommand)]` requires an enum for top-level subcommands.
-// ast-grep-ignore: rust-no-single-member-enum
-enum Subcommands {
-    /// Manage language packs (`add`, `list`, `remove`, `update`, `init`, `cache`).
-    Lang {
-        #[command(subcommand)]
-        action: LangSubcommand,
-    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -209,16 +223,28 @@ enum LangSubcommand {
         )]
         reinstall: ReinstallMode,
     },
-    /// List installed language packs (or `--available` catalog packs).
+    /// List installed language packs (`--available` catalog packs, or `--active` languages).
     List {
         /// Show all packs available in the official catalog.
         #[arg(
             long,
             action = ArgAction::SetTrue,
             overrides_with = "available",
-            value_parser = flag(PackListScope::Available, PackListScope::Installed)
+            conflicts_with = "active",
+            value_parser = flag(ListScope::Available, ListScope::Installed)
         )]
-        available: PackListScope,
+        available: ListScope,
+        /// Show every language active here, including ones defined in `.bp.toml` or `--config`.
+        #[arg(
+            long,
+            action = ArgAction::SetTrue,
+            overrides_with = "active",
+            value_parser = flag(ListScope::Active, ListScope::Installed)
+        )]
+        active: ListScope,
+        /// Path to a backpressure TOML config defining external languages.
+        #[arg(long, value_name = "FILE", requires = "active")]
+        config: Option<Utf8PathBuf>,
     },
     /// Remove one or more installed language packs.
     Remove {
@@ -261,6 +287,14 @@ enum CacheSubcommand {
     Clean,
     /// Remove obsolete cache buckets while keeping the active git cache.
     Prune,
+}
+
+/// What `bp lang list` shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ListScope {
+    Installed,
+    Available,
+    Active,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -318,48 +352,14 @@ where
 }
 
 impl Cli {
-    /// Determine which top-level command mode was requested.
+    /// Determine which top-level command was requested.
     #[must_use]
-    pub fn command_mode(&self) -> CommandMode {
-        if let Some(Subcommands::Lang { action }) = &self.command {
-            let lang_cmd = match action {
-                LangSubcommand::Add { targets, reinstall } => LangCommand::Add {
-                    targets: targets.clone(),
-                    reinstall: *reinstall,
-                },
-                LangSubcommand::List { available } => LangCommand::List { scope: *available },
-                LangSubcommand::Remove { names } => LangCommand::Remove {
-                    names: names.clone(),
-                },
-                LangSubcommand::Update { names, reinstall } => LangCommand::Update {
-                    names: names.clone(),
-                    reinstall: *reinstall,
-                },
-                LangSubcommand::Init { dir, name } => LangCommand::Init {
-                    dir: dir.clone(),
-                    name: name.clone(),
-                },
-                LangSubcommand::Cache { action } => LangCommand::Cache {
-                    mode: match action {
-                        CacheSubcommand::Clean => CacheMaintenance::Clean,
-                        CacheSubcommand::Prune => CacheMaintenance::Prune,
-                    },
-                },
-            };
-            return CommandMode::Lang(lang_cmd);
+    pub fn command_mode(&self) -> CommandMode<'_> {
+        match &self.command {
+            Command::Report(args) => CommandMode::Report(args),
+            Command::Diff(args) => CommandMode::Diff(args),
+            Command::Lang { action } => CommandMode::Lang(action.resolve()),
         }
-
-        // `--diff` conflicts with `--list-languages`, so at most one of them is set.
-        match &self.diff {
-            Some(base_ref) => CommandMode::Diff(base_ref.clone()),
-            None => self.list_languages.clone(),
-        }
-    }
-
-    /// Optional explicit `--config` path.
-    #[must_use]
-    pub fn config_path(&self) -> Option<&Utf8Path> {
-        self.config.as_deref()
     }
 
     /// Requested color preference.
@@ -367,15 +367,110 @@ impl Cli {
     pub fn color_preference(&self) -> ColorPreference {
         self.color.into()
     }
+}
 
+impl LangSubcommand {
+    fn resolve(&self) -> LangCommand {
+        match self {
+            Self::Add { targets, reinstall } => LangCommand::Add {
+                targets: targets.clone(),
+                reinstall: *reinstall,
+            },
+            // `--available` conflicts with `--active`, so at most one of them is not `Installed`.
+            Self::List {
+                available,
+                active,
+                config,
+            } => match (*available, *active) {
+                (_, ListScope::Active) => LangCommand::ListActive {
+                    config: config.clone(),
+                },
+                (ListScope::Available, _) => LangCommand::List {
+                    scope: PackListScope::Available,
+                },
+                _ => LangCommand::List {
+                    scope: PackListScope::Installed,
+                },
+            },
+            Self::Remove { names } => LangCommand::Remove {
+                names: names.clone(),
+            },
+            Self::Update { names, reinstall } => LangCommand::Update {
+                names: names.clone(),
+                reinstall: *reinstall,
+            },
+            Self::Init { dir, name } => LangCommand::Init {
+                dir: dir.clone(),
+                name: name.clone(),
+            },
+            Self::Cache { action } => LangCommand::Cache {
+                mode: match action {
+                    CacheSubcommand::Clean => CacheMaintenance::Clean,
+                    CacheSubcommand::Prune => CacheMaintenance::Prune,
+                },
+            },
+        }
+    }
+}
+
+impl ReportArgs {
     /// Target paths to scan (defaults to `.`).
     #[must_use]
     pub fn resolved_paths(&self) -> Vec<Utf8PathBuf> {
-        if self.paths.is_empty() {
-            vec![Utf8PathBuf::from(".")]
+        resolve_paths(&self.paths)
+    }
+
+    /// Discovery, filtering, and output options.
+    #[must_use]
+    pub const fn analysis(&self) -> &AnalysisArgs {
+        &self.analysis
+    }
+
+    /// Requested view: overview, `--files`, or `--functions`.
+    #[must_use]
+    pub fn view(&self) -> ViewMode {
+        // `--files` and `--functions` conflict, so at most one of them is not the overview.
+        if self.functions == ViewMode::Functions {
+            self.functions
         } else {
-            self.paths.clone()
+            self.files
         }
+    }
+}
+
+impl DiffArgs {
+    /// Git ref the working tree is compared against.
+    #[must_use]
+    pub fn base_ref(&self) -> &str {
+        &self.base_ref
+    }
+
+    /// Target paths to compare (defaults to `.`).
+    #[must_use]
+    pub fn resolved_paths(&self) -> Vec<Utf8PathBuf> {
+        resolve_paths(&self.paths)
+    }
+
+    /// Discovery, filtering, and output options.
+    #[must_use]
+    pub const fn analysis(&self) -> &AnalysisArgs {
+        &self.analysis
+    }
+}
+
+fn resolve_paths(paths: &[Utf8PathBuf]) -> Vec<Utf8PathBuf> {
+    if paths.is_empty() {
+        vec![Utf8PathBuf::from(".")]
+    } else {
+        paths.to_vec()
+    }
+}
+
+impl AnalysisArgs {
+    /// Optional explicit `--config` path.
+    #[must_use]
+    pub fn config_path(&self) -> Option<&Utf8Path> {
+        self.config.as_deref()
     }
 
     /// Build file-discovery options, validating `--lang` names against `registry`.
@@ -410,15 +505,9 @@ impl Cli {
         })
     }
 
-    /// Build output rendering options.
+    /// Build output rendering options for `view`.
     #[must_use]
-    pub fn render_options(&self) -> RenderOptions {
-        // `--files` and `--functions` conflict, so at most one of them is not the overview.
-        let view = if self.functions == ViewMode::Functions {
-            self.functions
-        } else {
-            self.files
-        };
+    pub fn render_options(&self, view: ViewMode, color: ColorPreference) -> RenderOptions {
         RenderOptions::new(
             view,
             self.json,
@@ -426,6 +515,6 @@ impl Cli {
             self.top,
             self.include_tests,
         )
-        .with_color(self.color.into())
+        .with_color(color)
     }
 }

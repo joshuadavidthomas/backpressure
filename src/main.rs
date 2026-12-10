@@ -2,9 +2,12 @@ use std::io::BufWriter;
 use std::io::Write;
 use std::process::ExitCode;
 
+use backpressure::cli::AnalysisArgs;
 use backpressure::cli::Cli;
 use backpressure::cli::CommandMode;
+use backpressure::cli::DiffArgs;
 use backpressure::cli::LangCommand;
+use backpressure::cli::ReportArgs;
 use backpressure::config::load_registry;
 use backpressure::diff::analyze_diff;
 use backpressure::error::Error;
@@ -21,6 +24,7 @@ use backpressure::pack::install::remove_pack;
 use backpressure::pack::install::update_packs;
 use backpressure::pack::packs_dir;
 use backpressure::report::ColorPreference;
+use backpressure::report::ViewMode;
 use backpressure::report::render;
 use backpressure::report::render_diff;
 use backpressure::report::render_languages;
@@ -35,11 +39,11 @@ fn main() -> ExitCode {
     let stdout = std::io::stdout();
     let mut writer = BufWriter::new(stdout.lock());
 
+    let color = cli.color_preference();
     match cli.command_mode() {
-        CommandMode::Lang(cmd) => run_lang(&cmd, cli.color_preference(), &mut writer),
-        CommandMode::ListLanguages => run_list_languages(&cli, &mut writer),
-        CommandMode::Diff(base_ref) => run_diff_mode(&cli, &base_ref, &mut writer),
-        CommandMode::Analyze => run_analyze_mode(&cli, &mut writer),
+        CommandMode::Lang(cmd) => run_lang(&cmd, color, &mut writer),
+        CommandMode::Diff(args) => run_diff(args, color, &mut writer),
+        CommandMode::Report(args) => run_report(args, color, &mut writer),
     }
 }
 
@@ -66,6 +70,10 @@ fn execute_lang_command<W: Write>(
             let root = packs_dir()?;
             let entries = inspect_installed_packs(&root)?;
             render_pack_list(&entries, *scope, color, writer)
+        }
+        LangCommand::ListActive { config } => {
+            let registry = load_registry(Utf8Path::new("."), config.as_deref())?;
+            render_languages(&registry, color, writer)
         }
         LangCommand::Remove { names } => {
             let root = packs_dir()?;
@@ -155,60 +163,54 @@ fn write_pack_outcomes<W: Write>(
     Ok(())
 }
 
-fn load_active_registry(cli: &Cli, paths: &[Utf8PathBuf]) -> Result<LanguageRegistry, ExitCode> {
+fn load_active_registry(
+    analysis: &AnalysisArgs,
+    paths: &[Utf8PathBuf],
+) -> Result<LanguageRegistry, ExitCode> {
     let search_start = paths
         .first()
         .map_or_else(|| Utf8Path::new("."), |p| p.as_path());
-    load_registry(search_start, cli.config_path()).map_err(|err| {
+    load_registry(search_start, analysis.config_path()).map_err(|err| {
         eprintln!("error: {err}");
         ExitCode::FAILURE
     })
 }
 
-fn run_list_languages<W: Write>(cli: &Cli, writer: &mut W) -> ExitCode {
-    let paths = cli.resolved_paths();
-    let Ok(registry) = load_active_registry(cli, &paths) else {
+fn run_diff<W: Write>(args: &DiffArgs, color: ColorPreference, writer: &mut W) -> ExitCode {
+    let paths = args.resolved_paths();
+    let analysis = args.analysis();
+    let Ok(registry) = load_active_registry(analysis, &paths) else {
         return ExitCode::FAILURE;
     };
-    if let Err(err) = render_languages(&registry, cli.color_preference(), writer) {
-        eprintln!("error: {err}");
-        return ExitCode::FAILURE;
-    }
-    ExitCode::SUCCESS
-}
-
-fn run_diff_mode<W: Write>(cli: &Cli, base_ref: &str, writer: &mut W) -> ExitCode {
-    let paths = cli.resolved_paths();
-    let Ok(registry) = load_active_registry(cli, &paths) else {
-        return ExitCode::FAILURE;
-    };
-    let walk_options = match cli.walk_options(&registry) {
+    let walk_options = match analysis.walk_options(&registry) {
         Ok(opts) => opts,
         Err(err) => {
             eprintln!("error: {err}");
             return ExitCode::from(2);
         }
     };
-    let diff_report = match analyze_diff(&paths, base_ref, &registry, &walk_options) {
+    let diff_report = match analyze_diff(&paths, args.base_ref(), &registry, &walk_options) {
         Ok(report) => report,
         Err(err) => {
             eprintln!("error: {err}");
             return ExitCode::FAILURE;
         }
     };
-    if let Err(err) = render_diff(&diff_report, cli.render_options(), writer) {
+    let options = analysis.render_options(ViewMode::Overview, color);
+    if let Err(err) = render_diff(&diff_report, options, writer) {
         eprintln!("error: {err}");
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
 }
 
-fn run_analyze_mode<W: Write>(cli: &Cli, writer: &mut W) -> ExitCode {
-    let paths = cli.resolved_paths();
-    let Ok(registry) = load_active_registry(cli, &paths) else {
+fn run_report<W: Write>(args: &ReportArgs, color: ColorPreference, writer: &mut W) -> ExitCode {
+    let paths = args.resolved_paths();
+    let analysis = args.analysis();
+    let Ok(registry) = load_active_registry(analysis, &paths) else {
         return ExitCode::FAILURE;
     };
-    let walk_options = match cli.walk_options(&registry) {
+    let walk_options = match analysis.walk_options(&registry) {
         Ok(opts) => opts,
         Err(err) => {
             eprintln!("error: {err}");
@@ -222,7 +224,7 @@ fn run_analyze_mode<W: Write>(cli: &Cli, writer: &mut W) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if let Err(err) = render(&report, cli.render_options(), writer) {
+    if let Err(err) = render(&report, analysis.render_options(args.view(), color), writer) {
         eprintln!("error: {err}");
         return ExitCode::FAILURE;
     }

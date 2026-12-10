@@ -9,10 +9,10 @@
 - [x] All-packs architecture (`pack.toml` + `.scm` + Tree-sitter shared library with lazy loading & ABI validation): zero baked-in grammars in the `bp` binary, first-party packs in `langs/` (`rust`, `typescript`, `javascript`, `python`, `go`, `swift`, `c`, `cpp`, `ruby`, `zig`, `java`, `csharp`, `php`, `elixir`, `kotlin`, `bash`, `scala`, `haskell`, `julia`, `ocaml`, `lua`, `dart`, `baml`, `exact`), `bp lang add|list|remove|update|init|cache`, and scan-and-suggest first-run UX.
 - [x] Resilient pack storage & caching: per-pack/per-repo advisory locks, atomic installs with content-keyed `lib/<hash>/` paths, versioned `installed.toml` receipts, sanitized `git` invocations, and two-tier `git-v0` grammar cache (`bp lang cache clean|prune`).
 - [x] Parallel file discovery (`ignore` + `ThreadBatch`) with `-g`/`--glob` and `--exclude` overrides, raw byte parsing (`bstr`), and colored `tabwriter` / `--json` output.
-- [x] Progressive-disclosure CLI: compact default overview, `--files`, `--functions`, `--sort`, `--top`, `--lang`, `--include-tests`, `--list-languages`.
+- [x] Progressive-disclosure CLI: `bp report` compact overview, `--files`, `--functions`, `--sort`, `--top`, `--lang`, `--include-tests`, and `bp lang list --active`.
 
 ### Workflow & Extensibility
-- [x] Git diff mode (`bp --diff [REF]`) reporting per-function before/after deltas for added, modified, and removed functions.
+- [x] Git diff mode (`bp diff [REF] [-- PATH...]`) reporting per-function before/after deltas for added, modified, and removed functions.
 - [x] Dynamic language plugins via layered `.bp.toml` / `~/.config/backpressure/config.toml` (`libloading` shared library + `.scm` query), verified on external grammars (`langs/exact/`).
 - [x] Companion coding-agent skill in `skills/backpressure/SKILL.md`.
 
@@ -25,7 +25,7 @@
 
 ### Evaluation & Optional Guardrails
 - [ ] Side-by-side coding-agent evals comparing skill alone vs. skill + `bp` to tune default output and `SKILL.md` guidance.
-- [ ] Strictly opt-in baseline / ratchet mode (`--baseline`) if teams want regression tracking in CI while keeping default `bp` advisory (exit `0`).
+- [ ] Strictly opt-in baseline / ratchet mode (`--baseline`) if teams want regression tracking in CI while keeping `bp report` and `bp diff` advisory (exit `0`).
 
 ### Packaging & `v0.1.0` Release
 - [ ] Cross-platform standalone binary builds (`linux x86_64/aarch64`, `macos x86_64/aarch64`, `windows x86_64`) with SHA256 checksums and GitHub attestations.

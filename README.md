@@ -3,7 +3,7 @@
 Code complexity backpressure for coding agents and developers, modeled on Boundary's `baml codequality`. `bp` parses source files with [Tree-sitter](https://tree-sitter.github.io/tree-sitter/) and reports per-function cognitive complexity, cyclomatic complexity, nesting depth, NPath complexity, and exit count so agents can inspect hotspots (`file:line`) and check complexity deltas on their own diffs as they work.
 
 ```sh
-$ bp
+$ bp report
 Overview
   functions   479
   files       23
@@ -19,7 +19,7 @@ Complexity
   npath       -      7.8  1,728  rm_rf_inner                  src/fs.rs:305
   exits       607    1.3  9      rm_rf_inner                  src/fs.rs:305
 
-More detail: --files, --functions [PATHS...], --diff [REF], --json
+More detail: --files, --functions [PATHS...], --json, or bp diff [REF]
 ```
 
 ## Installation
@@ -38,10 +38,10 @@ cargo install --git https://github.com/joshuadavidthomas/backpressure
 bp lang add rust typescript python
 ```
 
-If you run `bp` in a repository whose languages are not installed yet, it scans the directory and prints the `bp lang add` command for the file types it finds:
+If you run `bp report` in a repository whose languages are not installed yet, it scans the directory and prints the `bp lang add` command for the file types it finds:
 
 ```sh
-$ bp
+$ bp report
 No language packs installed for files found in this directory:
   rust        18 files  (.rs)
   typescript  12 files  (.ts, .tsx)
@@ -50,10 +50,10 @@ Install with:
   bp lang add rust typescript
 ```
 
-Once your packs are installed, run `bp` for a repository overview, `--functions` to rank the worst functions, or `--diff` to check your working-tree edits:
+Once your packs are installed, run `bp report` for a repository overview, `bp report --functions` to rank the worst functions, or `bp diff` to check your working-tree edits. Running `bp` with no arguments prints help.
 
 ```sh
-$ bp --functions --top 5
+$ bp report --functions --top 5
   cog  cyc  nest  npath  exits  lines  function               location
   21   15   3     33     2      51     command_mode           src/cli.rs:234
   15   11   2     216    3      41     collect                src/metrics.rs:667
@@ -67,11 +67,11 @@ $ bp --functions --top 5
 ### Drill into files or functions
 
 ```sh
-bp --files
-bp --functions --top 20
-bp --functions src/metrics.rs --sort cognitive --top 10
-bp --lang rust --exclude 'vendor/**' --exclude 'generated/**'
-bp -g 'src/**' --functions
+bp report --files
+bp report --functions --top 20
+bp report --functions src/metrics.rs --sort cognitive --top 10
+bp report --lang rust --exclude 'vendor/**' --exclude 'generated/**'
+bp report -g 'src/**' --functions
 ```
 
 `--sort` accepts `cognitive` (default), `cyclomatic`, `nesting`, `npath`, `exits`, or `lines`. Test functions are counted separately and excluded from complexity totals unless you pass `--include-tests`. `bp` analyzes files in parallel with a thread count chosen from your CPU cores; `-j N` (`--threads N`) sets it explicitly.
@@ -81,21 +81,22 @@ bp -g 'src/**' --functions
 Compare your working tree against `HEAD` or another git ref to see per-function deltas for added, modified, and removed functions:
 
 ```sh
-bp --diff                # working tree vs HEAD
-bp --diff main --top 20  # working tree vs main
-bp --diff --json         # structured JSON
+bp diff                  # working tree vs HEAD
+bp diff main --top 20    # working tree vs main
+bp diff main -- src      # only files under src/
+bp diff --json           # structured JSON
 ```
 
 ### JSON and color output
 
-Pass `--json` to any overview, `--files`, `--functions`, or `--diff` command for structured output. ANSI color defaults to `auto` (disabled when piped or when `NO_COLOR` is set) and can be controlled with `--color auto|always|never`.
+Pass `--json` to `bp report` (with or without `--files`/`--functions`) or `bp diff` for structured output. ANSI color defaults to `auto` (disabled when piped or when `NO_COLOR` is set) and can be controlled with `--color auto|always|never`.
 
 ## Coding agents
 
 `bp` gives coding agents cheap, directional feedback inside an edit loop:
 
-1. Orient on a codebase or directory with `bp` and `bp --functions --top 20`.
-2. Make edits, then run `bp --diff` (or `bp --diff --json`) to see whether complexity increased on the functions you touched.
+1. Orient on a codebase or directory with `bp report` and `bp report --functions --top 20`.
+2. Make edits, then run `bp diff` (or `bp diff --json`) to see whether complexity increased on the functions you touched.
 3. Read high-scoring functions directly and simplify nesting or control flow where it makes the code clearer.
 
 `bp --help` carries the full triage workflow, metric definitions, and refactoring moves so any agent with `bp` installed can discover them directly; a lightweight companion skill that points to `bp --help` lives in [skills/backpressure/SKILL.md](skills/backpressure/SKILL.md).
@@ -186,8 +187,8 @@ query = "../tree-sitter-mylang/queries/backpressure.scm"
 Omit `grammar` to override only the `.scm` query for an already-installed pack. Inspect active languages loaded from packs and config files with:
 
 ```sh
-bp --list-languages
-bp --config .bp.toml --list-languages
+bp lang list --active
+bp lang list --active --config .bp.toml
 ```
 
 ### Precedence

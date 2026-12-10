@@ -17,4 +17,4 @@ Complexity
   npath       -      0.0  0    -      
   exits       0      0.0  0    -      
 
-More detail: --files, --functions [PATHS...], --diff [REF], --json
+More detail: --files, --functions [PATHS...], --json, or bp diff [REF]

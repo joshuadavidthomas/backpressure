@@ -444,11 +444,10 @@ fn collect_changed_files<'a>(
         String::from("--name-status"),
         String::from("--no-renames"),
         base_ref.to_owned(),
+        // Always separate so git rejects a base ref that is really a path (`bp diff src`).
+        String::from("--"),
     ];
-    if !pathspecs.is_empty() {
-        diff_args.push(String::from("--"));
-        diff_args.extend(pathspecs.iter().cloned());
-    }
+    diff_args.extend(pathspecs.iter().cloned());
     let diff_refs: Vec<&str> = diff_args.iter().map(String::as_str).collect();
     let diff_out = run_git(repo_root, &diff_refs)?;
 

@@ -134,7 +134,7 @@ pub fn render<W: Write>(
     }
 }
 
-/// Render a `--diff` report into `writer` as compact text or structured JSON.
+/// Render a `bp diff` report into `writer` as compact text or structured JSON.
 pub fn render_diff<W: Write>(
     report: &DiffReport,
     options: RenderOptions,
@@ -153,7 +153,7 @@ pub enum PackListScope {
     Available,
 }
 
-/// Render the `--list-languages` table using elastic tab alignment and optional colors.
+/// Render the `bp lang list --active` table using elastic tab alignment and optional colors.
 pub fn render_languages<W: Write>(
     registry: &LanguageRegistry,
     color_pref: ColorPreference,
@@ -412,7 +412,7 @@ fn render_overview<W: Write>(
     let mut hint = new_buffer(color);
     write_dim(
         &mut hint,
-        "More detail: --files, --functions [PATHS...], --diff [REF], --json\n",
+        "More detail: --files, --functions [PATHS...], --json, or bp diff [REF]\n",
     )?;
     writer.write_all(hint.as_slice()).map_err(Error::Write)?;
 

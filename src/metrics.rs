@@ -45,7 +45,7 @@ pub enum TestInclusion {
     Include,
 }
 
-/// Sort key for `--files` and `--functions` views.
+/// Sort key for `bp report --files`/`--functions` and `bp diff` tables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MetricKind {
     Cognitive,

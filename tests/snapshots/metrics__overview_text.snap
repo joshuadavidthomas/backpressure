@@ -17,4 +17,4 @@ Complexity
   npath       -      3.0  3    alpha  src/alpha.rs:2
   exits       2      2.0  2    alpha  src/alpha.rs:2
 
-More detail: --files, --functions [PATHS...], --diff [REF], --json
+More detail: --files, --functions [PATHS...], --json, or bp diff [REF]
