@@ -103,7 +103,7 @@ enum GrammarState {
     Eager(CompiledLanguage),
     Lazy {
         source: LazyGrammarSource,
-        loaded: OnceLock<Result<CompiledLanguage, String>>,
+        loaded: OnceLock<Result<CompiledLanguage, Arc<Error>>>,
     },
 }
 
@@ -297,12 +297,11 @@ impl LanguageSpec {
             GrammarState::Eager(compiled) => Ok(compiled),
             GrammarState::Lazy { source, loaded } => {
                 let result = loaded.get_or_init(|| {
-                    load_compiled_from_source(&self.display_name, source)
-                        .map_err(|err| err.to_string())
+                    load_compiled_from_source(&self.display_name, source).map_err(Arc::new)
                 });
-                result.as_ref().map_err(|detail| Error::LoadPackRuntime {
+                result.as_ref().map_err(|err| Error::LoadPackRuntime {
                     language: self.display_name.to_string(),
-                    detail: detail.clone(),
+                    source: Arc::clone(err),
                 })
             }
         }

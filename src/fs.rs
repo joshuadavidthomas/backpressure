@@ -1,3 +1,4 @@
+use std::fmt;
 use std::fs::File;
 use std::fs::OpenOptions;
 use std::io::ErrorKind;
@@ -21,14 +22,16 @@ pub enum LockMode {
     Exclusive,
 }
 
-impl LockMode {
-    const fn label(self) -> &'static str {
-        match self {
+impl fmt::Display for LockMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
             Self::Shared => "shared",
             Self::Exclusive => "exclusive",
-        }
+        })
     }
+}
 
+impl LockMode {
     fn try_lock(self, file: &File) -> Result<(), std::fs::TryLockError> {
         match self {
             Self::Shared => file.try_lock_shared(),
@@ -65,7 +68,7 @@ impl LockedFile {
         }
 
         let file = create_lock_file(path).map_err(|err| Error::LockFailed {
-            mode: mode.label().to_owned(),
+            mode,
             resource: resource.to_owned(),
             path: path.to_owned(),
             source: err,
@@ -75,13 +78,10 @@ impl LockedFile {
             Ok(()) => Ok(Self(file)),
             Err(try_err) => {
                 if is_already_locked(&try_err) {
-                    eprintln!(
-                        "Waiting to acquire {} lock for `{resource}` at {path}...",
-                        mode.label()
-                    );
+                    eprintln!("Waiting to acquire {mode} lock for `{resource}` at {path}...");
                 }
                 mode.lock_blocking(&file).map_err(|err| Error::LockFailed {
-                    mode: mode.label().to_owned(),
+                    mode,
                     resource: resource.to_owned(),
                     path: path.to_owned(),
                     source: err,
