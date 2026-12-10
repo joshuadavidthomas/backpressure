@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prepares an Amp orb: single-user Nix, devenv, and the repo's devenv shell,
-# which .agents/resume exports into login shells so Amp and orb services get
-# the same toolchain as `devenv shell`.
+# exported into login shells so Amp and orb services get the same toolchain as
+# `devenv shell`. .agents/resume sources this file to rewrite the hook on wake.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -42,12 +42,58 @@ install_devenv() {
   nix profile add nixpkgs#devenv
 }
 
+# Amp and orb services start in non-interactive login shells, which read
+# ~/.bash_profile only. Export the devenv environment there, without a nested
+# shell, whenever the shell starts inside the repo.
+#
+# Agent shell commands are plain `bash -c` shells. They get only the PATH
+# entries Amp recorded from a login shell outside the repo when it saved the
+# snapshot, so also put devenv's profile, a stable symlink, on PATH outside the
+# repo guard.
+hook_profile() {
+  local profile="$HOME/.bash_profile"
+  local devenv_bin="$repo_root/.devenv/profile/bin"
+  local begin="# >>> backpressure: Nix and devenv shell >>>"
+  local end="# <<< backpressure: Nix and devenv shell <<<"
+  touch "$profile"
+  # Replace rather than skip, so a changed hook reaches existing orbs.
+  sed -i "\|^$begin\$|,\|^$end\$|d" "$profile"
+  cat >>"$profile" <<EOF
+$begin
+case ":\$PATH:" in
+  *":$nix_profile/bin:"*) ;;
+  *) [ -e "$nix_profile/etc/profile.d/nix.sh" ] && . "$nix_profile/etc/profile.d/nix.sh" ;;
+esac
+case ":\$PATH:" in
+  *":$devenv_bin:"*) ;;
+  *) [ -d "$devenv_bin" ] && export PATH="$devenv_bin:\$PATH" ;;
+esac
+# No "already active" guard: /etc/profile resets PATH in every login shell,
+# nested ones included, and print-dev-env spawns no shell, so this can't recurse.
+if command -v devenv >/dev/null 2>&1; then
+  case "\$PWD/" in
+    "$repo_root/"*)
+      if _backpressure_env="\$(cd "$repo_root" && devenv --no-tui --quiet print-dev-env)"; then
+        eval "\$_backpressure_env"
+      else
+        echo "backpressure: devenv print-dev-env failed; the shell has no devenv environment" >&2
+      fi
+      unset _backpressure_env
+      ;;
+  esac
+fi
+$end
+EOF
+}
+
 # Check the path Amp actually uses, a clean login shell in the repo, so a hook
 # that stops working fails setup instead of publishing a snapshot without the
 # toolchain. The first run here also builds the devenv shell.
 verify_login_shell() {
   env -i HOME="$HOME" USER="$USER" /bin/bash -lc \
     'command -v cargo just prek >/dev/null && [ -n "${DEVENV_ROOT:-}" ] && "$RUSTFMT" --version && cargo --version'
+  # The shell Amp records agent PATH from starts outside the repo.
+  (cd "$HOME" && env -i HOME="$HOME" USER="$USER" /bin/bash -lc 'command -v cargo rustc just prek')
 }
 
 # Prebuild every target so an agent's first `just check` only compiles changes.
@@ -61,14 +107,16 @@ install_git_hooks() {
   devenv --no-tui --quiet shell -- prek install --prepare-hooks
 }
 
+# .agents/resume sources this file for hook_profile only.
+[ "${BASH_SOURCE[0]}" = "$0" ] || return 0
+
 step "install nix" install_nix
 step "configure nix" configure_nix
 # The installer cannot update this running script's environment.
 # shellcheck disable=SC1091
 . "$nix_profile/etc/profile.d/nix.sh"
 step "install devenv" install_devenv
-# Amp resets shell profiles written during setup, so resume owns the hook.
-step "hook login shells" "$repo_root/.agents/resume"
+step "hook login shells" hook_profile
 step "verify login shell" verify_login_shell
 step "build targets" build_targets
 step "install git hooks" install_git_hooks
