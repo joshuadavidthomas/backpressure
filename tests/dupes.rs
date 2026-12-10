@@ -1596,3 +1596,55 @@ fn languages_detected_in_parallel_report_what_one_thread_reports() {
         }
     }
 }
+
+#[test]
+fn normalized_mode_keeps_a_copy_of_branching_logic_inside_macro_arguments() {
+    // Inside `assert!(...)` the operators are plain tokens, not a boolean expression, so the
+    // second copy has no branch of its own. It still copies the first one's branching logic.
+    const SOURCE: &str = r#"pub fn order_is_priority(order: &Order) -> bool {
+    order.total(1) > limit(2)
+        && order.region(3) == home(4)
+        || order.weight(5) < cap(6)
+        && order.items(7) >= floor(8)
+        || order.flags(9) != mask(10)
+}
+
+pub const BANNER: &str = "billing";
+
+pub fn check_shipment(shipment: &Shipment) {
+    assert!(
+        shipment.cost(11) > budget(12)
+            && shipment.zone(13) == depot(14)
+            || shipment.mass(15) < quota(16)
+            && shipment.boxes(17) >= minimum(18)
+            || shipment.marks(19) != filter(20)
+    );
+}
+"#;
+    let rs_spec = registry().get(&LanguageSlug::new("rust")).expect("rust");
+    let file = analyze_bytes_with_tokens(
+        Utf8Path::new("orders.rs"),
+        rs_spec,
+        SOURCE.as_bytes(),
+        TokenExtraction::Collect(TokenNormalization::Normalized),
+    )
+    .expect("analyze");
+    let report = RepoReport::from_files_with_duplication(
+        vec![file],
+        DuplicationConfig::new(30, 4).with_normalization(TokenNormalization::Normalized),
+    );
+
+    let spans: Vec<Vec<(usize, usize)>> = report
+        .duplication()
+        .clusters()
+        .iter()
+        .map(|cluster| {
+            cluster
+                .occurrences()
+                .iter()
+                .map(|occ| (occ.start_line(), occ.end_line()))
+                .collect()
+        })
+        .collect();
+    assert_eq!(spans, vec![vec![(2, 6), (13, 17)]]);
+}

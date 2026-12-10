@@ -801,6 +801,10 @@ struct CandidateInterval {
     lo: u32,
     hi: u32,
     len: u32,
+    /// Earliest stream position among the interval's suffixes. Segments enter the stream in file
+    /// and token order, so this orders candidates by where their first copy sits in the code,
+    /// whichever tokens the pre-filter let through.
+    first: u32,
 }
 
 impl CandidateInterval {
@@ -874,54 +878,53 @@ const fn wrapping_pow(mut base: u64, mut exp: usize) -> u64 {
     acc
 }
 
-/// Compact 3-probe Bloom bitset backed by `u64` words.
+/// Compact 3-probe Bloom bitset backed by `u64` words, with all three probes in one word.
+///
+/// The filters span tens of megabytes on large repositories, so every probe in a separate word
+/// costs a cache miss. Keeping a hash's three bits in one word costs a single miss, for a slightly
+/// higher false-positive rate; false positives only let extra tokens through to the suffix array,
+/// and there are still no false negatives.
 struct BloomBits {
     words: Vec<u64>,
-    mask: usize,
+    word_mask: usize,
 }
 
 impl BloomBits {
     fn with_bits(min_bits: usize) -> Self {
-        let bits = min_bits.max(64).next_power_of_two();
+        let words = min_bits.max(64).next_power_of_two() / 64;
         Self {
-            words: vec![0u64; bits / 64],
-            mask: bits - 1,
+            words: vec![0u64; words],
+            word_mask: words - 1,
         }
     }
 
-    fn probes(&self, hash: u64) -> [usize; 3] {
+    /// The word holding `hash`'s bits, chosen from the low bits of the mixed hash, and the three
+    /// bits within it, chosen from the high bits.
+    fn probe(&self, hash: u64) -> (usize, u64) {
         let mixed = fmix64(hash);
-        let p0 = usize::try_from(mixed & 0xffff_ffff).unwrap_or(0) & self.mask;
-        let p1 = usize::try_from((mixed >> 21) & 0xffff_ffff).unwrap_or(0) & self.mask;
-        let p2 = usize::try_from((mixed >> 42) & 0xffff_ffff).unwrap_or(0) & self.mask;
-        [p0, p1, p2]
+        let word = usize::try_from(mixed & 0xffff_ffff).unwrap_or(0) & self.word_mask;
+        let bits = (1u64 << ((mixed >> 40) & 63))
+            | (1u64 << ((mixed >> 46) & 63))
+            | (1u64 << ((mixed >> 52) & 63));
+        (word, bits)
     }
 
     fn contains(&self, hash: u64) -> bool {
-        self.probes(hash)
-            .into_iter()
-            .all(|bit| (self.words[bit >> 6] & (1u64 << (bit & 63))) != 0)
+        let (word, bits) = self.probe(hash);
+        self.words[word] & bits == bits
     }
 
     fn insert(&mut self, hash: u64) {
-        for bit in self.probes(hash) {
-            self.words[bit >> 6] |= 1u64 << (bit & 63);
-        }
+        let (word, bits) = self.probe(hash);
+        self.words[word] |= bits;
     }
 
-    /// Insert `hash`, returning `true` if all three probe bits were already set.
+    /// Insert `hash`, returning `true` if all three of its bits were already set.
     fn insert_and_was_present(&mut self, hash: u64) -> bool {
-        let probes = self.probes(hash);
-        let mut present = true;
-        for bit in probes {
-            let word = &mut self.words[bit >> 6];
-            let mask = 1u64 << (bit & 63);
-            if (*word & mask) == 0 {
-                present = false;
-                *word |= mask;
-            }
-        }
-        present
+        let (word, bits) = self.probe(hash);
+        let previous = self.words[word];
+        self.words[word] = previous | bits;
+        previous & bits == bits
     }
 }
 
@@ -950,39 +953,57 @@ fn for_each_window_hash(
     }
 }
 
-/// Detect each language group's duplicates, in parallel when there are several groups and more
-/// than one thread. Results stay in group order, so the output does not depend on scheduling.
+/// Where detection work runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Threading {
+    /// Everything on the calling thread, for `-j 1`.
+    CallingThread,
+    /// Rayon's current pool: the global one, or the `-j` pool installed around detection.
+    Pool,
+}
+
+/// Candidate scans over fewer windows than this stay on one thread: splitting them costs more
+/// than it saves, and a small run should not start a thread pool.
+const PARALLEL_SCAN_MIN_WINDOWS: usize = 1 << 20;
+
+/// Detect each language group's duplicates, on up to `config.threads` threads: groups run in
+/// parallel, and so does each large group's candidate scan. Results stay in group order, so the
+/// output does not depend on scheduling.
 fn detect_groups(
     groups: &[Vec<FileTokenInput<'_>>],
     config: DuplicationConfig,
 ) -> Vec<Vec<DuplicateCluster>> {
-    let sequential = || {
-        groups
-            .iter()
-            .map(|group| detect_group(group, config))
-            .collect()
+    let detect_all = |threading: Threading| -> Vec<Vec<DuplicateCluster>> {
+        match threading {
+            Threading::Pool if groups.len() > 1 => groups
+                .par_iter()
+                .map(|group| detect_group(group, config, threading))
+                .collect(),
+            Threading::Pool | Threading::CallingThread => groups
+                .iter()
+                .map(|group| detect_group(group, config, threading))
+                .collect(),
+        }
     };
-    let parallel = || {
-        groups
-            .par_iter()
-            .map(|group| detect_group(group, config))
-            .collect()
-    };
-    if groups.len() < 2 {
-        return sequential();
-    }
     match config.threads {
-        None => parallel(),
+        None => detect_all(Threading::Pool),
         Some(threads) if threads.get() > 1 => rayon::ThreadPoolBuilder::new()
-            .num_threads(threads.get().min(groups.len()))
+            .num_threads(threads.get())
             .build()
-            .map_or_else(|_| sequential(), |pool| pool.install(parallel)),
-        Some(_) => sequential(),
+            .map_or_else(
+                |_| detect_all(Threading::CallingThread),
+                |pool| pool.install(|| detect_all(Threading::Pool)),
+            ),
+        Some(_) => detect_all(Threading::CallingThread),
     }
 }
 
 /// Detect duplicates among one language's files, sorted by path.
-fn detect_group(files: &[FileTokenInput<'_>], config: DuplicationConfig) -> Vec<DuplicateCluster> {
+fn detect_group(
+    files: &[FileTokenInput<'_>],
+    config: DuplicationConfig,
+    threading: Threading,
+) -> Vec<DuplicateCluster> {
     let mut clusters = Vec::new();
     let total_tokens: usize = files.iter().map(|f| f.tokens.len()).sum();
     if total_tokens < config.tokens.saturating_mul(config.occurrences) {
@@ -990,12 +1011,13 @@ fn detect_group(files: &[FileTokenInput<'_>], config: DuplicationConfig) -> Vec<
     }
     match config.normalization {
         TokenNormalization::Exact => {
-            let segments = collect_candidate_segments(files, &whole_files(files), config.tokens);
+            let segments =
+                collect_candidate_segments(files, &whole_files(files), config.tokens, threading);
             let mut pass = DetectionPass::new(MatchFilter::AnyMatch, &[], &mut clusters);
             detect_language_duplicates(files, &segments, config, &mut pass);
         }
         TokenNormalization::Normalized => {
-            detect_normalized_duplicates(files, config, &mut clusters);
+            detect_normalized_duplicates(files, config, threading, &mut clusters);
         }
     }
     clusters
@@ -1020,6 +1042,7 @@ fn collect_candidate_segments(
     files: &[FileTokenInput<'_>],
     regions: &[Segment],
     window: usize,
+    threading: Threading,
 ) -> Vec<Segment> {
     let total_windows: usize = regions
         .iter()
@@ -1056,36 +1079,66 @@ fn collect_candidate_segments(
         return Vec::new();
     }
 
-    let mut segments = Vec::new();
-    for &(file_idx, region_start, region_end) in regions {
-        let file = &files[file_idx as usize];
-        let mut active: Option<(usize, usize)> = None;
-        for_each_window_hash(
-            region_end - region_start,
-            |i| file.hash(region_start + i),
+    // The second pass only reads `dup`, so large scans split it across regions; collecting keeps
+    // region order either way.
+    let segments_in = |region: &Segment| {
+        let mut segments = Vec::new();
+        push_window_runs(
+            files,
+            *region,
             window,
             pow_base,
-            |offset, hash| {
-                if !dup.contains(hash) {
-                    return;
-                }
-                let pos = region_start + offset;
-                let end = pos + window;
-                match active {
-                    Some((start, cur_end)) if pos <= cur_end => active = Some((start, end)),
-                    Some((start, cur_end)) => {
-                        segments.push((file_idx, start, cur_end));
-                        active = Some((pos, end));
-                    }
-                    None => active = Some((pos, end)),
-                }
-            },
+            |hash| dup.contains(hash),
+            &mut segments,
         );
-        if let Some((start, end)) = active {
-            segments.push((file_idx, start, end));
+        segments
+    };
+    match threading {
+        Threading::Pool if total_windows >= PARALLEL_SCAN_MIN_WINDOWS => {
+            regions.par_iter().flat_map_iter(segments_in).collect()
+        }
+        Threading::Pool | Threading::CallingThread => {
+            regions.iter().flat_map(segments_in).collect()
         }
     }
-    segments
+}
+
+/// Push the runs of `region` covered by `window`-token windows whose hash `keep` accepts, merging
+/// windows that overlap or touch, in token order.
+fn push_window_runs(
+    files: &[FileTokenInput<'_>],
+    (file_idx, region_start, region_end): Segment,
+    window: usize,
+    pow_base: u64,
+    keep: impl Fn(u64) -> bool,
+    out: &mut Vec<Segment>,
+) {
+    let file = &files[file_idx as usize];
+    let mut active: Option<(usize, usize)> = None;
+    for_each_window_hash(
+        region_end - region_start,
+        |i| file.hash(region_start + i),
+        window,
+        pow_base,
+        |offset, hash| {
+            if !keep(hash) {
+                return;
+            }
+            let pos = region_start + offset;
+            let end = pos + window;
+            match active {
+                Some((start, cur_end)) if pos <= cur_end => active = Some((start, end)),
+                Some((start, cur_end)) => {
+                    out.push((file_idx, start, cur_end));
+                    active = Some((pos, end));
+                }
+                None => active = Some((pos, end)),
+            }
+        },
+    );
+    if let Some((start, end)) = active {
+        out.push((file_idx, start, end));
+    }
 }
 
 fn build_segmented_stream<'a>(
@@ -1152,28 +1205,77 @@ fn build_segmented_stream<'a>(
 fn detect_normalized_duplicates(
     files: &[FileTokenInput<'_>],
     config: DuplicationConfig,
+    threading: Threading,
     out: &mut Vec<DuplicateCluster>,
 ) {
     // A token's normalized hash depends only on what its verbatim hash covers, so identical code
     // is identical once normalized: every verbatim repeat lies inside a normalized candidate
     // segment, and the verbatim scan only needs to look there.
-    let normalized_segments = collect_candidate_segments(files, &whole_files(files), config.tokens);
+    let normalized_segments =
+        collect_candidate_segments(files, &whole_files(files), config.tokens, threading);
     let verbatim: Vec<FileTokenInput<'_>> = files.iter().map(|file| file.verbatim()).collect();
     let verbatim_segments =
-        collect_candidate_segments(&verbatim, &normalized_segments, config.tokens);
+        collect_candidate_segments(&verbatim, &normalized_segments, config.tokens, threading);
     let mut exact = DetectionPass::new(MatchFilter::AnyMatch, &[], out);
     detect_language_duplicates(&verbatim, &verbatim_segments, config, &mut exact);
     let reported = exact.reported;
 
-    // Every match lies within one segment, so a segment without a branch cannot yield one.
-    // Dropping them before the suffix array skips the imports and tables that dominate
-    // normalized repeats.
-    let mut branching_segments = normalized_segments;
-    branching_segments.retain(|&(file_idx, start, end)| {
-        files[file_idx as usize].has_branch_in(start, end - start)
-    });
+    let branching_segments = segments_reaching_branches(files, normalized_segments, config.tokens);
     let mut normalized = DetectionPass::new(MatchFilter::BranchingOnly, &reported, out);
     detect_language_duplicates(files, &branching_segments, config, &mut normalized);
+}
+
+/// Narrow the normalized segments to the parts that can hold a copy of a match containing a
+/// branch.
+///
+/// A segment with a branch stays whole. A branch-free segment keeps only its runs of windows that
+/// also occur in a segment with a branch: the same tokens parse without branch nodes inside a
+/// macro, so a copy of branching logic can sit in a segment with no branch of its own, but every
+/// window of that copy also occurs in a copy that has one. The rest, mostly imports and data
+/// tables, never reach the suffix array. False positives in the window filter only keep extra
+/// tokens, which cannot yield a match.
+fn segments_reaching_branches(
+    files: &[FileTokenInput<'_>],
+    segments: Vec<Segment>,
+    window: usize,
+) -> Vec<Segment> {
+    let has_branch = |&(file_idx, start, end): &Segment| {
+        files[file_idx as usize].has_branch_in(start, end - start)
+    };
+    let branching_windows: usize = segments
+        .iter()
+        .filter(|segment| has_branch(segment))
+        .map(|&(_, start, end)| (end - start).saturating_add(1).saturating_sub(window))
+        .sum();
+    if branching_windows == 0 {
+        return Vec::new();
+    }
+
+    let pow_base = wrapping_pow(ROLLING_BASE, window - 1);
+    let mut branching = BloomBits::with_bits(branching_windows.saturating_mul(8));
+    for &(file_idx, start, end) in segments.iter().filter(|segment| has_branch(segment)) {
+        let file = &files[file_idx as usize];
+        for_each_window_hash(
+            end - start,
+            |i| file.hash(start + i),
+            window,
+            pow_base,
+            |_, hash| {
+                branching.insert(hash);
+            },
+        );
+    }
+
+    let mut kept = Vec::with_capacity(segments.len());
+    for segment in segments {
+        if has_branch(&segment) {
+            kept.push(segment);
+        } else {
+            let reaches = |hash| branching.contains(hash);
+            push_window_runs(files, segment, window, pow_base, reaches, &mut kept);
+        }
+    }
+    kept
 }
 
 /// Which matches a detection pass reports.
@@ -1239,7 +1341,7 @@ fn detect_language_duplicates(
     // Drop `stream` before candidate collection/acceptance so peak memory stays minimal.
     drop(stream);
 
-    let mut candidates = collect_candidate_intervals(&lcp, &prev_diff, config.tokens);
+    let mut candidates = collect_candidate_intervals(&sa, &lcp, &prev_diff, config.tokens);
     drop(lcp);
     drop(prev_diff);
 
@@ -1251,6 +1353,7 @@ fn detect_language_duplicates(
         b.upper_bound_impact()
             .cmp(&a.upper_bound_impact())
             .then_with(|| b.len.cmp(&a.len))
+            .then_with(|| a.first.cmp(&b.first))
             .then_with(|| a.lo.cmp(&b.lo))
     });
 
@@ -1678,34 +1781,46 @@ fn build_prev_diff_prefix(stream: &[u32], sa: &[u32]) -> Vec<u32> {
 }
 
 fn collect_candidate_intervals(
+    sa: &[u32],
     lcp: &[u32],
     prev_diff: &[u32],
     min_tokens: usize,
 ) -> Vec<CandidateInterval> {
     let n = lcp.len();
-    let mut stack: Vec<(usize, usize)> = Vec::new();
+    // Each entry is an open interval's start, its LCP, and the smallest suffix position in the
+    // part of the interval not covered by the entry above it, so popping folds the minimum up.
+    let mut stack: Vec<(usize, usize, u32)> = Vec::new();
     let mut candidates = Vec::new();
 
     for i in 1..=n {
         let cur_lcp = lcp.get(i).copied().unwrap_or(0) as usize;
         let mut start = i - 1;
-        while let Some(&(lo, len)) = stack.last() {
+        let mut first = sa[i - 1];
+        while let Some(&(lo, len, part_first)) = stack.last() {
             if len <= cur_lcp {
                 break;
             }
             stack.pop();
+            first = first.min(part_first);
             let hi = i - 1;
             if len >= min_tokens && prev_diff[hi] > prev_diff[lo] {
                 candidates.push(CandidateInterval {
                     lo: u32::try_from(lo).unwrap_or(u32::MAX),
                     hi: u32::try_from(hi).unwrap_or(u32::MAX),
                     len: u32::try_from(len).unwrap_or(u32::MAX),
+                    first,
                 });
             }
             start = lo;
         }
-        if cur_lcp >= min_tokens && stack.last().is_none_or(|&(_, top_len)| top_len < cur_lcp) {
-            stack.push((start, cur_lcp));
+        if cur_lcp >= min_tokens
+            && stack
+                .last()
+                .is_none_or(|&(_, top_len, _)| top_len < cur_lcp)
+        {
+            stack.push((start, cur_lcp, first));
+        } else if let Some(top) = stack.last_mut() {
+            top.2 = top.2.min(first);
         }
     }
 
