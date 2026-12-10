@@ -31,8 +31,8 @@ fn pack_registry() -> LanguageRegistry {
     registry
 }
 
-// One walker thread: with one per core, peak memory depends on how many files are in flight at
-// once, which changes with scheduling and runner core count.
+// One thread, which walks on the calling thread in file-name order: with worker threads, peak
+// memory depends on scheduling, runner core count, and the filesystem's directory order.
 fn walk_options() -> WalkOptions {
     WalkOptions::new(HashSet::new()).with_threads(NonZeroUsize::MIN)
 }

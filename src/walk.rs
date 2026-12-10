@@ -5,6 +5,7 @@ use std::sync::Mutex;
 
 use camino::Utf8Path;
 use camino::Utf8PathBuf;
+use ignore::DirEntry;
 use ignore::WalkBuilder;
 use ignore::WalkState;
 use ignore::gitignore::Gitignore;
@@ -256,6 +257,40 @@ struct ThreadBatch<'a> {
     local_skipped: SkippedPackCounts,
 }
 
+impl<'a> ThreadBatch<'a> {
+    fn new(shared: &'a Mutex<WalkAccumulator>) -> Self {
+        Self {
+            shared,
+            local_results: Vec::new(),
+            local_skipped: SkippedPackCounts::default(),
+        }
+    }
+
+    /// Analyze one walk entry when it is a regular file with a UTF-8 path.
+    fn analyze_entry(
+        &mut self,
+        entry_result: Result<DirEntry, ignore::Error>,
+        root: &Utf8Path,
+        registry: &LanguageRegistry,
+        options: &WalkOptions,
+    ) {
+        let Ok(entry) = entry_result else {
+            return;
+        };
+        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+            return;
+        }
+        let Ok(disk_path) = Utf8PathBuf::from_path_buf(entry.into_path()) else {
+            return;
+        };
+        if let Some(res) =
+            try_analyze_file(root, &disk_path, registry, options, &mut self.local_skipped)
+        {
+            self.local_results.push(res);
+        }
+    }
+}
+
 impl Drop for ThreadBatch<'_> {
     fn drop(&mut self) {
         if !self.local_results.is_empty() || !self.local_skipped.0.is_empty() {
@@ -303,33 +338,21 @@ fn analyze_directory_parallel(
             !is_excluded(&excludes, &canonical_root.join(rel), kind)
         });
     }
-    let walker = builder.build_parallel();
+    // With one thread, walk on the calling thread in file-name order: a single spawned worker
+    // gains no parallelism, and its per-run thread setup and the filesystem's directory order
+    // make peak memory vary from run to run and machine to machine.
+    if options.threads() == Some(NonZeroUsize::MIN) {
+        let mut batch = ThreadBatch::new(collected);
+        for entry_result in builder.sort_by_file_name(Ord::cmp).build() {
+            batch.analyze_entry(entry_result, root, registry, options);
+        }
+        return Ok(());
+    }
 
-    walker.run(|| {
-        let mut batch = ThreadBatch {
-            shared: collected,
-            local_results: Vec::new(),
-            local_skipped: SkippedPackCounts::default(),
-        };
+    builder.build_parallel().run(|| {
+        let mut batch = ThreadBatch::new(collected);
         Box::new(move |entry_result| {
-            let Ok(entry) = entry_result else {
-                return WalkState::Continue;
-            };
-            if !entry.file_type().is_some_and(|ft| ft.is_file()) {
-                return WalkState::Continue;
-            }
-            let Ok(disk_path) = Utf8PathBuf::from_path_buf(entry.into_path()) else {
-                return WalkState::Continue;
-            };
-            if let Some(res) = try_analyze_file(
-                root,
-                &disk_path,
-                registry,
-                options,
-                &mut batch.local_skipped,
-            ) {
-                batch.local_results.push(res);
-            }
+            batch.analyze_entry(entry_result, root, registry, options);
             WalkState::Continue
         })
     });
