@@ -2,6 +2,14 @@
 
 Code complexity backpressure for coding agents and developers, modeled on Boundary's `baml codequality`. `bp` parses source files with [Tree-sitter](https://tree-sitter.github.io/tree-sitter/) and reports per-function cognitive complexity, cyclomatic complexity, nesting depth, NPath complexity, and exit count so agents can inspect hotspots (`file:line`) and check complexity deltas on their own diffs as they work.
 
+**Set it up:** paste this into Claude Code, Codex, Cursor, Amp, or any other coding agent, from your repository:
+
+```text
+Set up backpressure (bp) for me (open source, github.com/joshuadavidthomas/backpressure): read https://raw.githubusercontent.com/joshuadavidthomas/backpressure/main/SETUP.md and follow it.
+```
+
+Your agent installs `bp`, the language packs your code needs, and a skill that tells agents when to use `bp`. It offers to add a line to your `AGENTS.md` so it checks complexity after every edit, then shows you the five most complex functions in your repository.
+
 <!-- [[[cog
 # Sample output: `just cog` regenerates it, `just cog --check` verifies it.
 # Runs the built `bp` on the frozen benchmark fixtures so the samples change only
@@ -67,15 +75,15 @@ More detail: --files, --functions [PATHS...], --json, or bp diff [REF]
 
 ## Installation
 
-Building from source requires Rust Edition 2024 ([rust-toolchain.toml](rust-toolchain.toml) pins `1.99.1`). Installing language packs with `bp lang add` requires `git` and a C compiler (`cc`, `clang`, or `gcc`) on `PATH`.
+**Let your agent do it:** paste the prompt at the [top of this page](#backpressure-bp). Your agent follows [SETUP.md](SETUP.md), which also lists everything setup changes and how to undo it.
+
+**Or do it yourself:** building from source requires Rust Edition 2024 ([rust-toolchain.toml](rust-toolchain.toml) pins `1.99.1`). Installing language packs with `bp lang add` requires `git` and a C compiler (`cc`, `clang`, or `gcc`) on `PATH`.
 
 ```sh
 cargo install --git https://github.com/joshuadavidthomas/backpressure
 ```
 
-## Getting started
-
-`bp` ships with no bundled grammars; languages are installed separately as [language packs](#language-packs). Start by installing the packs for the languages you work in:
+`bp` ships with no bundled grammars; languages are installed separately as [language packs](#language-packs). Install the packs for the languages you work in:
 
 ```sh
 bp lang add rust typescript python
@@ -98,7 +106,19 @@ Install with:
 ```
 <!-- [[[end]]] -->
 
-Once your packs are installed, run `bp report` for a repository overview, `bp report --functions` to rank the worst functions, or `bp diff` to check your working-tree edits. Running `bp` with no arguments prints help.
+To let coding agents find `bp` in later sessions, install the [companion skill](skills/backpressure/SKILL.md) with the [skills CLI](https://github.com/vercel-labs/skills) (requires Node.js 22.20 or newer):
+
+```sh
+npx skills add joshuadavidthomas/backpressure --skill backpressure -g
+```
+
+## Usage
+
+`bp` is built for a coding agent's edit loop, and you can run the same commands yourself:
+
+1. Orient on a codebase or directory with `bp report` and `bp report --functions --top 20`.
+2. Make edits, then run `bp diff` (or `bp diff --json`) to see whether complexity increased on the functions you touched.
+3. Read high-scoring functions directly and simplify nesting or control flow where it makes the code clearer.
 
 <!-- [[[cog sample("report", "--functions", "--top", "5") ]]] -->
 ```sh
@@ -112,7 +132,15 @@ $ bp report --functions --top 5
 ```
 <!-- [[[end]]] -->
 
-## Usage
+The skill lets agents discover `bp`, but they use it more reliably when your instructions name it. To make step 2 a habit, add this line to your repository's `AGENTS.md` or `CLAUDE.md`:
+
+```markdown
+Run `bp diff` after editing code. When a function's complexity jumps, simplify it or tell me why the increase is worth it. `bp --help` explains the metrics.
+```
+
+`bp --help` carries the full triage workflow, metric definitions, and refactoring moves, so any agent with `bp` installed can discover them directly. Running `bp` with no arguments prints help.
+
+`bp` exits `0` whenever analysis succeeds. Metrics are advisory signals for deciding which functions to inspect; parsers and state machines often score high even when written cleanly, and splitting straightforward linear code into tiny wrappers to lower a number usually hurts readability.
 
 ### Drill into files or functions
 
@@ -140,18 +168,6 @@ bp diff --json           # structured JSON
 ### JSON and color output
 
 Pass `--json` to `bp report` (with or without `--files`/`--functions`) or `bp diff` for structured output. ANSI color defaults to `auto` (disabled when piped or when `NO_COLOR` is set) and can be controlled with `--color auto|always|never`.
-
-## Coding agents
-
-`bp` gives coding agents cheap, directional feedback inside an edit loop:
-
-1. Orient on a codebase or directory with `bp report` and `bp report --functions --top 20`.
-2. Make edits, then run `bp diff` (or `bp diff --json`) to see whether complexity increased on the functions you touched.
-3. Read high-scoring functions directly and simplify nesting or control flow where it makes the code clearer.
-
-`bp --help` carries the full triage workflow, metric definitions, and refactoring moves so any agent with `bp` installed can discover them directly; a lightweight companion skill that points to `bp --help` lives in [skills/backpressure/SKILL.md](skills/backpressure/SKILL.md).
-
-`bp` exits `0` whenever analysis succeeds. Metrics are advisory signals for deciding which functions to inspect; parsers and state machines often score high even when written cleanly, and splitting straightforward linear code into tiny wrappers to lower a number usually hurts readability.
 
 ## Language packs
 
