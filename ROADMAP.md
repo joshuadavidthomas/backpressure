@@ -5,7 +5,7 @@
 ## Shipped
 
 ### Core Engine & Language Packs
-- [x] Single-pass, grammar-agnostic CST metric engine (`cognitive`, `cyclomatic`, `nesting`, `BigUint` `npath`, `exits`, `lines`) and Tree-sitter leaf-token duplication detection, both repository-wide and for the duplicates a change introduces.
+- [x] Single-pass, grammar-agnostic CST metric engine (`cognitive`, `cyclomatic`, `nesting`, `BigUint` `npath`, `exits`, `lines`) and Tree-sitter leaf-token duplication detection, both repository-wide and for the duplicates a change introduces, with enclosing functions, previews, per-file roll-ups, and optional matching of renamed copies.
 - [x] All-packs architecture (`pack.toml` + `.scm` + Tree-sitter shared library with lazy loading & ABI validation): zero baked-in grammars in the `bp` binary, first-party packs in `langs/` (`rust`, `typescript`, `javascript`, `python`, `go`, `swift`, `c`, `cpp`, `ruby`, `zig`, `java`, `csharp`, `php`, `elixir`, `kotlin`, `bash`, `scala`, `haskell`, `julia`, `ocaml`, `lua`, `dart`, `baml`, `exact`), `bp lang add|list|remove|update|init|cache`, and scan-and-suggest first-run UX.
 - [x] Resilient pack storage & caching: per-pack/per-repo advisory locks, atomic installs with content-keyed `lib/<hash>/` paths, versioned `installed.toml` receipts, sanitized `git` invocations, and two-tier `git-v0` grammar cache (`bp lang cache clean|prune`).
 - [x] Parallel file discovery (`ignore` + `ThreadBatch`) with glob and exclude overrides, raw byte parsing (`bstr`), and colored `tabwriter` / `--json` output.

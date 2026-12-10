@@ -115,13 +115,13 @@ Views (default: the overview):
   --files       One row per file: the highest value of each metric among its functions, plus function and line counts.
   --functions   One row per function: every metric and its `file:line`.
   --metric M    One metric across all functions: percentiles from p50 to p99 and the maximum, how many functions fall in each of five bands (for cognitive: 0, 1-5, 6-15, 16-30, 31+), and the worst functions (default: 20).
-  --duplicates  Duplicate clusters: each repeated block's copy count, token count, and line span, followed by every location.
+  --duplicates  Duplicate clusters: each repeated block's copy count, token count, line span, and language, followed by every location and its enclosing function. --snippet adds the block's first 3 lines; --by-file shows one row per file instead: duplicated lines, total lines, their share, and cluster count.
 
-Rows sort by --sort, highest first, and --top N keeps the first N rows or clusters.
+Rows sort by --sort and duplicate clusters by --dupe-sort, highest first; --top N keeps the first N rows or clusters.
 
 Thresholds apply to --functions, --files, and --metric: --min-cognitive, --min-cyclomatic, --min-nesting, --min-exits, and --min-lines keep only functions at or above every threshold given, with --min-lines comparing function length. --files keeps files with at least one such function or, when --min-lines is the only threshold, files at least that many lines long. In the other views --min-lines sets the minimum line span of duplicate blocks.
 
-Duplicates are maximal runs of Tree-sitter leaf tokens, ignoring comments and whitespace, that occur at least twice and meet --min-tokens and --min-lines. A `[duplicates]` table in `.bp.toml` sets the defaults.
+Duplicates are maximal runs of Tree-sitter leaf tokens, ignoring comments and whitespace, that occur at least twice and meet --min-tokens and --min-lines. --normalized also matches copies that differ only in identifier names or literal values. A `[duplicates]` table in `.bp.toml` sets the defaults.
 
 PATHs default to the current directory. bp respects `.gitignore`, skips hidden directories, and skips `exclude` patterns from `.bp.toml` except for paths named on the command line.
 
@@ -134,6 +134,8 @@ Examples:
   bp report --metric cognitive
   bp report --files --lang rust
   bp report --duplicates --top 10
+  bp report --duplicates --snippet --dupe-sort lines
+  bp report --duplicates --by-file
   bp report -g 'src/**' --exclude 'src/generated/**'";
 
 const EXPLAIN_AFTER_LONG_HELP: &str = "\
@@ -159,12 +161,13 @@ Compares the working tree, including untracked files that are not ignored, again
 
 Output:
   A summary line of added, changed, and removed functions with the net change in cognitive and cyclomatic complexity, then one row per touched function sorted by --sort. Added functions show `+value`, removed functions `-value`, and changed functions `before->after (delta)`.
-  Duplicates introduced: clusters the change creates, whether the block repeats within changed files or copies code from files the change did not touch.
+  Duplicates introduced: clusters the change creates, whether the block repeats within changed files or copies code from files the change did not touch, listed as in `bp report --duplicates`. --snippet adds each block's first 3 lines, and --normalized also matches copies that differ only in identifier names or literal values.
 
 Examples:
   bp diff
   bp diff main --top 20
   bp diff main -- src
+  bp diff --normalized --snippet
   bp diff --json";
 
 #[derive(Debug, Parser)]
@@ -396,7 +399,7 @@ pub struct AnalysisArgs {
     #[arg(long, value_name = "N")]
     min_lines: Option<usize>,
 
-    /// Include a compact code preview under each duplicate cluster (`--duplicates` and `bp diff`).
+    /// Show the first 3 lines of each duplicated block under its cluster.
     #[arg(
         long,
         action = ArgAction::SetTrue,
@@ -405,7 +408,7 @@ pub struct AnalysisArgs {
     )]
     snippet: SnippetMode,
 
-    /// Normalize identifiers and literals to detect Type-2 (parameterized) clones (or `[duplicates].normalized`).
+    /// Also match duplicates that differ only in identifier names or literal values (default: `[duplicates].normalized`).
     #[arg(
         long,
         action = ArgAction::SetTrue,
