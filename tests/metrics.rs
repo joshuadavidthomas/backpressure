@@ -532,6 +532,37 @@ fn alpha(x: i32) -> i32 {
 }
 
 #[test]
+fn overview_groups_large_npath_average_like_max() {
+    // Ten sequential `if`s give 2^10 = 1,024 paths; with one function, avg == max.
+    let body = "if x > 0 { y += 1; }\n".repeat(10);
+    let source = format!("fn f(x: i32) -> i32 {{\nlet mut y = 0;\n{body}y\n}}\n");
+    let file = analyze("src/a.rs", "rust", &source);
+    let report = RepoReport::from_files(vec![file], TestInclusion::Exclude);
+    let mut out = Vec::new();
+    let options = RenderOptions::new(
+        ViewMode::Overview,
+        OutputFormat::Text,
+        MetricKind::Cognitive,
+        None,
+        TestInclusion::Exclude,
+    )
+    .with_color(ColorPreference::Never);
+    render(&report, options, &mut out).expect("render");
+    let text = String::from_utf8(out).expect("utf8");
+
+    let npath_row: Vec<&str> = text
+        .lines()
+        .find(|line| line.trim_start().starts_with("npath"))
+        .expect("npath row")
+        .split_whitespace()
+        .collect();
+    assert_eq!(
+        npath_row,
+        ["npath", "-", "1,024", "1,024", "f", "src/a.rs:1"]
+    );
+}
+
+#[test]
 fn non_utf8_source_bytes_parse_cleanly() {
     let spec = registry()
         .get(&LanguageSlug::new("python"))

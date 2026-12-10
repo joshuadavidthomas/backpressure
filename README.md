@@ -2,25 +2,68 @@
 
 Code complexity backpressure for coding agents and developers, modeled on Boundary's `baml codequality`. `bp` parses source files with [Tree-sitter](https://tree-sitter.github.io/tree-sitter/) and reports per-function cognitive complexity, cyclomatic complexity, nesting depth, NPath complexity, and exit count so agents can inspect hotspots (`file:line`) and check complexity deltas on their own diffs as they work.
 
+<!-- [[[cog
+# Sample output: `just cog` regenerates it, `just cog --check` verifies it.
+# Runs the built `bp` on the frozen benchmark fixtures so the samples change only
+# when metrics or rendering change.
+import os
+import subprocess
+
+root = os.getcwd()
+bp = os.path.join(root, "target", "debug", "bp")
+packs = os.environ.get("BP_LANGS_DIR") or os.path.join(root, "target", "test-langs")
+no_packs = os.path.join(root, "target", "cog", "no-packs")
+os.makedirs(no_packs, exist_ok=True)
+
+def sample(*args, langs=packs):
+    env = dict(
+        os.environ,
+        BP_LANGS_DIR=langs,
+        XDG_CONFIG_HOME=os.path.join(root, "target", "cog", "config"),
+    )
+    out = subprocess.run(
+        [bp, *args, "--color", "never"],
+        cwd=os.path.join(root, "benches", "fixtures", "tree"),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    cog.outl("```sh")
+    cog.outl("$ bp " + " ".join(args))
+    for line in out.splitlines():
+        cog.outl(line.rstrip())
+    cog.outl("```")
+
+sample("report")
+]]] -->
 ```sh
 $ bp report
 Overview
-  functions   479
-  files       23
-  lines       10,762
-  tests       30
-  test lines  1,435
+  functions   468
+  files       14
+  lines       10,699
+  tests       0
+  test lines  0
+
+  language    files  fns  lines  tests
+  Go          2      138  2,216  0
+  Python      2      81   2,104  0
+  Rust        3      117  2,147  0
+  Swift       3      68   2,195  0
+  TypeScript  4      64   2,037  0
 
 Complexity
-              total  avg  max    worst
-  cognitive   719    1.5  21     command_mode                 src/cli.rs:234
-  cyclomatic  1,232  2.6  20     from_name                    src/query.rs:40
-  nesting     -      0.6  4      render_available_pack_table  src/report.rs:262
-  npath       -      7.8  1,728  rm_rf_inner                  src/fs.rs:305
-  exits       607    1.3  9      rm_rf_inner                  src/fs.rs:305
+              total  avg      max         worst
+  cognitive   1,592  3.4      124         search   typescript/hono/trie-router-node.ts:84
+  cyclomatic  1,546  3.3      37          execute  go/cobra/command.go:905
+  nesting     -      1.0      7           search   typescript/hono/trie-router-node.ts:84
+  npath       -      141,448  66,060,288  execute  go/cobra/command.go:905
+  exits       746    1.6      16          execute  go/cobra/command.go:905
 
 More detail: --files, --functions [PATHS...], --json, or bp diff [REF]
 ```
+<!-- [[[end]]] -->
 
 ## Installation
 
@@ -40,27 +83,34 @@ bp lang add rust typescript python
 
 If you run `bp report` in a repository whose languages are not installed yet, it scans the directory and prints the `bp lang add` command for the file types it finds:
 
+<!-- [[[cog sample("report", langs=no_packs) ]]] -->
 ```sh
 $ bp report
 No language packs installed for files found in this directory:
-  rust        18 files  (.rs)
-  typescript  12 files  (.ts, .tsx)
+  typescript  4 files  (.ts)
+  rust        3 files  (.rs)
+  swift       3 files  (.swift)
+  go          2 files  (.go)
+  python      2 files  (.py)
 
 Install with:
-  bp lang add rust typescript
+  bp lang add typescript rust swift go python
 ```
+<!-- [[[end]]] -->
 
 Once your packs are installed, run `bp report` for a repository overview, `bp report --functions` to rank the worst functions, or `bp diff` to check your working-tree edits. Running `bp` with no arguments prints help.
 
+<!-- [[[cog sample("report", "--functions", "--top", "5") ]]] -->
 ```sh
 $ bp report --functions --top 5
-  cog  cyc  nest  npath  exits  lines  function               location
-  21   15   3     33     2      51     command_mode           src/cli.rs:234
-  15   11   2     216    3      41     collect                src/metrics.rs:667
-  13   12   2     300    1      78     collect_changed_files  src/diff.rs:383
-  13   14   2     12     1      71     execute_lang_command   src/main.rs:53
-  13   13   3     22     2      47     record_match           src/query.rs:191
+  cog  cyc  nest  npath       exits  lines  function          location
+  124  34   7     103,062     1      143    search            typescript/hono/trie-router-node.ts:84
+  60   37   3     66,060,288  16     141    execute           go/cobra/command.go:905
+  53   26   5     10,240      1      67     defaultUsageFunc  go/cobra/command.go:1974
+  40   21   4     1,071       3      69     _encode_files     python/requests/models.py:183
+  37   19   4     160         3      77     prepare_body      python/requests/models.py:576
 ```
+<!-- [[[end]]] -->
 
 ## Usage
 

@@ -17,6 +17,7 @@ in
     pkgs.git
     pkgs.just
     pkgs.prek
+    pkgs.uv
     pkgs.zizmor
   ];
 
@@ -31,6 +32,7 @@ in
     "$RUSTFMT" --version
     just --version
     prek --version
+    uv --version
     zizmor --version
   '';
 }

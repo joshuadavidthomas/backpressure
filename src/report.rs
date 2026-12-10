@@ -1013,10 +1013,9 @@ fn write_styled_fmt(
 fn write_avg(buf: &mut Buffer, value: f64) -> Result<(), Error> {
     if !value.is_finite() {
         buf.write_all(b"inf").map_err(Error::Write)?;
-    } else if value >= 1_000_000.0 {
-        write!(buf, "{value:.1e}").map_err(Error::Write)?;
     } else if value >= 100.0 {
-        write!(buf, "{value:.0}").map_err(Error::Write)?;
+        // Round, then group digits the same way as the `max` column.
+        write_big_decimal(buf, &format!("{value:.0}"))?;
     } else {
         write!(buf, "{value:.1}").map_err(Error::Write)?;
     }

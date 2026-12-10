@@ -25,6 +25,7 @@ Run `just` to list all recipes:
 | `just lint` | Run all `prek` hooks (`pre-commit-hooks`, `ast-grep-rules`, `zizmor`, `jactionlint`, `just --fmt --check`, `cargo fmt`, `cargo clippy`) |
 | `just bench` | Run `divan` CPU and allocation benchmarks (`pipeline` and `walk`) |
 | `just bp [ARGS...]` | Run `bp` directly via `cargo run` |
+| `just cog` | Regenerate the README's sample output with [cog](https://cog.readthedocs.io) (`just cog --check` verifies it; CI runs the check) |
 
 ## Code Conventions
 
