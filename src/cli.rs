@@ -12,6 +12,8 @@ use clap::builder::BoolishValueParser;
 use clap::builder::TypedValueParser;
 
 use crate::config::Config;
+use crate::dupes::DuplicateSort;
+use crate::dupes::TokenNormalization;
 use crate::error::Error;
 use crate::explain::ExplainOptions;
 use crate::metrics::MetricKind;
@@ -21,10 +23,12 @@ use crate::pack::PackSource;
 use crate::pack::install::CacheMaintenance;
 use crate::pack::install::ReinstallMode;
 use crate::report::ColorPreference;
+use crate::report::DuplicateLayout;
 use crate::report::MetricFilters;
 use crate::report::OutputFormat;
 use crate::report::PackListScope;
 use crate::report::RenderOptions;
+use crate::report::SnippetMode;
 use crate::report::ViewMode;
 use crate::walk::WalkOptions;
 
@@ -111,13 +115,13 @@ Views (default: the overview):
   --files       One row per file: the highest value of each metric among its functions, plus function and line counts.
   --functions   One row per function: every metric and its `file:line`.
   --metric M    One metric across all functions: percentiles from p50 to p99 and the maximum, how many functions fall in each of five bands (for cognitive: 0, 1-5, 6-15, 16-30, 31+), and the worst functions (default: 20).
-  --duplicates  Duplicate clusters: each repeated block's copy count, token count, and line span, followed by every location.
+  --duplicates  Duplicate clusters: each repeated block's copy count, token count, line span, and language, followed by every location and its enclosing function. --snippet adds the block's first 3 lines; --by-file shows one row per file instead: duplicated lines, total lines, their share, and cluster count.
 
-Rows sort by --sort, highest first, and --top N keeps the first N rows or clusters.
+Rows sort by --sort and duplicate clusters by --dupe-sort, highest first; --top N keeps the first N rows or clusters.
 
 Thresholds apply to --functions, --files, and --metric: --min-cognitive, --min-cyclomatic, --min-nesting, --min-exits, and --min-lines keep only functions at or above every threshold given, with --min-lines comparing function length. --files keeps files with at least one such function or, when --min-lines is the only threshold, files at least that many lines long. In the other views --min-lines sets the minimum line span of duplicate blocks.
 
-Duplicates are maximal runs of Tree-sitter leaf tokens, ignoring comments and whitespace, that occur at least twice and meet --min-tokens and --min-lines. A `[duplicates]` table in `.bp.toml` sets the defaults.
+Duplicates are maximal runs of Tree-sitter leaf tokens, ignoring comments and whitespace, that occur at least twice and meet --min-tokens and --min-lines. --normalized also matches copies that differ only in identifier names or literal values. A `[duplicates]` table in `.bp.toml` sets the defaults.
 
 PATHs default to the current directory. bp respects `.gitignore`, skips hidden directories, and skips `exclude` patterns from `.bp.toml` except for paths named on the command line.
 
@@ -130,6 +134,8 @@ Examples:
   bp report --metric cognitive
   bp report --files --lang rust
   bp report --duplicates --top 10
+  bp report --duplicates --snippet --dupe-sort lines
+  bp report --duplicates --by-file
   bp report -g 'src/**' --exclude 'src/generated/**'";
 
 const EXPLAIN_AFTER_LONG_HELP: &str = "\
@@ -155,12 +161,13 @@ Compares the working tree, including untracked files that are not ignored, again
 
 Output:
   A summary line of added, changed, and removed functions with the net change in cognitive and cyclomatic complexity, then one row per touched function sorted by --sort. Added functions show `+value`, removed functions `-value`, and changed functions `before->after (delta)`.
-  Duplicates introduced: clusters the change creates, whether the block repeats within changed files or copies code from files the change did not touch.
+  Duplicates introduced: clusters the change creates, whether the block repeats within changed files or copies code from files the change did not touch, listed as in `bp report --duplicates`. --snippet adds each block's first 3 lines, and --normalized also matches copies that differ only in identifier names or literal values.
 
 Examples:
   bp diff
   bp diff main --top 20
   bp diff main -- src
+  bp diff --normalized --snippet
   bp diff --json";
 
 #[derive(Debug, Parser)]
@@ -281,6 +288,26 @@ pub struct ReportArgs {
     #[arg(long, value_name = "N")]
     min_exits: Option<u64>,
 
+    /// Sort key for `--duplicates` clusters.
+    #[arg(
+        long,
+        value_enum,
+        value_name = "MODE",
+        requires = "duplicates",
+        default_value_t = DuplicateSortArg::Impact
+    )]
+    dupe_sort: DuplicateSortArg,
+
+    /// Roll up `--duplicates` into a per-file table sorted descending by duplicated lines.
+    #[arg(
+        long,
+        action = ArgAction::SetTrue,
+        overrides_with = "by_file",
+        requires = "duplicates",
+        value_parser = flag(DuplicateLayout::ByFile, DuplicateLayout::Clusters)
+    )]
+    by_file: DuplicateLayout,
+
     #[command(flatten)]
     analysis: AnalysisArgs,
 }
@@ -371,6 +398,24 @@ pub struct AnalysisArgs {
     /// Minimum line span for duplicate detection (default: 4, or `[duplicates].min_lines`).
     #[arg(long, value_name = "N")]
     min_lines: Option<usize>,
+
+    /// Show the first 3 lines of each duplicated block under its cluster.
+    #[arg(
+        long,
+        action = ArgAction::SetTrue,
+        overrides_with = "snippet",
+        value_parser = flag(SnippetMode::Preview, SnippetMode::Hidden)
+    )]
+    snippet: SnippetMode,
+
+    /// Also match duplicates that differ only in identifier names or literal values (default: `[duplicates].normalized`).
+    #[arg(
+        long,
+        action = ArgAction::SetTrue,
+        overrides_with = "normalized",
+        value_parser = flag(NormalizationFlag::Normalized, NormalizationFlag::Inherit)
+    )]
+    normalized: NormalizationFlag,
 
     /// Number of threads used to analyze files (default: chosen from available CPU cores).
     #[arg(short = 'j', long, value_name = "N")]
@@ -485,6 +530,36 @@ enum ListScope {
     Installed,
     Available,
     Active,
+}
+
+/// Whether `--normalized` was explicitly passed on the command line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NormalizationFlag {
+    Inherit,
+    Normalized,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum DuplicateSortArg {
+    /// Total duplicated tokens `(occurrences - 1) * tokens`.
+    Impact,
+    /// Token count per occurrence.
+    Tokens,
+    /// Line span per occurrence.
+    Lines,
+    /// Number of occurrences in the cluster.
+    Count,
+}
+
+impl From<DuplicateSortArg> for DuplicateSort {
+    fn from(arg: DuplicateSortArg) -> Self {
+        match arg {
+            DuplicateSortArg::Impact => Self::Impact,
+            DuplicateSortArg::Tokens => Self::Tokens,
+            DuplicateSortArg::Lines => Self::Lines,
+            DuplicateSortArg::Count => Self::Count,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -722,7 +797,9 @@ impl ReportArgs {
         let mut options = self
             .analysis
             .render_options(self.view(), color)
-            .with_filters(self.metric_filters());
+            .with_filters(self.metric_filters())
+            .with_duplicate_sort(self.dupe_sort.into())
+            .with_duplicate_layout(self.by_file);
         if let Some(depth) = self.depth {
             options = options.with_dir_depth(depth);
         }
@@ -843,6 +920,12 @@ impl AnalysisArgs {
         {
             duplication = duplication.with_min_lines(min_lines);
         }
+        match self.normalized {
+            NormalizationFlag::Inherit => {}
+            NormalizationFlag::Normalized => {
+                duplication = duplication.with_normalization(TokenNormalization::Normalized);
+            }
+        }
 
         let options = WalkOptions::new(selected)
             .with_globs(globs)
@@ -863,6 +946,8 @@ impl AnalysisArgs {
     /// Build output rendering options for `view`.
     #[must_use]
     pub fn render_options(&self, view: ViewMode, color: ColorPreference) -> RenderOptions {
-        RenderOptions::new(view, self.json, self.sort.into(), self.top).with_color(color)
+        RenderOptions::new(view, self.json, self.sort.into(), self.top)
+            .with_color(color)
+            .with_snippet(self.snippet)
     }
 }

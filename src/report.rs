@@ -1,6 +1,9 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::fs::File;
+use std::io::BufRead;
+use std::io::BufReader;
 use std::io::IsTerminal;
 use std::io::Write;
 use std::num::NonZeroUsize;
@@ -8,6 +11,7 @@ use std::num::NonZeroUsize;
 use camino::Utf8Component;
 use camino::Utf8Path;
 use num_bigint::BigUint;
+use rustc_hash::FxHashMap;
 use serde::Serialize;
 use tabwriter::TabWriter;
 use termcolor::Buffer;
@@ -20,6 +24,7 @@ use crate::diff::FunctionChange;
 use crate::diff::FunctionDiff;
 use crate::diff::MetricSnapshot;
 use crate::dupes::DuplicateCluster;
+use crate::dupes::DuplicateSort;
 use crate::error::Error;
 use crate::explain::Contributor;
 use crate::explain::FileExplanation;
@@ -35,6 +40,7 @@ use crate::metrics::UninstalledPackHint;
 use crate::metrics::nearest_rank;
 use crate::pack::Catalog;
 use crate::pack::PackEntryStatus;
+use crate::query::count_merged_rows;
 
 /// Default directory component depth for `bp report --dirs`.
 pub const DEFAULT_DIR_DEPTH: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1);
@@ -183,6 +189,20 @@ pub enum ColorPreference {
     Never,
 }
 
+/// Whether duplicate cluster listings include a lazily read code preview snippet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnippetMode {
+    Hidden,
+    Preview,
+}
+
+/// Layout for `bp report --duplicates` output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DuplicateLayout {
+    Clusters,
+    ByFile,
+}
+
 /// Resolved color state after inspecting TTY and `NO_COLOR`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ResolvedColor {
@@ -218,6 +238,9 @@ pub struct RenderOptions {
     color: ColorPreference,
     dir_depth: NonZeroUsize,
     filters: MetricFilters,
+    snippet: SnippetMode,
+    duplicate_sort: DuplicateSort,
+    duplicate_layout: DuplicateLayout,
 }
 
 impl RenderOptions {
@@ -236,6 +259,9 @@ impl RenderOptions {
             color: ColorPreference::Never,
             dir_depth: DEFAULT_DIR_DEPTH,
             filters: MetricFilters::new(),
+            snippet: SnippetMode::Hidden,
+            duplicate_sort: DuplicateSort::Impact,
+            duplicate_layout: DuplicateLayout::Clusters,
         }
     }
 
@@ -254,6 +280,24 @@ impl RenderOptions {
     #[must_use]
     pub const fn with_filters(mut self, filters: MetricFilters) -> Self {
         self.filters = filters;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_snippet(mut self, snippet: SnippetMode) -> Self {
+        self.snippet = snippet;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_duplicate_sort(mut self, duplicate_sort: DuplicateSort) -> Self {
+        self.duplicate_sort = duplicate_sort;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_duplicate_layout(mut self, duplicate_layout: DuplicateLayout) -> Self {
+        self.duplicate_layout = duplicate_layout;
         self
     }
 }
@@ -473,6 +517,8 @@ struct JsonEnvelope<'a> {
     duplicates: Option<Vec<&'a DuplicateCluster>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     metric: Option<JsonMetricView<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    duplicate_files: Option<Vec<DuplicateFileRow<'a>>>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     uninstalled_packs: &'a [UninstalledPackHint],
 }
@@ -555,6 +601,15 @@ struct JsonMetricView<'a> {
     functions: Vec<&'a FunctionMetrics>,
 }
 
+#[derive(Serialize)]
+struct DuplicateFileRow<'a> {
+    path: &'a Utf8Path,
+    duplicated_lines: usize,
+    lines: usize,
+    duplication_pct: f64,
+    clusters: usize,
+}
+
 fn render_json<W: Write>(
     report: &RepoReport,
     options: RenderOptions,
@@ -587,19 +642,25 @@ fn render_json<W: Write>(
         | ViewMode::Metric(_) => None,
     };
 
-    let duplicates = match options.view {
-        ViewMode::Duplicates => {
-            let mut list: Vec<&DuplicateCluster> = report.duplication().clusters().iter().collect();
+    let (duplicates, duplicate_files) = match (options.view, options.duplicate_layout) {
+        (ViewMode::Duplicates, DuplicateLayout::Clusters) => {
+            let mut list = report.duplication().sorted_clusters(options.duplicate_sort);
             if let Some(limit) = options.top {
                 list.truncate(limit);
             }
-            Some(list)
+            (Some(list), None)
         }
-        ViewMode::Overview
-        | ViewMode::Files
-        | ViewMode::Functions
-        | ViewMode::Dirs
-        | ViewMode::Metric(_) => None,
+        (ViewMode::Duplicates, DuplicateLayout::ByFile) => {
+            (None, Some(build_duplicate_file_rows(report, options.top)))
+        }
+        (
+            ViewMode::Overview
+            | ViewMode::Files
+            | ViewMode::Functions
+            | ViewMode::Dirs
+            | ViewMode::Metric(_),
+            DuplicateLayout::Clusters | DuplicateLayout::ByFile,
+        ) => (None, None),
     };
 
     let metric = match options.view {
@@ -637,6 +698,7 @@ fn render_json<W: Write>(
         dirs,
         duplicates,
         metric,
+        duplicate_files,
         uninstalled_packs: report.uninstalled_packs(),
     };
 
@@ -1058,20 +1120,171 @@ fn render_duplicates<W: Write>(
     color: ResolvedColor,
     writer: &mut W,
 ) -> Result<(), Error> {
-    let clusters = report.duplication().clusters();
-    if clusters.is_empty() {
+    if report.duplication().clusters().is_empty() {
         writeln!(writer, "No duplicate blocks found.").map_err(Error::Write)?;
         return Ok(());
     }
-    let slice = match options.top {
-        Some(limit) => &clusters[..limit.min(clusters.len())],
-        None => clusters,
-    };
-    render_duplicate_clusters(slice, color, writer)
+    match options.duplicate_layout {
+        DuplicateLayout::Clusters => {
+            let mut clusters = report.duplication().sorted_clusters(options.duplicate_sort);
+            if let Some(limit) = options.top {
+                clusters.truncate(limit);
+            }
+            render_duplicate_clusters(&clusters, options.snippet, None, color, writer)
+        }
+        DuplicateLayout::ByFile => {
+            let rows = build_duplicate_file_rows(report, options.top);
+            render_duplicate_files_table(&rows, color, writer)
+        }
+    }
+}
+
+fn render_duplicate_files_table<W: Write>(
+    rows: &[DuplicateFileRow<'_>],
+    color: ResolvedColor,
+    writer: &mut W,
+) -> Result<(), Error> {
+    let mut table = new_buffer(color);
+    write_dim(&mut table, "  duped lines\tlines\tdupe %\tclusters\tfile\n")?;
+    for row in rows {
+        write!(table, "  ").map_err(Error::Write)?;
+        write_commas_usize(&mut table, row.duplicated_lines)?;
+        write!(table, "\t").map_err(Error::Write)?;
+        write_commas_usize(&mut table, row.lines)?;
+        write!(table, "\t{:.1}%\t", row.duplication_pct).map_err(Error::Write)?;
+        write_commas_usize(&mut table, row.clusters)?;
+        writeln!(table, "\t{}", row.path).map_err(Error::Write)?;
+    }
+    flush_aligned_table(&table, writer)
+}
+
+#[derive(Default)]
+struct FileDupeAccum {
+    spans: Vec<(usize, usize)>,
+    clusters: usize,
+    last_cluster: Option<usize>,
+}
+
+fn build_duplicate_file_rows(report: &RepoReport, top: Option<usize>) -> Vec<DuplicateFileRow<'_>> {
+    let mut by_file: FxHashMap<&Utf8Path, FileDupeAccum> = FxHashMap::default();
+    for (cluster_idx, cluster) in report.duplication().clusters().iter().enumerate() {
+        for occ in cluster.occurrences() {
+            let entry = by_file.entry(occ.file()).or_default();
+            entry.spans.push((occ.start_line(), occ.end_line()));
+            if entry.last_cluster != Some(cluster_idx) {
+                entry.clusters += 1;
+                entry.last_cluster = Some(cluster_idx);
+            }
+        }
+    }
+
+    let file_metrics = report.file_metrics();
+    let mut rows: Vec<DuplicateFileRow<'_>> = by_file
+        .into_iter()
+        .map(|(path, mut acc)| {
+            let lines = file_metrics
+                .binary_search_by(|file| file.path().cmp(path))
+                .ok()
+                .map_or(0, |idx| file_metrics[idx].lines());
+            let raw_duped = count_merged_rows(&mut acc.spans);
+            let duplicated_lines = if lines > 0 {
+                raw_duped.min(lines)
+            } else {
+                raw_duped
+            };
+            let duplication_pct = if lines == 0 {
+                0.0
+            } else {
+                #[expect(
+                    clippy::cast_precision_loss,
+                    reason = "Duplication percentage only needs approximate floating-point precision."
+                )]
+                {
+                    (duplicated_lines as f64) * 100.0 / (lines as f64)
+                }
+            };
+            DuplicateFileRow {
+                path,
+                duplicated_lines,
+                lines,
+                duplication_pct,
+                clusters: acc.clusters,
+            }
+        })
+        .collect();
+
+    rows.sort_by(|a, b| {
+        b.duplicated_lines
+            .cmp(&a.duplicated_lines)
+            .then_with(|| b.clusters.cmp(&a.clusters))
+            .then_with(|| a.path.cmp(b.path))
+    });
+
+    if let Some(limit) = top {
+        rows.truncate(limit);
+    }
+
+    rows
+}
+
+const MAX_SNIPPET_LINES: usize = 3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SnippetTruncation {
+    Complete,
+    Truncated,
+}
+
+struct SnippetPreview {
+    lines: Vec<String>,
+    truncation: SnippetTruncation,
+}
+
+fn read_snippet_preview(
+    path: &Utf8Path,
+    start_line: usize,
+    end_line: usize,
+) -> Option<SnippetPreview> {
+    if start_line == 0 || end_line < start_line {
+        return None;
+    }
+    let file = File::open(path.as_std_path()).ok()?;
+    let mut reader = BufReader::new(file);
+    let mut raw = Vec::new();
+    let mut line_no = 0usize;
+    let mut lines = Vec::with_capacity(MAX_SNIPPET_LINES);
+    let mut truncation = SnippetTruncation::Complete;
+
+    while line_no < end_line {
+        raw.clear();
+        let read = reader.read_until(b'\n', &mut raw).ok()?;
+        if read == 0 {
+            break;
+        }
+        line_no += 1;
+        if line_no < start_line {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&raw);
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if lines.len() < MAX_SNIPPET_LINES {
+            lines.push(trimmed.to_owned());
+        } else {
+            truncation = SnippetTruncation::Truncated;
+            break;
+        }
+    }
+
+    (!lines.is_empty()).then_some(SnippetPreview { lines, truncation })
 }
 
 fn render_duplicate_clusters<W: Write>(
-    clusters: &[DuplicateCluster],
+    clusters: &[&DuplicateCluster],
+    snippet: SnippetMode,
+    base_dir: Option<&Utf8Path>,
     color: ResolvedColor,
     writer: &mut W,
 ) -> Result<(), Error> {
@@ -1080,26 +1293,12 @@ fn render_duplicate_clusters<W: Write>(
         if idx > 0 {
             writeln!(buf).map_err(Error::Write)?;
         }
-        let line_noun = if cluster.lines() == 1 {
-            "line"
-        } else {
-            "lines"
-        };
-        write!(buf, "  ").map_err(Error::Write)?;
-        write_cyan(&mut buf, &format!("{}x", cluster.occurrences().len()))?;
-        write!(buf, "  ").map_err(Error::Write)?;
-        write_commas_usize(&mut buf, cluster.tokens())?;
-        write!(buf, " tokens  ").map_err(Error::Write)?;
-        write_commas_usize(&mut buf, cluster.lines())?;
-        write!(buf, " {line_noun}  ").map_err(Error::Write)?;
-        write_dim(&mut buf, &format!("({})\n", cluster.language_display()))?;
-
+        write_cluster_header(&mut buf, cluster)?;
+        if snippet == SnippetMode::Preview {
+            write_cluster_snippet(&mut buf, cluster, base_dir)?;
+        }
         for occ in cluster.occurrences() {
-            write!(buf, "      ").map_err(Error::Write)?;
-            write_dim(
-                &mut buf,
-                &format!("{}:{}-{}\n", occ.file(), occ.start_line(), occ.end_line()),
-            )?;
+            write_cluster_occurrence(&mut buf, occ)?;
         }
     }
     writer.write_all(buf.as_slice()).map_err(Error::Write)
@@ -1119,6 +1318,66 @@ fn filtered_sorted_functions(
         funcs.truncate(limit);
     }
     funcs
+}
+
+fn write_cluster_header(buf: &mut Buffer, cluster: &DuplicateCluster) -> Result<(), Error> {
+    let line_noun = if cluster.lines() == 1 {
+        "line"
+    } else {
+        "lines"
+    };
+    write!(buf, "  ").map_err(Error::Write)?;
+    write_cyan(buf, &format!("{}x", cluster.occurrences().len()))?;
+    write!(buf, "  ").map_err(Error::Write)?;
+    write_commas_usize(buf, cluster.tokens())?;
+    write!(buf, " tokens  ").map_err(Error::Write)?;
+    write_commas_usize(buf, cluster.lines())?;
+    write!(buf, " {line_noun}  ").map_err(Error::Write)?;
+    write_dim(buf, &format!("({})\n", cluster.language_display()))
+}
+
+fn write_cluster_snippet(
+    buf: &mut Buffer,
+    cluster: &DuplicateCluster,
+    base_dir: Option<&Utf8Path>,
+) -> Result<(), Error> {
+    let Some(first) = cluster.occurrences().first() else {
+        return Ok(());
+    };
+    let disk_path = match base_dir {
+        Some(root) => root.join(first.file()),
+        None => first.file().to_owned(),
+    };
+    let Some(preview) = read_snippet_preview(&disk_path, first.start_line(), first.end_line())
+    else {
+        return Ok(());
+    };
+    for line in &preview.lines {
+        write!(buf, "      ").map_err(Error::Write)?;
+        write_dim(buf, "| ")?;
+        writeln!(buf, "{line}").map_err(Error::Write)?;
+    }
+    if preview.truncation == SnippetTruncation::Truncated {
+        write!(buf, "      ").map_err(Error::Write)?;
+        write_dim(buf, "| ...\n")?;
+    }
+    Ok(())
+}
+
+fn write_cluster_occurrence(
+    buf: &mut Buffer,
+    occ: &crate::dupes::DuplicateOccurrence,
+) -> Result<(), Error> {
+    write!(buf, "      ").map_err(Error::Write)?;
+    write_dim(
+        buf,
+        &format!("{}:{}-{}", occ.file(), occ.start_line(), occ.end_line()),
+    )?;
+    if let Some(func) = occ.function() {
+        write!(buf, "  ").map_err(Error::Write)?;
+        write_cyan(buf, &format!("({func})"))?;
+    }
+    writeln!(buf).map_err(Error::Write)
 }
 
 fn build_file_rows(report: &RepoReport, options: RenderOptions) -> Vec<FileRow<'_>> {
@@ -1524,14 +1783,7 @@ fn render_diff_text<W: Write>(
         } else {
             DiffSectionPosition::Standalone
         };
-        render_diff_duplicates(
-            report.base_ref(),
-            dupes,
-            position,
-            options.top,
-            color,
-            writer,
-        )?;
+        render_diff_duplicates(report, dupes, position, options, color, writer)?;
     }
 
     Ok(())
@@ -1605,10 +1857,10 @@ enum DiffSectionPosition {
 }
 
 fn render_diff_duplicates<W: Write>(
-    base_ref: &str,
+    report: &DiffReport,
     dupes: &[DuplicateCluster],
     position: DiffSectionPosition,
-    top: Option<usize>,
+    options: RenderOptions,
     color: ResolvedColor,
     writer: &mut W,
 ) -> Result<(), Error> {
@@ -1617,7 +1869,7 @@ fn render_diff_duplicates<W: Write>(
         DiffSectionPosition::Standalone => {
             write_heading_fmt(
                 &mut heading,
-                format_args!("Diff vs {base_ref} — Duplicates introduced\n"),
+                format_args!("Diff vs {} — Duplicates introduced\n", report.base_ref()),
             )?;
         }
         DiffSectionPosition::AfterFunctions => {
@@ -1626,11 +1878,18 @@ fn render_diff_duplicates<W: Write>(
         }
     }
     writer.write_all(heading.as_slice()).map_err(Error::Write)?;
-    let slice = match top {
+    let slice = match options.top {
         Some(limit) => &dupes[..limit.min(dupes.len())],
         None => dupes,
     };
-    render_duplicate_clusters(slice, color, writer)
+    let refs: Vec<&DuplicateCluster> = slice.iter().collect();
+    render_duplicate_clusters(
+        &refs,
+        options.snippet,
+        Some(report.repo_root()),
+        color,
+        writer,
+    )
 }
 
 fn write_diff_row(table: &mut Buffer, diff: &FunctionDiff) -> Result<(), Error> {

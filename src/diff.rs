@@ -24,6 +24,7 @@ use crate::dupes::DuplicationMode;
 use crate::dupes::FileTokenInput;
 use crate::dupes::LineRange;
 use crate::dupes::SourceToken;
+use crate::dupes::TokenNormalization;
 use crate::dupes::detect_duplicates;
 use crate::dupes::filter_diff_duplicates;
 use crate::error::Error;
@@ -35,6 +36,7 @@ use crate::metrics::MetricKind;
 use crate::metrics::TokenExtraction;
 use crate::metrics::analyze_bytes_with_tokens;
 use crate::metrics::extract_file_tokens;
+use crate::metrics::find_enclosing_function;
 use crate::metrics::serialize_npath;
 use crate::walk::PathKind;
 use crate::walk::WalkOptions;
@@ -315,6 +317,8 @@ impl DiffSummary {
 #[derive(Debug, Clone, Serialize)]
 pub struct DiffReport {
     base_ref: String,
+    #[serde(skip)]
+    repo_root: Utf8PathBuf,
     summary: DiffSummary,
     functions: Vec<FunctionDiff>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -325,6 +329,11 @@ impl DiffReport {
     #[must_use]
     pub fn base_ref(&self) -> &str {
         &self.base_ref
+    }
+
+    #[must_use]
+    pub fn repo_root(&self) -> &Utf8Path {
+        &self.repo_root
     }
 
     #[must_use]
@@ -381,7 +390,7 @@ pub fn analyze_diff(
     let changed_files = collect_changed_files(&repo_root, base_ref, &pathspecs, registry, options)?;
 
     let token_extraction = match options.duplication_mode() {
-        DuplicationMode::Enabled(_) => TokenExtraction::Collect,
+        DuplicationMode::Enabled(config) => TokenExtraction::Collect(config.normalization()),
         DuplicationMode::Disabled => TokenExtraction::Skip,
     };
     let diff_files = || -> Result<Vec<FileDiffResult>, Error> {
@@ -444,6 +453,7 @@ pub fn analyze_diff(
     let summary = summarize_diffs(files_with_changes, &all_diffs);
     Ok(DiffReport {
         base_ref: base_ref.to_owned(),
+        repo_root,
         summary,
         functions: all_diffs,
         duplicates,
@@ -713,6 +723,7 @@ fn compute_diff_duplicates(
         registry,
         options,
         &window_filter,
+        config.normalization(),
     )?;
     let untouched_lines: usize = untouched.iter().map(UntouchedFileTokens::max_line).sum();
 
@@ -730,11 +741,57 @@ fn compute_diff_duplicates(
     before_inputs.extend(untouched.iter().map(UntouchedFileTokens::as_input));
 
     let before_dupes = detect_duplicates(&before_inputs, before_lines + untouched_lines, config);
-    Ok(filter_diff_duplicates(
-        &before_dupes,
-        &after_dupes,
-        &changed_lines,
-    ))
+    let mut introduced = filter_diff_duplicates(&before_dupes, &after_dupes, &changed_lines);
+    attach_diff_duplicate_functions(&mut introduced, after_files, repo_root, registry);
+    Ok(introduced)
+}
+
+fn attach_diff_duplicate_functions(
+    clusters: &mut [DuplicateCluster],
+    after_files: &[FileMetrics],
+    repo_root: &Utf8Path,
+    registry: &LanguageRegistry,
+) {
+    if clusters.is_empty() {
+        return;
+    }
+    let after_by_path: FxHashMap<&Utf8Path, &[FunctionMetrics]> = after_files
+        .iter()
+        .map(|file| (file.path(), file.functions()))
+        .collect();
+    let mut untouched_cache: FxHashMap<Utf8PathBuf, Vec<FunctionMetrics>> = FxHashMap::default();
+
+    let mut resolve = |path: &Utf8Path, start_line: usize| -> Option<String> {
+        if let Some(funcs) = after_by_path.get(path) {
+            return find_enclosing_function(funcs, start_line).map(str::to_owned);
+        }
+        let funcs = untouched_cache
+            .entry(path.to_owned())
+            .or_insert_with(|| load_untouched_functions(repo_root, path, registry));
+        find_enclosing_function(funcs, start_line).map(str::to_owned)
+    };
+
+    for cluster in clusters {
+        cluster.attach_functions(&mut resolve);
+    }
+}
+
+fn load_untouched_functions(
+    repo_root: &Utf8Path,
+    rel_path: &Utf8Path,
+    registry: &LanguageRegistry,
+) -> Vec<FunctionMetrics> {
+    let Some(spec) = registry.for_path(rel_path) else {
+        return Vec::new();
+    };
+    let disk_path = repo_root.join(rel_path);
+    let Ok(bytes) = std::fs::read(&disk_path) else {
+        return Vec::new();
+    };
+    match analyze_bytes_with_tokens(rel_path, spec, &bytes, TokenExtraction::Skip) {
+        Ok(metrics) => metrics.functions().to_vec(),
+        Err(_) => Vec::new(),
+    }
 }
 
 /// Walk untouched repository files in matching languages in parallel, keeping only those with at
@@ -745,6 +802,7 @@ fn collect_matching_untouched_files(
     registry: &LanguageRegistry,
     options: &WalkOptions,
     window_filter: &DiffWindowFilter,
+    normalization: TokenNormalization,
 ) -> Result<Vec<UntouchedFileTokens>, Error> {
     let changed_paths: FxHashSet<&Utf8Path> = changed_files
         .iter()
@@ -767,6 +825,7 @@ fn collect_matching_untouched_files(
                 registry,
                 options,
                 window_filter,
+                normalization,
             ) {
                 batch.local.push(res);
             }
@@ -829,6 +888,7 @@ fn try_scan_untouched_entry(
     registry: &LanguageRegistry,
     options: &WalkOptions,
     window_filter: &DiffWindowFilter,
+    normalization: TokenNormalization,
 ) -> Option<Result<UntouchedFileTokens, Error>> {
     let entry = entry_result.ok()?;
     if !entry.file_type().is_some_and(|ft| ft.is_file()) {
@@ -845,7 +905,7 @@ fn try_scan_untouched_entry(
     if !options.allows_slug(spec.slug()) || !window_filter.wants_language(spec.slug().as_str()) {
         return None;
     }
-    match scan_untouched_file(&disk_path, rel_path, spec, window_filter) {
+    match scan_untouched_file(&disk_path, rel_path, spec, window_filter, normalization) {
         Ok(Some(file_tokens)) => Some(Ok(file_tokens)),
         Ok(None) => None,
         Err(err) => Some(Err(err)),
@@ -874,12 +934,13 @@ fn scan_untouched_file(
     rel_path: &Utf8Path,
     spec: &LanguageSpec,
     window_filter: &DiffWindowFilter,
+    normalization: TokenNormalization,
 ) -> Result<Option<UntouchedFileTokens>, Error> {
     let bytes = std::fs::read(disk_path).map_err(|err| Error::ReadFile {
         path: rel_path.to_owned(),
         source: err,
     })?;
-    let tokens = extract_file_tokens(rel_path, spec, &bytes)?;
+    let tokens = extract_file_tokens(rel_path, spec, &bytes, normalization)?;
     if !window_filter.matches_tokens(spec.slug().as_str(), &tokens) {
         return Ok(None);
     }

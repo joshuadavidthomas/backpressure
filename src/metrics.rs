@@ -16,6 +16,7 @@ use crate::dupes::DuplicationMode;
 use crate::dupes::DuplicationReport;
 use crate::dupes::FileTokenInput;
 use crate::dupes::SourceToken;
+use crate::dupes::TokenNormalization;
 use crate::dupes::detect_duplicates;
 use crate::dupes::extract_tokens;
 use crate::error::Error;
@@ -39,7 +40,7 @@ thread_local! {
 /// Whether single-file analysis also extracts leaf tokens for duplication detection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenExtraction {
-    Collect,
+    Collect(TokenNormalization),
     Skip,
 }
 
@@ -486,7 +487,17 @@ impl RepoReport {
             DuplicationMode::Enabled(config) => {
                 let token_inputs: Vec<FileTokenInput<'_>> =
                     file_metrics.iter().map(FileMetrics::token_input).collect();
-                detect_duplicates(&token_inputs, total_lines, config)
+                let mut report = detect_duplicates(&token_inputs, total_lines, config);
+                report.attach_functions(|path, start_line| {
+                    file_metrics
+                        .binary_search_by(|file| file.path().cmp(path))
+                        .ok()
+                        .and_then(|idx| {
+                            find_enclosing_function(file_metrics[idx].functions(), start_line)
+                        })
+                        .map(str::to_owned)
+                });
+                report
             }
             DuplicationMode::Disabled => DuplicationReport::default(),
         };
@@ -624,6 +635,27 @@ impl RepoReport {
     }
 }
 
+/// Return the name of the innermost function in `functions` whose 1-indexed span covers `line`.
+pub(crate) fn find_enclosing_function(functions: &[FunctionMetrics], line: usize) -> Option<&str> {
+    let mut best: Option<&FunctionMetrics> = None;
+    for func in functions {
+        if func.line() <= line && line <= func.end_line() {
+            let span = func.end_line().saturating_sub(func.line());
+            let is_better = match best {
+                None => true,
+                Some(current) => {
+                    let cur_span = current.end_line().saturating_sub(current.line());
+                    span < cur_span || (span == cur_span && func.line() > current.line())
+                }
+            };
+            if is_better {
+                best = Some(func);
+            }
+        }
+    }
+    best.map(FunctionMetrics::name)
+}
+
 /// Analyze a UTF-8 source string for a known path and language specification.
 pub fn analyze_source(
     path: &Utf8Path,
@@ -642,7 +674,12 @@ pub fn analyze_bytes(
     spec: &LanguageSpec,
     source: &[u8],
 ) -> Result<FileMetrics, Error> {
-    analyze_bytes_with_tokens(path, spec, source, TokenExtraction::Collect)
+    analyze_bytes_with_tokens(
+        path,
+        spec,
+        source,
+        TokenExtraction::Collect(TokenNormalization::Exact),
+    )
 }
 
 /// Analyze raw source bytes, optionally skipping leaf-token extraction when duplication is disabled.
@@ -658,7 +695,9 @@ pub fn analyze_bytes_with_tokens(
     let index = QueryIndex::build(compiled, &tree, source);
     let line_stats = count_lines(source, index.comment_line_count());
     let tokens = match token_extraction {
-        TokenExtraction::Collect => extract_tokens(&tree, source, &index),
+        TokenExtraction::Collect(normalization) => {
+            extract_tokens(&tree, source, &index, normalization)
+        }
         TokenExtraction::Skip => Vec::new(),
     };
     let shared_path: Arc<Utf8Path> = Arc::from(path);
@@ -694,11 +733,12 @@ pub fn extract_file_tokens(
     path: &Utf8Path,
     spec: &LanguageSpec,
     source: &[u8],
+    normalization: TokenNormalization,
 ) -> Result<Vec<SourceToken>, Error> {
     let compiled = spec.compiled()?;
     let tree = parse_with_cached_parser(path, spec, compiled, source)?;
     let index = QueryIndex::comments_only(compiled, &tree, source);
-    Ok(extract_tokens(&tree, source, &index))
+    Ok(extract_tokens(&tree, source, &index, normalization))
 }
 
 pub(crate) fn parse_with_cached_parser(
