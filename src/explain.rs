@@ -17,6 +17,7 @@ use crate::metrics::FlowScore;
 use crate::metrics::FlowSink;
 use crate::metrics::FunctionMetrics;
 use crate::metrics::MetricKind;
+use crate::metrics::collect_function_nodes;
 use crate::metrics::finish_function_metrics;
 use crate::metrics::parse_with_cached_parser;
 use crate::metrics::walk_function_flow;
@@ -396,8 +397,7 @@ pub fn explain_bytes_for_target(
         source_lines: &source_lines,
     };
 
-    let mut nodes = Vec::new();
-    collect_function_nodes(tree.root_node(), env.index, &mut nodes);
+    let nodes = collect_function_nodes(tree.root_node(), env.index);
 
     let functions = match target {
         ExplainTarget::File { .. } => collect_file_explanations(nodes, &env, function_filter)?,
@@ -508,28 +508,6 @@ fn collect_line_explanation(
     }
 
     Ok(vec![explain_function(node, name, env)])
-}
-
-fn collect_function_nodes<'tree, 'idx>(
-    node: Node<'tree>,
-    index: &'idx QueryIndex,
-    out: &mut Vec<(Node<'tree>, &'idx str)>,
-) {
-    if !index.has_decl_in(node.start_byte(), node.end_byte()) {
-        return;
-    }
-
-    if let Some(name) = index.function_name(node) {
-        out.push((node, name));
-    }
-
-    if node.named_child_count() == 0 {
-        return;
-    }
-    let mut cursor = node.walk();
-    for child in node.named_children(&mut cursor) {
-        collect_function_nodes(child, index, out);
-    }
 }
 
 impl ContributorKind {
