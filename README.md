@@ -16,7 +16,8 @@ Tests and type checkers tell a coding agent whether its code works, so it keeps 
 
 - **A map of where complexity lives.** `bp report` scores every function on cognitive complexity, cyclomatic complexity, nesting depth, NPath complexity, and exit count, points at the worst ones by `file:line`, and rolls the scores up by directory or file.
 - **Why a function scores high.** `bp explain` attributes a function's score to the lines that drive it, so you know which branch or loop to untangle first.
-- **Feedback on every edit.** `bp diff` compares your changes against git and shows which of the functions you touched became more complex, so an agent catches a tangled change before you have to.
+- **Feedback on every edit.** `bp diff` shows which functions became more complex in your uncommitted work, a commit range, or everything a branch changed since it left `main`, so an agent catches a tangled change before you have to.
+- **Complexity that keeps changing.** `bp hotspots` weights each file's complexity by how often git history shows it changing, so attention goes to tangled code that people keep touching.
 - **Copy-paste detection.** `bp` finds code blocks repeated across files, ignoring comments and whitespace, and flags duplicates a change introduces, including code copied from files the change did not touch, and can also match copies that only renamed variables or changed literal values.
 - **Any Tree-sitter language.** 24 official [language packs](#language-packs) cover languages from Rust and Python to Swift and Zig, and a pack for a new language is a manifest plus a `.scm` query over its Tree-sitter grammar.
 - **Advice, not a gate.** `bp` exits `0` whenever analysis succeeds. The numbers tell you which functions to read, not what to change.

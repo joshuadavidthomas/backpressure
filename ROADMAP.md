@@ -12,7 +12,8 @@
 - [x] Progressive-disclosure CLI: a compact `bp report` overview that drills down to directories, files, functions, one metric's distribution, or duplicate clusters, with help that explains every view and its output.
 
 ### Workflow & Extensibility
-- [x] Git diff mode (`bp diff`) reporting per-function before/after deltas for added, changed, and removed functions plus newly introduced duplicate clusters.
+- [x] Git diff mode (`bp diff`) reporting per-function before/after deltas for added, changed, and removed functions plus newly introduced duplicate clusters, for uncommitted work or commit ranges.
+- [x] Churn-weighted hotspots (`bp hotspots`) ranking files by recent commit count times their worst function's cognitive complexity.
 - [x] Line-by-line attribution (`bp explain`) of each function's cognitive and cyclomatic complexity, nesting, and exits.
 - [x] Dynamic language plugins via layered `.bp.toml` / `~/.config/backpressure/config.toml` (`libloading` shared library + `.scm` query), verified on external grammars (`langs/exact/`).
 - [x] Companion coding-agent skill in `skills/backpressure/SKILL.md`.

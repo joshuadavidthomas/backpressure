@@ -19,6 +19,7 @@ Rust Edition 2024 CLI providing Tree-sitter-backed, language-agnostic code quali
 - `src/metrics.rs`: 100% grammar-agnostic single-pass CST metric engine (`cognitive`, `cyclomatic`, `nesting`, `BigUint` `npath`, `exits`).
 - `src/explain.rs`: per-function line-by-line complexity attribution engine powering `bp explain <FILE>` and `bp explain <FILE>:<LINE>`.
 - `src/dupes.rs` + `src/dupes/sais.rs`: language-agnostic Tree-sitter leaf-token duplication engine (rolling-hash Bloom pre-filter + SA-IS suffix array + Kasai LCP maximal repeats, diff-aware filtering against changed and untouched repo files).
+- `src/diff.rs` + `src/churn.rs` + `src/git.rs`: git-backed complexity/duplication diffs (working tree vs `REF`, two-dot `BASE..HEAD`, three-dot merge-base `BASE...HEAD`) and churn-weighted hotspot ranking (`bp hotspots`, `commits * max_cognitive`).
 - Follow strict Clippy (`clippy.toml` + `[lints.clippy]`) and `ast-grep-rules` (prefer enums over `bool` fields/params, `thiserror` error enums, private struct fields, no `mod.rs` files).
 
 ## Documentation

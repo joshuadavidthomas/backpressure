@@ -2,17 +2,18 @@ use std::io::BufWriter;
 use std::io::Write;
 use std::process::ExitCode;
 
-use backpressure::cli::AnalysisArgs;
+use backpressure::churn::analyze_hotspots;
 use backpressure::cli::Cli;
 use backpressure::cli::CommandMode;
 use backpressure::cli::DiffArgs;
 use backpressure::cli::ExplainArgs;
+use backpressure::cli::HotspotsArgs;
 use backpressure::cli::LangCommand;
 use backpressure::cli::ReportArgs;
 use backpressure::cli::SkillCommand;
 use backpressure::config::Config;
 use backpressure::config::load_config;
-use backpressure::diff::analyze_diff;
+use backpressure::diff::analyze_diff_spec;
 use backpressure::error::Error;
 use backpressure::error::InvalidPackNameReason;
 use backpressure::explain::ExplainTarget;
@@ -33,6 +34,7 @@ use backpressure::report::ViewMode;
 use backpressure::report::render;
 use backpressure::report::render_diff;
 use backpressure::report::render_explain;
+use backpressure::report::render_hotspots;
 use backpressure::report::render_languages;
 use backpressure::report::render_pack_list;
 use backpressure::skill::SKILL_MD;
@@ -55,6 +57,7 @@ fn main() -> ExitCode {
         CommandMode::Skill(cmd) => run_skill(cmd, &mut writer),
         CommandMode::Diff(args) => run_diff(args, color, &mut writer),
         CommandMode::Explain(args) => run_explain(args, color, &mut writer),
+        CommandMode::Hotspots(args) => run_hotspots(args, color, &mut writer),
         CommandMode::Report(args) => run_report(args, color, &mut writer),
     }
 }
@@ -225,11 +228,14 @@ fn write_pack_outcomes<W: Write>(
     Ok(())
 }
 
-fn load_active_config(analysis: &AnalysisArgs, paths: &[Utf8PathBuf]) -> Result<Config, ExitCode> {
+fn load_active_config(
+    config_path: Option<&Utf8Path>,
+    paths: &[Utf8PathBuf],
+) -> Result<Config, ExitCode> {
     let search_start = paths
         .first()
         .map_or_else(|| Utf8Path::new("."), |p| p.as_path());
-    load_config(search_start, analysis.config_path()).map_err(|err| {
+    load_config(search_start, config_path).map_err(|err| {
         eprintln!("error: {err}");
         ExitCode::FAILURE
     })
@@ -238,7 +244,7 @@ fn load_active_config(analysis: &AnalysisArgs, paths: &[Utf8PathBuf]) -> Result<
 fn run_diff<W: Write>(args: &DiffArgs, color: ColorPreference, writer: &mut W) -> ExitCode {
     let paths = args.resolved_paths();
     let analysis = args.analysis();
-    let Ok(config) = load_active_config(analysis, &paths) else {
+    let Ok(config) = load_active_config(analysis.config_path(), &paths) else {
         return ExitCode::FAILURE;
     };
     let walk_options = match analysis.walk_options(&config) {
@@ -248,16 +254,43 @@ fn run_diff<W: Write>(args: &DiffArgs, color: ColorPreference, writer: &mut W) -
             return ExitCode::from(2);
         }
     };
-    let diff_report = match analyze_diff(&paths, args.base_ref(), config.registry(), &walk_options)
-    {
+    let diff_report =
+        match analyze_diff_spec(&paths, &args.diff_spec(), config.registry(), &walk_options) {
+            Ok(report) => report,
+            Err(err) => {
+                eprintln!("error: {err}");
+                return ExitCode::FAILURE;
+            }
+        };
+    let options = analysis.render_options(ViewMode::Overview, color);
+    if let Err(err) = render_diff(&diff_report, options, writer) {
+        eprintln!("error: {err}");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
+fn run_hotspots<W: Write>(args: &HotspotsArgs, color: ColorPreference, writer: &mut W) -> ExitCode {
+    let paths = args.resolved_paths();
+    let discovery = args.discovery();
+    let Ok(config) = load_active_config(discovery.config_path(), &paths) else {
+        return ExitCode::FAILURE;
+    };
+    let walk_options = match discovery.walk_options(&config) {
+        Ok(opts) => opts,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::from(2);
+        }
+    };
+    let report = match analyze_hotspots(&paths, args.since(), config.registry(), &walk_options) {
         Ok(report) => report,
         Err(err) => {
             eprintln!("error: {err}");
             return ExitCode::FAILURE;
         }
     };
-    let options = analysis.render_options(ViewMode::Overview, color);
-    if let Err(err) = render_diff(&diff_report, options, writer) {
+    if let Err(err) = render_hotspots(&report, args.render_options(color), writer) {
         eprintln!("error: {err}");
         return ExitCode::FAILURE;
     }
@@ -301,7 +334,7 @@ fn run_explain<W: Write>(args: &ExplainArgs, color: ColorPreference, writer: &mu
 fn run_report<W: Write>(args: &ReportArgs, color: ColorPreference, writer: &mut W) -> ExitCode {
     let paths = args.resolved_paths();
     let analysis = args.analysis();
-    let Ok(config) = load_active_config(analysis, &paths) else {
+    let Ok(config) = load_active_config(analysis.config_path(), &paths) else {
         return ExitCode::FAILURE;
     };
     let walk_options = match args.walk_options(&config) {

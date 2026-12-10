@@ -334,6 +334,13 @@ pub enum Error {
         names: Vec<String>,
     },
 
+    #[error("invalid object size `{size}` in `git cat-file --batch` header: {source}")]
+    GitBatchObjectSize {
+        size: String,
+        #[source]
+        source: std::num::ParseIntError,
+    },
+
     #[error("failed to serialize JSON output: {0}")]
     Json(#[from] serde_json::Error),
 

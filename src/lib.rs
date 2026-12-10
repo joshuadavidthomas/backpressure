@@ -1,3 +1,4 @@
+pub mod churn;
 pub mod cli;
 pub mod config;
 pub mod diff;
@@ -5,6 +6,7 @@ pub mod dupes;
 pub mod error;
 pub mod explain;
 pub mod fs;
+pub(crate) mod git;
 pub mod lang;
 pub mod metrics;
 pub mod pack;

@@ -19,6 +19,10 @@ use termcolor::Color;
 use termcolor::ColorSpec;
 use termcolor::WriteColor;
 
+use crate::churn::FileHotspot;
+use crate::churn::HOTSPOT_SCORE_FORMULA;
+use crate::churn::HotspotSort;
+use crate::churn::HotspotsReport;
 use crate::diff::DiffReport;
 use crate::diff::FunctionChange;
 use crate::diff::FunctionDiff;
@@ -324,6 +328,33 @@ pub fn render<W: Write>(
     }
 }
 
+/// Rendering options for `bp hotspots`.
+#[derive(Debug, Clone, Copy)]
+pub struct HotspotsRenderOptions {
+    format: OutputFormat,
+    sort: HotspotSort,
+    top: Option<usize>,
+    color: ColorPreference,
+}
+
+impl HotspotsRenderOptions {
+    #[must_use]
+    pub const fn new(format: OutputFormat, sort: HotspotSort, top: Option<usize>) -> Self {
+        Self {
+            format,
+            sort,
+            top,
+            color: ColorPreference::Never,
+        }
+    }
+
+    #[must_use]
+    pub const fn with_color(mut self, color: ColorPreference) -> Self {
+        self.color = color;
+        self
+    }
+}
+
 /// Render a `bp diff` report into `writer` as compact text or structured JSON.
 pub fn render_diff<W: Write>(
     report: &DiffReport,
@@ -346,6 +377,20 @@ pub fn render_explain<W: Write>(
         OutputFormat::Json => render_explain_json(explanation, options, writer),
         OutputFormat::Text => {
             render_explain_text(explanation, options, options.color.resolve(), writer)
+        }
+    }
+}
+
+/// Render a `bp hotspots` report into `writer` as an aligned table or structured JSON.
+pub fn render_hotspots<W: Write>(
+    report: &HotspotsReport,
+    options: HotspotsRenderOptions,
+    writer: &mut W,
+) -> Result<(), Error> {
+    match options.format {
+        OutputFormat::Json => render_hotspots_json(report, options, writer),
+        OutputFormat::Text => {
+            render_hotspots_text(report, options, options.color.resolve(), writer)
         }
     }
 }
@@ -1726,6 +1771,8 @@ fn summarize_file_row(file: &FileMetrics) -> (FileRow<'_>, BigUint) {
 struct DiffJsonEnvelope<'a> {
     schema_version: u32,
     base_ref: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    head_ref: Option<&'a str>,
     summary: &'a crate::diff::DiffSummary,
     functions: Vec<&'a FunctionDiff>,
     duplicates: Vec<&'a DuplicateCluster>,
@@ -1745,6 +1792,7 @@ fn render_diff_json<W: Write>(
     let envelope = DiffJsonEnvelope {
         schema_version: 1,
         base_ref: report.base_ref(),
+        head_ref: report.head_ref(),
         summary: report.summary(),
         functions: funcs,
         duplicates,
@@ -1752,6 +1800,13 @@ fn render_diff_json<W: Write>(
     serde_json::to_writer_pretty(&mut *writer, &envelope)?;
     writeln!(writer).map_err(Error::Write)?;
     Ok(())
+}
+
+fn format_diff_target_label(report: &DiffReport) -> String {
+    match report.head_ref() {
+        Some(head) => format!("{}..{head}", report.base_ref()),
+        None => format!("vs {}", report.base_ref()),
+    }
 }
 
 fn render_diff_text<W: Write>(
@@ -1763,18 +1818,18 @@ fn render_diff_text<W: Write>(
     let summary = report.summary();
     let total_fns = summary.added() + summary.changed() + summary.removed();
     let dupes = report.duplicates();
+    let target_label = format_diff_target_label(report);
     if total_fns == 0 && dupes.is_empty() {
         writeln!(
             writer,
-            "Diff vs {}: no complexity or duplication changes.",
-            report.base_ref()
+            "Diff {target_label}: no complexity or duplication changes."
         )
         .map_err(Error::Write)?;
         return Ok(());
     }
 
     if total_fns > 0 {
-        render_diff_functions(report, total_fns, options, color, writer)?;
+        render_diff_functions(report, &target_label, total_fns, options, color, writer)?;
     }
 
     if !dupes.is_empty() {
@@ -1783,7 +1838,15 @@ fn render_diff_text<W: Write>(
         } else {
             DiffSectionPosition::Standalone
         };
-        render_diff_duplicates(report, dupes, position, options, color, writer)?;
+        render_diff_duplicates(
+            report,
+            &target_label,
+            dupes,
+            position,
+            options,
+            color,
+            writer,
+        )?;
     }
 
     Ok(())
@@ -1791,6 +1854,7 @@ fn render_diff_text<W: Write>(
 
 fn render_diff_functions<W: Write>(
     report: &DiffReport,
+    target_label: &str,
     total_fns: usize,
     options: RenderOptions,
     color: ResolvedColor,
@@ -1801,8 +1865,7 @@ fn render_diff_functions<W: Write>(
     write_heading_fmt(
         &mut header,
         format_args!(
-            "Diff vs {} ({} files, {} functions)\n",
-            report.base_ref(),
+            "Diff {target_label} ({} files, {} functions)\n",
             summary.files_changed(),
             total_fns,
         ),
@@ -1858,6 +1921,7 @@ enum DiffSectionPosition {
 
 fn render_diff_duplicates<W: Write>(
     report: &DiffReport,
+    target_label: &str,
     dupes: &[DuplicateCluster],
     position: DiffSectionPosition,
     options: RenderOptions,
@@ -1869,7 +1933,7 @@ fn render_diff_duplicates<W: Write>(
         DiffSectionPosition::Standalone => {
             write_heading_fmt(
                 &mut heading,
-                format_args!("Diff vs {} — Duplicates introduced\n", report.base_ref()),
+                format_args!("Diff {target_label} — Duplicates introduced\n"),
             )?;
         }
         DiffSectionPosition::AfterFunctions => {
@@ -1890,6 +1954,88 @@ fn render_diff_duplicates<W: Write>(
         color,
         writer,
     )
+}
+
+#[derive(Serialize)]
+struct HotspotsJsonEnvelope<'a> {
+    schema_version: u32,
+    since: &'a str,
+    git_since: &'a str,
+    score_formula: &'static str,
+    files: usize,
+    hotspots: Vec<&'a FileHotspot>,
+}
+
+fn render_hotspots_json<W: Write>(
+    report: &HotspotsReport,
+    options: HotspotsRenderOptions,
+    writer: &mut W,
+) -> Result<(), Error> {
+    let mut rows = report.sorted_hotspots(options.sort);
+    if let Some(limit) = options.top {
+        rows.truncate(limit);
+    }
+    let envelope = HotspotsJsonEnvelope {
+        schema_version: 1,
+        since: report.since(),
+        git_since: report.git_since(),
+        score_formula: HOTSPOT_SCORE_FORMULA,
+        files: report.files(),
+        hotspots: rows,
+    };
+    serde_json::to_writer_pretty(&mut *writer, &envelope)?;
+    writeln!(writer).map_err(Error::Write)?;
+    Ok(())
+}
+
+fn render_hotspots_text<W: Write>(
+    report: &HotspotsReport,
+    options: HotspotsRenderOptions,
+    color: ResolvedColor,
+    writer: &mut W,
+) -> Result<(), Error> {
+    let mut rows = report.sorted_hotspots(options.sort);
+    if rows.is_empty() {
+        writeln!(writer, "No analyzed files found.").map_err(Error::Write)?;
+        return Ok(());
+    }
+    if let Some(limit) = options.top {
+        rows.truncate(limit);
+    }
+
+    let mut header = new_buffer(color);
+    let file_noun = if report.files() == 1 { "file" } else { "files" };
+    write_heading_fmt(
+        &mut header,
+        format_args!(
+            "Hotspots (since {}, {} {file_noun}, score = {HOTSPOT_SCORE_FORMULA})\n",
+            report.since(),
+            report.files(),
+        ),
+    )?;
+    writer.write_all(header.as_slice()).map_err(Error::Write)?;
+
+    let mut table = new_buffer(color);
+    write_dim(
+        &mut table,
+        "  score\tcommits\tmax_cog\ttot_cog\tmax_nest\tlines\tfile\n",
+    )?;
+    for row in rows {
+        write!(table, "  ").map_err(Error::Write)?;
+        write_commas_u64(&mut table, row.hotspot_score())?;
+        write!(table, "\t").map_err(Error::Write)?;
+        write_commas_u64(&mut table, row.commits())?;
+        write!(table, "\t").map_err(Error::Write)?;
+        write_commas_u64(&mut table, row.max_cognitive())?;
+        write!(table, "\t").map_err(Error::Write)?;
+        write_commas_u64(&mut table, row.total_cognitive())?;
+        write!(table, "\t").map_err(Error::Write)?;
+        write_commas_u64(&mut table, row.max_nesting())?;
+        write!(table, "\t").map_err(Error::Write)?;
+        write_commas_usize(&mut table, row.lines())?;
+        writeln!(table, "\t{}", row.path()).map_err(Error::Write)?;
+    }
+    flush_aligned_table(&table, writer)
 }
 
 fn write_diff_row(table: &mut Buffer, diff: &FunctionDiff) -> Result<(), Error> {
