@@ -703,14 +703,10 @@ pub fn analyze_bytes_with_tokens(
     let shared_path: Arc<Utf8Path> = Arc::from(path);
     let shared_lang = spec.slug_arc();
 
-    let mut collector = FileCollector {
-        path: &shared_path,
-        language_slug: &shared_lang,
-        index: &index,
-        functions: Vec::new(),
-    };
-    collector.collect(tree.root_node());
-    let functions = collector.functions;
+    let functions = collect_function_nodes(tree.root_node(), &index)
+        .into_iter()
+        .map(|(node, name)| measure_function(node, name, &shared_path, &shared_lang, &index))
+        .collect();
 
     Ok(FileMetrics {
         path: shared_path,
@@ -808,31 +804,35 @@ fn count_lines(source: &[u8], comment_lines: usize) -> LineStats {
     }
 }
 
-struct FileCollector<'a> {
-    path: &'a Arc<Utf8Path>,
-    language_slug: &'a Arc<str>,
-    index: &'a QueryIndex,
-    functions: Vec<FunctionMetrics>,
+/// Every named function in the tree, outermost first, in source order.
+pub(crate) fn collect_function_nodes<'tree, 'idx>(
+    root: Node<'tree>,
+    index: &'idx QueryIndex,
+) -> Vec<(Node<'tree>, &'idx str)> {
+    let mut out = Vec::new();
+    push_function_nodes(root, index, &mut out);
+    out
 }
 
-impl FileCollector<'_> {
-    fn collect(&mut self, node: Node<'_>) {
-        if !self.index.has_decl_in(node.start_byte(), node.end_byte()) {
-            return;
-        }
+fn push_function_nodes<'tree, 'idx>(
+    node: Node<'tree>,
+    index: &'idx QueryIndex,
+    out: &mut Vec<(Node<'tree>, &'idx str)>,
+) {
+    if !index.has_decl_in(node.start_byte(), node.end_byte()) {
+        return;
+    }
 
-        if let Some(name) = self.index.function_name(node) {
-            let metrics = measure_function(node, name, self.path, self.language_slug, self.index);
-            self.functions.push(metrics);
-        }
+    if let Some(name) = index.function_name(node) {
+        out.push((node, name));
+    }
 
-        if node.named_child_count() == 0 {
-            return;
-        }
-        let mut cursor = node.walk();
-        for child in node.named_children(&mut cursor) {
-            self.collect(child);
-        }
+    if node.named_child_count() == 0 {
+        return;
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        push_function_nodes(child, index, out);
     }
 }
 
