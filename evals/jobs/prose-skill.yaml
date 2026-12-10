@@ -12,8 +12,10 @@ agents:
     model_name: openai/gpt-6.1-sol
     resume_trajectory: true
     skills:
-      - evals/skills/prose-only
+      - evals/skills/maintainability
     env:
       BP_EVAL_ENABLED: "0"
+extra_instructions:
+  - "Use the `maintainability` skill on this task."
 datasets:
   - path: evals/tasks

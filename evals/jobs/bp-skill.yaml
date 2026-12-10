@@ -15,5 +15,7 @@ agents:
       - skills/backpressure
     env:
       BP_EVAL_ENABLED: "1"
+extra_instructions:
+  - "Use the `backpressure` skill on this task."
 datasets:
   - path: evals/tasks
