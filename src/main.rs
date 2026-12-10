@@ -12,6 +12,7 @@ use backpressure::config::Config;
 use backpressure::config::load_config;
 use backpressure::diff::analyze_diff;
 use backpressure::error::Error;
+use backpressure::error::InvalidPackNameReason;
 use backpressure::pack::PackName;
 use backpressure::pack::cache_dir;
 use backpressure::pack::inspect_installed_packs;
@@ -98,6 +99,7 @@ fn execute_lang_command<W: Write>(
                 Some(explicit) => explicit.clone(),
                 None => PackName::new(dir.file_name().ok_or_else(|| Error::InvalidPackName {
                     name: dir.to_string(),
+                    reason: InvalidPackNameReason::MissingDirName,
                 })?)?,
             };
             let manifest = init_pack(dir, &pack_name)?;

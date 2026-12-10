@@ -1,9 +1,71 @@
+use std::fmt;
 use std::sync::Arc;
 
 use camino::Utf8PathBuf;
 use thiserror::Error;
 
 use crate::fs::LockMode;
+use crate::pack::PackName;
+
+/// Reason why a language pack name failed validation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InvalidPackNameReason {
+    Empty,
+    LeadingHyphen,
+    InvalidCharacter,
+    MissingDirName,
+}
+
+impl fmt::Display for InvalidPackNameReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => f.write_str("must not be empty"),
+            Self::LeadingHyphen => f.write_str("must not start with `-`"),
+            Self::InvalidCharacter => {
+                f.write_str("must contain only ASCII letters, digits, `-`, or `_`")
+            }
+            Self::MissingDirName => f.write_str("could not derive a pack name from directory path"),
+        }
+    }
+}
+
+/// Failure of a single target within a batch pack operation.
+#[derive(Debug)]
+pub struct BatchPackFailure {
+    target: String,
+    source: Error,
+}
+
+impl BatchPackFailure {
+    #[must_use]
+    pub const fn new(target: String, source: Error) -> Self {
+        Self { target, source }
+    }
+
+    #[must_use]
+    pub fn target(&self) -> &str {
+        &self.target
+    }
+
+    #[must_use]
+    pub const fn source(&self) -> &Error {
+        &self.source
+    }
+}
+
+impl fmt::Display for BatchPackFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "  - {}: {}", self.target, self.source)
+    }
+}
+
+fn format_batch_failures(failures: &[BatchPackFailure]) -> String {
+    failures
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 
 /// Errors produced while loading configuration, language packs, grammars, or analyzing files.
 #[derive(Debug, Error)]
@@ -109,16 +171,23 @@ pub enum Error {
     ParseFailed { path: Utf8PathBuf, language: String },
 
     #[error("unknown language pack `{name}` (run `bp lang list --available` to see catalog packs)")]
+    // ast-grep-ignore: rust-no-string-error-variant — raw CLI pack target or alias at external boundary
     UnknownPack { name: String },
 
     #[error("language pack `{name}` is not installed")]
-    PackNotInstalled { name: String },
+    PackNotInstalled { name: PackName },
 
     #[error("unrecognized pack source `{value}`: expected `catalog:`, `path:`, or `git:`")]
+    // ast-grep-ignore: rust-no-string-error-variant — raw receipt source string at deserialization boundary
     InvalidPackSource { value: String },
 
-    #[error("invalid language pack name `{name}`: use ASCII letters, digits, `-`, or `_`")]
-    InvalidPackName { name: String },
+    #[error(
+        "invalid language pack name `{name}` ({reason}): use ASCII letters, digits, `-`, or `_`"
+    )]
+    InvalidPackName {
+        name: String,
+        reason: InvalidPackNameReason,
+    },
 
     #[error(
         "could not determine language packs directory (set BP_LANGS_DIR or XDG_DATA_HOME/HOME)"
@@ -146,8 +215,11 @@ pub enum Error {
         source: std::io::Error,
     },
 
-    #[error("multiple pack operations failed:\n{details}")]
-    BatchPack { details: String },
+    #[error(
+        "multiple pack operations failed:\n{}",
+        format_batch_failures(failures)
+    )]
+    BatchPack { failures: Vec<BatchPackFailure> },
 
     #[error("pack `{pack}` manifest {path} is invalid: {detail}")]
     InvalidPackManifest {
@@ -158,6 +230,14 @@ pub enum Error {
 
     #[error("no C compiler found (set CC or install cc/clang/gcc)")]
     CompilerNotFound,
+
+    #[error("failed to launch C compiler `{compiler}` for `{language}`: {source}")]
+    LaunchCompiler {
+        language: String,
+        compiler: String,
+        #[source]
+        source: std::io::Error,
+    },
 
     #[error("failed to compile Tree-sitter grammar for `{language}`: {detail}")]
     CompileGrammar { language: String, detail: String },
