@@ -35,7 +35,9 @@ RUN apt-get update \
         xz-utils \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Node.js (with native TypeScript stripping) and global TypeScript compiler.
+# Install uv for PEP 723 verifier scripts, plus Node.js and global TypeScript compiler.
+COPY --from=ghcr.io/astral-sh/uv:0.13.7 /uv /uvx /usr/local/bin/
+
 RUN ARCH="$(dpkg --print-architecture)" \
     && case "$ARCH" in \
         amd64) NODE_ARCH="x64" ;; \
@@ -51,7 +53,11 @@ RUN ARCH="$(dpkg --print-architecture)" \
 COPY --from=bp-builder /opt/bp /opt/bp
 COPY evals/base/bp-verify-metrics.py /opt/bp/bin/bp-verify-metrics.py
 COPY evals/base/bp-wrapper.sh /usr/local/bin/bp
-RUN chmod 755 /opt/bp/bin/bp /opt/bp/bin/bp-verify-metrics.py /usr/local/bin/bp
+
+ENV UV_CACHE_DIR=/opt/bp/uv-cache
+RUN chmod 755 /opt/bp/bin/bp /opt/bp/bin/bp-verify-metrics.py /usr/local/bin/bp \
+    && /opt/bp/bin/bp-verify-metrics.py --help >/dev/null \
+    && chmod -R a+rX /opt/bp/uv-cache
 
 ENV BP_LANGS_DIR=/opt/bp/langs
 ENV BP_EVAL_ENABLED=0

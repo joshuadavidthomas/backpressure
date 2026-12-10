@@ -16,7 +16,7 @@ if [[ -n "${DIFF_REF}" ]]; then
     EXTRA_FLAGS+=(--diff-ref "${DIFF_REF}")
 fi
 
-python3 /opt/bp/bin/bp-verify-metrics.py \
+/opt/bp/bin/bp-verify-metrics.py \
     --tests-passed "${TESTS_PASSED}" \
     --src src \
     "${EXTRA_FLAGS[@]}" \

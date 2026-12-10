@@ -1,4 +1,11 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = [
+#   "pydantic>=2.10",
+#   "typer>=0.15",
+# ]
+# ///
 """Harbor verifier helper: records functional pass/fail and `bp` complexity metrics.
 
 Invokes `/opt/bp/bin/bp` directly (or `$BP_VERIFIER_BIN`) so metrics are captured
@@ -7,51 +14,121 @@ identically across all arms, including control arms where `bp` is hidden from th
 
 from __future__ import annotations
 
-import argparse
 import json
 import math
 import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Annotated
+
+import typer
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+app = typer.Typer(add_completion=False, help=__doc__)
 
 
-def parse_big_int(value: Any) -> int:
-    if value is None:
-        return 0
-    if isinstance(value, bool):
-        return int(value)
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float):
-        return int(value) if math.isfinite(value) else 0
-    text = str(value).strip()
-    if not text:
-        return 0
-    try:
-        return int(text)
-    except ValueError:
-        return 0
+class MetricSummary(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    total: int | None = None
+    avg: float | None = None
+    max: int | str | None = None
+
+    def max_int(self) -> int:
+        if self.max is None:
+            return 0
+        if isinstance(self.max, int):
+            return self.max
+        text = self.max.strip()
+        return int(text) if text.isdigit() else 0
+
+    def avg_float(self) -> float:
+        if self.avg is None or not math.isfinite(self.avg):
+            return 0.0
+        return round(self.avg, 4)
+
+    def total_int(self) -> int:
+        return self.total or 0
 
 
-def safe_float(value: Any) -> float:
-    if value is None:
-        return 0.0
-    try:
-        num = float(value)
-    except (TypeError, ValueError):
-        return 0.0
-    return num if math.isfinite(num) else 0.0
+class Overview(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    functions: int = 0
+    lines: int = 0
+
+
+class Complexity(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    cognitive: MetricSummary = Field(default_factory=MetricSummary)
+    cyclomatic: MetricSummary = Field(default_factory=MetricSummary)
+    nesting: MetricSummary = Field(default_factory=MetricSummary)
+    npath: MetricSummary = Field(default_factory=MetricSummary)
+    exits: MetricSummary = Field(default_factory=MetricSummary)
+
+
+class BpReport(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    overview: Overview = Field(default_factory=Overview)
+    complexity: Complexity = Field(default_factory=Complexity)
+
+
+class DiffSummary(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    added: int = 0
+    modified: int = 0
+    removed: int = 0
+
+
+class FunctionDiff(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    cognitive_delta: int = 0
+    cyclomatic_delta: int = 0
+    nesting_delta: int = 0
+
+
+class BpDiff(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    summary: DiffSummary = Field(default_factory=DiffSummary)
+    functions: list[FunctionDiff] = Field(default_factory=list)
+
+
+class RewardPayload(BaseModel):
+    reward: float
+    tests_passed: int
+    functions: int
+    code_lines: int
+    worst_cognitive: int
+    avg_cognitive: float
+    total_cognitive: int
+    worst_cyclomatic: int
+    avg_cyclomatic: float
+    worst_nesting: int
+    avg_nesting: float
+    worst_npath_log10: float
+    worst_exits: int
+    avg_exits: float
+    diff_touched_functions: int | None = None
+    diff_added: int | None = None
+    diff_modified: int | None = None
+    diff_removed: int | None = None
+    diff_cognitive_delta: int | None = None
+    diff_cyclomatic_delta: int | None = None
+    diff_nesting_delta: int | None = None
+    modified: int | None = None
 
 
 def safe_log10(n: int) -> float:
-    if n <= 0:
-        return 0.0
-    return round(math.log10(n), 4)
+    return round(math.log10(n), 4) if n > 0 else 0.0
 
 
-def run_bp(bp_bin: str, args: list[str], cwd: Path) -> dict[str, Any]:
+def run_bp_json(bp_bin: str, args: list[str], cwd: Path) -> str | None:
     env = os.environ.copy()
     env.setdefault("BP_LANGS_DIR", "/opt/bp/langs")
     proc = subprocess.run(
@@ -66,129 +143,96 @@ def run_bp(bp_bin: str, args: list[str], cwd: Path) -> dict[str, Any]:
         sys.stderr.write(
             f"bp {' '.join(args)} failed (exit {proc.returncode}): {proc.stderr}\n"
         )
-        return {}
-    try:
-        return json.loads(proc.stdout)
-    except json.JSONDecodeError as exc:
-        sys.stderr.write(f"Failed to parse bp JSON output: {exc}\n")
-        return {}
+        return None
+    return proc.stdout
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--tests-passed",
-        type=int,
-        required=True,
-        choices=(0, 1),
-        help="1 if the functional test suite passed, 0 otherwise.",
-    )
-    parser.add_argument(
-        "--src",
-        default=".",
-        help="Path relative to cwd to analyze with `bp report` and `bp diff`.",
-    )
-    parser.add_argument(
-        "--diff-ref",
-        default=None,
-        help="Optional git ref for `bp diff <ref>` (for refactor and multi-step tasks).",
-    )
-    parser.add_argument(
-        "--cwd",
-        default=".",
-        help="Project root directory.",
-    )
-    parser.add_argument(
-        "--out",
-        default="/logs/verifier/reward.json",
-        help="Path to Harbor reward.json.",
-    )
-    parser.add_argument(
-        "--bp-bin",
-        default=os.environ.get("BP_VERIFIER_BIN", "/opt/bp/bin/bp"),
-        help="Path to the bp executable.",
-    )
-    args = parser.parse_args()
-
-    cwd = Path(args.cwd).resolve()
-    out_path = Path(args.out)
-    out_dir = out_path.parent
+@app.command()
+def verify(
+    tests_passed: Annotated[
+        int,
+        typer.Option(min=0, max=1, help="1 if the functional test suite passed, 0 otherwise."),
+    ],
+    src: Annotated[
+        str,
+        typer.Option(help="Path relative to cwd to analyze with `bp report` and `bp diff`."),
+    ] = ".",
+    diff_ref: Annotated[
+        str | None,
+        typer.Option(help="Optional git ref for `bp diff <ref>` (refactor and multi-step tasks)."),
+    ] = None,
+    cwd: Annotated[Path, typer.Option(help="Project root directory.")] = Path("."),
+    out: Annotated[
+        Path, typer.Option(help="Path to Harbor reward.json.")
+    ] = Path("/logs/verifier/reward.json"),
+    bp_bin: Annotated[
+        str,
+        typer.Option(envvar="BP_VERIFIER_BIN", help="Path to the bp executable."),
+    ] = "/opt/bp/bin/bp",
+) -> None:
+    resolved_cwd = cwd.resolve()
+    out_dir = out.parent
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    report = run_bp(
-        args.bp_bin,
-        ["report", "--functions", "--json", args.src],
-        cwd=cwd,
+    report = BpReport()
+    raw_report = run_bp_json(bp_bin, ["report", "--functions", "--json", src], resolved_cwd)
+    if raw_report:
+        try:
+            parsed_raw = json.loads(raw_report)
+            (out_dir / "bp-report.json").write_text(
+                json.dumps(parsed_raw, indent=2) + "\n", encoding="utf-8"
+            )
+            report = BpReport.model_validate(parsed_raw)
+        except (json.JSONDecodeError, ValidationError) as exc:
+            sys.stderr.write(f"Failed to parse bp report JSON: {exc}\n")
+
+    comp = report.complexity
+    payload = RewardPayload(
+        reward=float(tests_passed),
+        tests_passed=tests_passed,
+        functions=report.overview.functions,
+        code_lines=report.overview.lines,
+        worst_cognitive=comp.cognitive.max_int(),
+        avg_cognitive=comp.cognitive.avg_float(),
+        total_cognitive=comp.cognitive.total_int(),
+        worst_cyclomatic=comp.cyclomatic.max_int(),
+        avg_cyclomatic=comp.cyclomatic.avg_float(),
+        worst_nesting=comp.nesting.max_int(),
+        avg_nesting=comp.nesting.avg_float(),
+        worst_npath_log10=safe_log10(comp.npath.max_int()),
+        worst_exits=comp.exits.max_int(),
+        avg_exits=comp.exits.avg_float(),
     )
-    if report:
-        (out_dir / "bp-report.json").write_text(
-            json.dumps(report, indent=2) + "\n", encoding="utf-8"
-        )
 
-    overview = report.get("overview", {}) if isinstance(report, dict) else {}
-    complexity = report.get("complexity", {}) if isinstance(report, dict) else {}
+    if diff_ref:
+        raw_diff = run_bp_json(bp_bin, ["diff", diff_ref, "--json", "--", src], resolved_cwd)
+        if raw_diff:
+            try:
+                parsed_diff_raw = json.loads(raw_diff)
+                (out_dir / "bp-diff.json").write_text(
+                    json.dumps(parsed_diff_raw, indent=2) + "\n", encoding="utf-8"
+                )
+                diff = BpDiff.model_validate(parsed_diff_raw)
+                payload = payload.model_copy(
+                    update={
+                        "diff_touched_functions": len(diff.functions),
+                        "diff_added": diff.summary.added,
+                        "diff_modified": diff.summary.modified,
+                        "diff_removed": diff.summary.removed,
+                        "diff_cognitive_delta": sum(f.cognitive_delta for f in diff.functions),
+                        "diff_cyclomatic_delta": sum(f.cyclomatic_delta for f in diff.functions),
+                        "diff_nesting_delta": sum(f.nesting_delta for f in diff.functions),
+                        "modified": 1 if diff.functions else 0,
+                    }
+                )
+            except (json.JSONDecodeError, ValidationError) as exc:
+                sys.stderr.write(f"Failed to parse bp diff JSON: {exc}\n")
 
-    def metric_max(name: str) -> int:
-        return parse_big_int(complexity.get(name, {}).get("max"))
-
-    def metric_avg(name: str) -> float:
-        return round(safe_float(complexity.get(name, {}).get("avg")), 4)
-
-    def metric_total(name: str) -> int:
-        return parse_big_int(complexity.get(name, {}).get("total"))
-
-    worst_npath = metric_max("npath")
-
-    rewards: dict[str, int | float] = {
-        "reward": float(args.tests_passed),
-        "tests_passed": int(args.tests_passed),
-        "functions": int(overview.get("functions", 0) or 0),
-        "code_lines": int(overview.get("lines", 0) or 0),
-        "worst_cognitive": metric_max("cognitive"),
-        "avg_cognitive": metric_avg("cognitive"),
-        "total_cognitive": metric_total("cognitive"),
-        "worst_cyclomatic": metric_max("cyclomatic"),
-        "avg_cyclomatic": metric_avg("cyclomatic"),
-        "worst_nesting": metric_max("nesting"),
-        "avg_nesting": metric_avg("nesting"),
-        "worst_npath_log10": safe_log10(worst_npath),
-        "worst_exits": metric_max("exits"),
-        "avg_exits": metric_avg("exits"),
-    }
-
-    if args.diff_ref:
-        diff = run_bp(
-            args.bp_bin,
-            ["diff", args.diff_ref, "--json", "--", args.src],
-            cwd=cwd,
-        )
-        if diff:
-            (out_dir / "bp-diff.json").write_text(
-                json.dumps(diff, indent=2) + "\n", encoding="utf-8"
-            )
-            summary = diff.get("summary", {})
-            touched_fns = diff.get("functions", [])
-            net_cognitive = sum(
-                int(fn.get("cognitive_delta", 0) or 0) for fn in touched_fns
-            )
-            net_cyclomatic = sum(
-                int(fn.get("cyclomatic_delta", 0) or 0) for fn in touched_fns
-            )
-            net_nesting = sum(
-                int(fn.get("nesting_delta", 0) or 0) for fn in touched_fns
-            )
-            rewards["diff_touched_functions"] = len(touched_fns)
-            rewards["diff_added"] = int(summary.get("added", 0) or 0)
-            rewards["diff_modified"] = int(summary.get("modified", 0) or 0)
-            rewards["diff_removed"] = int(summary.get("removed", 0) or 0)
-            rewards["diff_cognitive_delta"] = net_cognitive
-            rewards["diff_cyclomatic_delta"] = net_cyclomatic
-            rewards["diff_nesting_delta"] = net_nesting
-            rewards["modified"] = 1 if len(touched_fns) > 0 else 0
-
-    out_path.write_text(json.dumps(rewards, indent=2) + "\n", encoding="utf-8")
-    return 0
+    out.write_text(
+        json.dumps(payload.model_dump(exclude_none=True), indent=2) + "\n",
+        encoding="utf-8",
+    )
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    app()

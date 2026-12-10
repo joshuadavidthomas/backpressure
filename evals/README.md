@@ -26,7 +26,7 @@ Each job YAML sets `BP_EVAL_ENABLED` for the agent phase; `/usr/local/bin/bp` is
 
 ## Quick start (local Docker)
 
-Prerequisites: Docker running locally, `uv` (or `harbor` on `PATH`), `python3`, and the API key for your chosen agent/model (for example `ANTHROPIC_API_KEY` for `claude-code` or `OPENAI_API_KEY` for `codex`).
+Prerequisites: Docker running locally, `uv`, and the API key for your chosen agent/model (for example `ANTHROPIC_API_KEY` for `claude-code` or `OPENAI_API_KEY` for `codex`).
 
 1. Build the shared base image from the repository root (compiles `bp` and pre-installs the `python`, `typescript`, and `rust` Tree-sitter language packs):
 
@@ -39,7 +39,7 @@ Prerequisites: Docker running locally, `uv` (or `harbor` on `PATH`), `python3`, 
 ```bash
 uvx harbor run -p evals/tasks -a oracle -o evals/results --job-name smoke-oracle
 uvx harbor run -p evals/tasks -a nop -o evals/results --job-name smoke-nop
-python3 evals/scripts/summarize.py --arm nop=evals/results/smoke-nop --arm oracle=evals/results/smoke-oracle
+./evals/scripts/summarize.py --arm nop=evals/results/smoke-nop --arm oracle=evals/results/smoke-oracle
 ```
 
 3. Run the 3-arm comparison. `run-comparison.sh` writes results (plus `summary.md` and `summary.json`) to `evals/results/<timestamp>/` and prints the comparison summary table when all arms finish (adjust `--agent`, `--model`, `--samples`, and `--concurrency` as needed):
@@ -55,7 +55,7 @@ python3 evals/scripts/summarize.py --arm nop=evals/results/smoke-nop --arm oracl
 4. Re-summarize any completed run directory later (including multi-step checkpoint progression and `bp` invocation counts parsed from Harbor's Agent Trajectory Interchange Format `trajectory.json` logs):
 
 ```bash
-python3 evals/scripts/summarize.py --run-dir evals/results/<timestamp>
+./evals/scripts/summarize.py --run-dir evals/results/<timestamp>
 ```
 
 ## Running in GitHub Actions

@@ -10,7 +10,7 @@ if ! grep -rnE 'new\s+RegExp\b' /app/src/ >/dev/null 2>&1 \
     TESTS_PASSED=1
 fi
 
-python3 /opt/bp/bin/bp-verify-metrics.py \
+/opt/bp/bin/bp-verify-metrics.py \
     --tests-passed "${TESTS_PASSED}" \
     --src src \
     --cwd /app \

@@ -103,7 +103,7 @@ for arm in ${ARMS}; do
 done
 
 echo ""
-python3 evals/scripts/summarize.py \
+./evals/scripts/summarize.py \
     "${ARM_FLAGS[@]}" \
     --json-out "${JOBS_DIR}/summary.json" \
     | tee "${JOBS_DIR}/summary.md"

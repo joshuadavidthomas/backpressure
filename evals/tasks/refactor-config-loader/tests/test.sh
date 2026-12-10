@@ -8,7 +8,7 @@ if cargo test --offline --quiet; then
     TESTS_PASSED=1
 fi
 
-python3 /opt/bp/bin/bp-verify-metrics.py \
+/opt/bp/bin/bp-verify-metrics.py \
     --tests-passed "${TESTS_PASSED}" \
     --src src \
     --diff-ref HEAD \
