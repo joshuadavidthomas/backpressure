@@ -83,7 +83,8 @@ impl WalkOptions {
         &self.excludes
     }
 
-    /// Walk directories with exactly `threads` workers instead of one per available core.
+    /// Walk directories with exactly `threads` workers, and detect duplicates on at most that
+    /// many, instead of one per available core.
     #[must_use]
     pub const fn with_threads(mut self, threads: NonZeroUsize) -> Self {
         self.threads = Some(threads);
@@ -113,7 +114,12 @@ impl WalkOptions {
     /// Active duplication detection mode.
     #[must_use]
     pub const fn duplication_mode(&self) -> DuplicationMode {
-        self.duplication
+        match (self.duplication, self.threads) {
+            (DuplicationMode::Enabled(config), Some(threads)) => {
+                DuplicationMode::Enabled(config.with_threads(threads))
+            }
+            (mode, _) => mode,
+        }
     }
 
     #[must_use]

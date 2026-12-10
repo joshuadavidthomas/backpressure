@@ -232,7 +232,9 @@ fn dupes_detect_fixture_tree(bencher: Bencher<'_, '_>) {
     let files = report.file_metrics().to_vec();
     let total_lines = report.lines();
     let total_tokens: usize = files.iter().map(|f| f.tokens().len()).sum();
-    let config = DuplicationConfig::default();
+    // One thread, so the languages run in turn on the calling thread: worker threads would make
+    // the measured work and peak memory depend on scheduling and runner core count.
+    let config = DuplicationConfig::default().with_threads(NonZeroUsize::MIN);
 
     bencher
         .counter(ItemsCount::new(total_tokens))
@@ -251,7 +253,10 @@ fn dupes_detect_fixture_tree(bencher: Bencher<'_, '_>) {
 fn dupes_detect_fixture_tree_normalized(bencher: Bencher<'_, '_>) {
     let registry = pack_registry();
     let root = Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("benches/fixtures/tree");
-    let config = DuplicationConfig::default().with_normalization(TokenNormalization::Normalized);
+    // One thread, for the same reason as `dupes_detect_fixture_tree`.
+    let config = DuplicationConfig::default()
+        .with_normalization(TokenNormalization::Normalized)
+        .with_threads(NonZeroUsize::MIN);
     let options = WalkOptions::new(HashSet::new())
         .with_threads(NonZeroUsize::MIN)
         .with_duplication(config);

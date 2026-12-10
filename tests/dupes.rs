@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::fmt::Write as _;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::process::Command;
 use std::sync::LazyLock;
@@ -8,6 +9,7 @@ use backpressure::cli::Cli;
 use backpressure::cli::CommandMode;
 use backpressure::config::load_config;
 use backpressure::diff::analyze_diff;
+use backpressure::dupes::DuplicateCluster;
 use backpressure::dupes::DuplicateSort;
 use backpressure::dupes::DuplicationConfig;
 use backpressure::dupes::DuplicationMode;
@@ -1561,4 +1563,36 @@ fn config_and_cli_enable_normalized_duplication_and_diff_against_untouched() {
         .map(|o| o.function())
         .collect();
     assert_eq!(funcs, vec![Some("load_invoices"), Some("load_orders")]);
+}
+
+#[test]
+fn languages_detected_in_parallel_report_what_one_thread_reports() {
+    let root = Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("benches/fixtures/tree");
+    for normalization in [TokenNormalization::Exact, TokenNormalization::Normalized] {
+        let config = DuplicationConfig::default().with_normalization(normalization);
+        let detect = |options: WalkOptions| {
+            let options = options.with_duplication(config);
+            let report =
+                analyze_paths(std::slice::from_ref(&root), registry(), &options).expect("walk");
+            report.duplication().clone()
+        };
+
+        let one = detect(WalkOptions::new(HashSet::new()).with_threads(NonZeroUsize::MIN));
+        let languages: HashSet<&str> = one
+            .clusters()
+            .iter()
+            .map(DuplicateCluster::language)
+            .collect();
+        assert!(languages.len() > 1, "{normalization:?}: {languages:?}");
+
+        let one = serde_json::to_string(&one).expect("serialize");
+        let four = NonZeroUsize::new(4).expect("nonzero");
+        for options in [
+            WalkOptions::new(HashSet::new()).with_threads(four),
+            WalkOptions::new(HashSet::new()),
+        ] {
+            let many = serde_json::to_string(&detect(options)).expect("serialize");
+            assert_eq!(one, many, "{normalization:?}");
+        }
+    }
 }
