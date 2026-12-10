@@ -117,7 +117,7 @@ Run `bp help <COMMAND>` for a command's views, options, output, and examples.";
 
 const REPORT_AFTER_LONG_HELP: &str = "\
 Views (default: the overview):
-  (none)        Overview: file, function, and line counts per language, with each language's average and maximum cognitive complexity and duplication share; then for each metric its total, average, median (p50), 95th percentile (p95), maximum, and worst function.
+  (none)        Overview: file, function, and line counts per language, with each language's average and maximum cognitive complexity and duplication share; then for each metric its total, average, median (p50), 95th percentile (p95), maximum, and worst function. Nesting has no total and NPath has neither total nor average, shown as `-`: a sum of depths means nothing, and NPath values span so many orders of magnitude that the largest one decides both.
   --dirs        One row per directory, grouping files by their first --depth path components (default: 2; top-level files group under `.`): total and maximum cognitive and cyclomatic complexity, maximum nesting, duplicated lines and their share, and file, function, and line counts.
   --files       One row per file: the highest value of each metric among its functions, plus function and line counts.
   --functions   One row per function: every metric and its `file:line`.

@@ -76,12 +76,12 @@ Overview
   TypeScript  4      64   2,037  4.5      124      0.0%
 
 Complexity
-              total  avg      p50  p95  max         worst
-  cognitive   1,592  3.4      1    14   124         search   typescript/hono/trie-router-node.ts:84
-  cyclomatic  1,546  3.3      2    10   37          execute  go/cobra/command.go:905
-  nesting     -      1.0      1    3    7           search   typescript/hono/trie-router-node.ts:84
-  npath       -      141,448  2    36   66,060,288  execute  go/cobra/command.go:905
-  exits       746    1.6      1    4    16          execute  go/cobra/command.go:905
+              total  avg  p50  p95  max         worst
+  cognitive   1,592  3.4  1    14   124         search   typescript/hono/trie-router-node.ts:84
+  cyclomatic  1,546  3.3  2    10   37          execute  go/cobra/command.go:905
+  nesting     -      1.0  1    3    7           search   typescript/hono/trie-router-node.ts:84
+  npath       -      -    2    36   66,060,288  execute  go/cobra/command.go:905
+  exits       746    1.6  1    4    16          execute  go/cobra/command.go:905
 
 More detail: --dirs, --files, --functions, --metric <METRIC>, --duplicates [PATHS...], --json, or bp diff [REF]
 ```

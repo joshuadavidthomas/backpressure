@@ -9,11 +9,11 @@ Overview
   duplicates  0
 
 Complexity
-              total  avg  p50  p95  max  worst  
+              total  avg  p50  p95  max  worst
   cognitive   3      3.0  3    3    3    alpha  src/alpha.rs:2
   cyclomatic  3      3.0  3    3    3    alpha  src/alpha.rs:2
   nesting     -      2.0  2    2    2    alpha  src/alpha.rs:2
-  npath       -      3.0  3    3    3    alpha  src/alpha.rs:2
+  npath       -      -    3    3    3    alpha  src/alpha.rs:2
   exits       2      2.0  2    2    2    alpha  src/alpha.rs:2
 
 More detail: --dirs, --files, --functions, --metric <METRIC>, --duplicates [PATHS...], --json, or bp diff [REF]

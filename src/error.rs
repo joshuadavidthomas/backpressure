@@ -348,6 +348,21 @@ pub enum Error {
     Write(#[from] std::io::Error),
 }
 
+impl Error {
+    /// Whether output failed because the reader closed the pipe, as `bp report --json | head` does.
+    #[must_use]
+    pub fn is_broken_pipe(&self) -> bool {
+        let kind = if let Self::Write(err) = self {
+            Some(err.kind())
+        } else if let Self::Json(err) = self {
+            err.io_error_kind()
+        } else {
+            None
+        };
+        kind == Some(std::io::ErrorKind::BrokenPipe)
+    }
+}
+
 fn unsupported_explain_hint(pack_hint: Option<&str>) -> String {
     match pack_hint {
         Some(pack) => format!(

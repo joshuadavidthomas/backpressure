@@ -524,8 +524,9 @@ fn alpha(x: i32) -> i32 {
 }
 
 #[test]
-fn overview_groups_large_npath_average_like_max() {
-    // Ten sequential `if`s give 2^10 = 1,024 paths; with one function, avg == max.
+fn overview_shows_large_npath_with_commas_and_no_total_or_average() {
+    // Ten sequential `if`s give 2^10 = 1,024 paths. A sum or mean of NPath values is
+    // dominated by the largest one, so both cells read `-`.
     let body = "if x > 0 { y += 1; }\n".repeat(10);
     let source = format!("fn f(x: i32) -> i32 {{\nlet mut y = 0;\n{body}y\n}}\n");
     let file = analyze("src/a.rs", "rust", &source);
@@ -552,7 +553,7 @@ fn overview_groups_large_npath_average_like_max() {
         [
             "npath",
             "-",
-            "1,024",
+            "-",
             "1,024",
             "1,024",
             "1,024",

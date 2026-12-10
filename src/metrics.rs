@@ -336,7 +336,8 @@ impl WorstFunction {
 #[derive(Debug, Clone)]
 pub struct MetricSummary {
     total: Option<u64>,
-    avg: f64,
+    /// `None` for npath, whose values span orders of magnitude so one function sets the mean.
+    avg: Option<f64>,
     p50: Option<String>,
     p95: Option<String>,
     max: String,
@@ -368,7 +369,7 @@ impl MetricSummary {
     }
 
     #[must_use]
-    pub const fn avg(&self) -> f64 {
+    pub const fn avg(&self) -> Option<f64> {
         self.avg
     }
 
@@ -1603,7 +1604,7 @@ where
     if funcs.is_empty() {
         return MetricSummary {
             total: (show_total == ShowTotal::Yes).then_some(0),
-            avg: 0.0,
+            avg: Some(0.0),
             p50: None,
             p95: None,
             max: String::from("0"),
@@ -1640,7 +1641,7 @@ where
 
     MetricSummary {
         total: (show_total == ShowTotal::Yes).then_some(total),
-        avg,
+        avg: Some(avg),
         p50,
         p95,
         max: worst.map_or_else(|| String::from("0"), |(_, val)| val.to_string()),
@@ -1652,7 +1653,7 @@ fn summarize_npath(funcs: &[&FunctionMetrics]) -> MetricSummary {
     if funcs.is_empty() {
         return MetricSummary {
             total: None,
-            avg: 0.0,
+            avg: None,
             p50: None,
             p95: None,
             max: String::from("0"),
@@ -1660,14 +1661,12 @@ fn summarize_npath(funcs: &[&FunctionMetrics]) -> MetricSummary {
         };
     }
 
-    let mut total = BigUint::from(0u8);
     let mut worst: Option<&FunctionMetrics> = None;
     let mut values: Vec<&BigUint> = Vec::with_capacity(funcs.len());
 
     for &func in funcs {
         let np = func.npath();
         values.push(np);
-        total += np;
         let replace = match worst {
             None => true,
             Some(current) => {
@@ -1686,19 +1685,14 @@ fn summarize_npath(funcs: &[&FunctionMetrics]) -> MetricSummary {
     let p50 = nearest_rank(&values, 50).map(ToString::to_string);
     let p95 = nearest_rank(&values, 95).map(ToString::to_string);
 
-    let avg = biguint_to_f64(&total) / usize_to_f64(funcs.len());
     MetricSummary {
         total: None,
-        avg,
+        avg: None,
         p50,
         p95,
         max: worst.map_or_else(|| String::from("0"), |func| func.npath().to_string()),
         worst: worst.map(WorstFunction::of),
     }
-}
-
-fn biguint_to_f64(value: &BigUint) -> f64 {
-    value.to_string().parse::<f64>().unwrap_or(f64::INFINITY)
 }
 
 #[expect(
