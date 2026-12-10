@@ -5,9 +5,11 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::hash::BuildHasher;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use camino::Utf8Path;
+use rayon::prelude::*;
 use rustc_hash::FxBuildHasher;
 use rustc_hash::FxHashMap;
 use serde::Serialize;
@@ -56,6 +58,7 @@ pub struct DuplicationConfig {
     lines: usize,
     occurrences: usize,
     normalization: TokenNormalization,
+    threads: Option<NonZeroUsize>,
 }
 
 /// Whether per-file token extraction and cross-file duplication detection run during a scan.
@@ -78,6 +81,7 @@ impl Default for DuplicationConfig {
             lines: DEFAULT_MIN_LINES,
             occurrences: DEFAULT_MIN_OCCURRENCES,
             normalization: TokenNormalization::Exact,
+            threads: None,
         }
     }
 }
@@ -90,6 +94,7 @@ impl DuplicationConfig {
             lines: min_lines,
             occurrences: DEFAULT_MIN_OCCURRENCES,
             normalization: TokenNormalization::Exact,
+            threads: None,
         }
     }
 
@@ -108,6 +113,13 @@ impl DuplicationConfig {
     #[must_use]
     pub const fn with_min_occurrences(mut self, min_occurrences: usize) -> Self {
         self.occurrences = min_occurrences;
+        self
+    }
+
+    /// Run each language's detection on up to `threads` threads; unset uses every available core.
+    #[must_use]
+    pub const fn with_threads(mut self, threads: NonZeroUsize) -> Self {
+        self.threads = Some(threads);
         self
     }
 
@@ -130,6 +142,11 @@ impl DuplicationConfig {
     #[must_use]
     pub const fn min_occurrences(&self) -> usize {
         self.occurrences
+    }
+
+    #[must_use]
+    pub const fn threads(&self) -> Option<NonZeroUsize> {
+        self.threads
     }
 
     #[must_use]
@@ -709,6 +726,7 @@ pub fn detect_duplicates(
         lines: config.lines.max(1),
         occurrences: config.occurrences.max(2),
         normalization: config.normalization,
+        threads: config.threads,
     };
 
     let mut by_language: BTreeMap<&str, Vec<FileTokenInput<'_>>> = BTreeMap::new();
@@ -722,19 +740,17 @@ pub fn detect_duplicates(
             .push(file);
     }
 
-    let mut clusters = Vec::new();
-    for group in by_language.values_mut() {
-        group.sort_by(|a, b| a.path.cmp(b.path));
-        match effective.normalization {
-            TokenNormalization::Exact => {
-                let mut pass = DetectionPass::new(MatchFilter::AnyMatch, &[], &mut clusters);
-                detect_language_duplicates(group, effective, &mut pass);
-            }
-            TokenNormalization::Normalized => {
-                detect_normalized_duplicates(group, effective, &mut clusters);
-            }
-        }
-    }
+    let groups: Vec<Vec<FileTokenInput<'_>>> = by_language
+        .into_values()
+        .map(|mut group| {
+            group.sort_by(|a, b| a.path.cmp(b.path));
+            group
+        })
+        .collect();
+    let mut clusters: Vec<DuplicateCluster> = detect_groups(&groups, effective)
+        .into_iter()
+        .flatten()
+        .collect();
 
     clusters.sort_by(DuplicateCluster::cmp_by_impact_desc);
 
@@ -934,16 +950,80 @@ fn for_each_window_hash(
     }
 }
 
-/// Filter `files` down to contiguous segments covered by at least one repeating `window`-token
-/// rolling hash. Guarantees zero false negatives while discarding unique code before suffix-array
-/// construction.
+/// Detect each language group's duplicates, in parallel when there are several groups and more
+/// than one thread. Results stay in group order, so the output does not depend on scheduling.
+fn detect_groups(
+    groups: &[Vec<FileTokenInput<'_>>],
+    config: DuplicationConfig,
+) -> Vec<Vec<DuplicateCluster>> {
+    let sequential = || {
+        groups
+            .iter()
+            .map(|group| detect_group(group, config))
+            .collect()
+    };
+    let parallel = || {
+        groups
+            .par_iter()
+            .map(|group| detect_group(group, config))
+            .collect()
+    };
+    if groups.len() < 2 {
+        return sequential();
+    }
+    match config.threads {
+        None => parallel(),
+        Some(threads) if threads.get() > 1 => rayon::ThreadPoolBuilder::new()
+            .num_threads(threads.get().min(groups.len()))
+            .build()
+            .map_or_else(|_| sequential(), |pool| pool.install(parallel)),
+        Some(_) => sequential(),
+    }
+}
+
+/// Detect duplicates among one language's files, sorted by path.
+fn detect_group(files: &[FileTokenInput<'_>], config: DuplicationConfig) -> Vec<DuplicateCluster> {
+    let mut clusters = Vec::new();
+    let total_tokens: usize = files.iter().map(|f| f.tokens.len()).sum();
+    if total_tokens < config.tokens.saturating_mul(config.occurrences) {
+        return clusters;
+    }
+    match config.normalization {
+        TokenNormalization::Exact => {
+            let segments = collect_candidate_segments(files, &whole_files(files), config.tokens);
+            let mut pass = DetectionPass::new(MatchFilter::AnyMatch, &[], &mut clusters);
+            detect_language_duplicates(files, &segments, config, &mut pass);
+        }
+        TokenNormalization::Normalized => {
+            detect_normalized_duplicates(files, config, &mut clusters);
+        }
+    }
+    clusters
+}
+
+/// A file index and a half-open token range within that file.
+type Segment = (u32, usize, usize);
+
+/// Every file's full token range, for a scan that nothing narrows.
+fn whole_files(files: &[FileTokenInput<'_>]) -> Vec<Segment> {
+    files
+        .iter()
+        .enumerate()
+        .map(|(idx, file)| (u32::try_from(idx).unwrap_or(u32::MAX), 0, file.tokens.len()))
+        .collect()
+}
+
+/// Filter `regions` of `files` down to contiguous segments covered by at least one repeating
+/// `window`-token rolling hash. Guarantees zero false negatives while discarding unique code
+/// before suffix-array construction. `regions` must not overlap or touch within a file.
 fn collect_candidate_segments(
     files: &[FileTokenInput<'_>],
+    regions: &[Segment],
     window: usize,
-) -> Vec<(u32, usize, usize)> {
-    let total_windows: usize = files
+) -> Vec<Segment> {
+    let total_windows: usize = regions
         .iter()
-        .map(|f| f.tokens.len().saturating_add(1).saturating_sub(window))
+        .map(|&(_, start, end)| (end - start).saturating_add(1).saturating_sub(window))
         .sum();
     if total_windows < 2 {
         return Vec::new();
@@ -955,10 +1035,11 @@ fn collect_candidate_segments(
     let mut dup = BloomBits::with_bits(bit_count);
     let mut any_dup = false;
 
-    for file in files {
+    for &(file_idx, start, end) in regions {
+        let file = &files[file_idx as usize];
         for_each_window_hash(
-            file.tokens.len(),
-            |i| file.hash(i),
+            end - start,
+            |i| file.hash(start + i),
             window,
             pow_base,
             |_, hash| {
@@ -976,23 +1057,24 @@ fn collect_candidate_segments(
     }
 
     let mut segments = Vec::new();
-    for (file_idx, file) in files.iter().enumerate() {
-        let file_idx_u32 = u32::try_from(file_idx).unwrap_or(u32::MAX);
+    for &(file_idx, region_start, region_end) in regions {
+        let file = &files[file_idx as usize];
         let mut active: Option<(usize, usize)> = None;
         for_each_window_hash(
-            file.tokens.len(),
-            |i| file.hash(i),
+            region_end - region_start,
+            |i| file.hash(region_start + i),
             window,
             pow_base,
-            |pos, hash| {
+            |offset, hash| {
                 if !dup.contains(hash) {
                     return;
                 }
+                let pos = region_start + offset;
                 let end = pos + window;
                 match active {
                     Some((start, cur_end)) if pos <= cur_end => active = Some((start, end)),
                     Some((start, cur_end)) => {
-                        segments.push((file_idx_u32, start, cur_end));
+                        segments.push((file_idx, start, cur_end));
                         active = Some((pos, end));
                     }
                     None => active = Some((pos, end)),
@@ -1000,7 +1082,7 @@ fn collect_candidate_segments(
             },
         );
         if let Some((start, end)) = active {
-            segments.push((file_idx_u32, start, end));
+            segments.push((file_idx, start, end));
         }
     }
     segments
@@ -1008,7 +1090,7 @@ fn collect_candidate_segments(
 
 fn build_segmented_stream<'a>(
     files: &'a [FileTokenInput<'a>],
-    raw_segments: &[(u32, usize, usize)],
+    raw_segments: &[Segment],
 ) -> (Vec<u32>, FileLayout<'a>, usize, usize) {
     let active_tokens: usize = raw_segments.iter().map(|&(_, s, e)| e - s).sum();
     let total_len = active_tokens + raw_segments.len();
@@ -1072,13 +1154,26 @@ fn detect_normalized_duplicates(
     config: DuplicationConfig,
     out: &mut Vec<DuplicateCluster>,
 ) {
+    // A token's normalized hash depends only on what its verbatim hash covers, so identical code
+    // is identical once normalized: every verbatim repeat lies inside a normalized candidate
+    // segment, and the verbatim scan only needs to look there.
+    let normalized_segments = collect_candidate_segments(files, &whole_files(files), config.tokens);
     let verbatim: Vec<FileTokenInput<'_>> = files.iter().map(|file| file.verbatim()).collect();
+    let verbatim_segments =
+        collect_candidate_segments(&verbatim, &normalized_segments, config.tokens);
     let mut exact = DetectionPass::new(MatchFilter::AnyMatch, &[], out);
-    detect_language_duplicates(&verbatim, config, &mut exact);
+    detect_language_duplicates(&verbatim, &verbatim_segments, config, &mut exact);
     let reported = exact.reported;
 
+    // Every match lies within one segment, so a segment without a branch cannot yield one.
+    // Dropping them before the suffix array skips the imports and tables that dominate
+    // normalized repeats.
+    let mut branching_segments = normalized_segments;
+    branching_segments.retain(|&(file_idx, start, end)| {
+        files[file_idx as usize].has_branch_in(start, end - start)
+    });
     let mut normalized = DetectionPass::new(MatchFilter::BranchingOnly, &reported, out);
-    detect_language_duplicates(files, config, &mut normalized);
+    detect_language_duplicates(files, &branching_segments, config, &mut normalized);
 }
 
 /// Which matches a detection pass reports.
@@ -1120,31 +1215,19 @@ impl<'r> DetectionPass<'r> {
     }
 }
 
+/// Find and accept the repeats within `raw_segments`, the candidate segments of `files`.
 fn detect_language_duplicates(
     files: &[FileTokenInput<'_>],
+    raw_segments: &[Segment],
     config: DuplicationConfig,
     pass: &mut DetectionPass<'_>,
 ) {
-    let total_tokens: usize = files.iter().map(|f| f.tokens.len()).sum();
-    if total_tokens < config.tokens.saturating_mul(config.occurrences) {
-        return;
-    }
-
-    let mut raw_segments = collect_candidate_segments(files, config.tokens);
-    if pass.filter == MatchFilter::BranchingOnly {
-        // Every match lies within one segment, so a segment without a branch cannot yield one.
-        // Dropping them before the suffix array skips the imports and tables that dominate
-        // normalized repeats.
-        raw_segments.retain(|&(file_idx, start, end)| {
-            files[file_idx as usize].has_branch_in(start, end - start)
-        });
-    }
     if raw_segments.is_empty() {
         return;
     }
 
     let (mut stream, mut layout, max_val, active_tokens) =
-        build_segmented_stream(files, &raw_segments);
+        build_segmented_stream(files, raw_segments);
     let n = stream.len();
     if n < 2 {
         return;
