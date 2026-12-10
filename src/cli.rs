@@ -126,6 +126,8 @@ Views (default: the overview):
 
 Rows sort by --sort and duplicate clusters by --dupe-sort, highest first; --top N keeps the first N rows or clusters.
 
+--json always includes the overview's `overview` and `complexity` objects, plus the view's own `functions`, `files`, `dirs`, `metric`, `duplicates`, or `duplicate_files` key.
+
 Thresholds apply to --functions, --files, and --metric: --min-cognitive, --min-cyclomatic, --min-nesting, --min-exits, and --min-lines keep only functions at or above every threshold given, with --min-lines comparing function length. --files keeps files with at least one such function or, when --min-lines is the only threshold, files at least that many lines long. In the other views --min-lines sets the minimum line span of duplicate blocks.
 
 Duplicates are maximal runs of Tree-sitter leaf tokens, ignoring comments and whitespace, that occur at least twice and meet --min-tokens and --min-lines. --normalized also matches copies that differ only in identifier names or literal values. A `[duplicates]` table in `.bp.toml` sets the defaults.
@@ -192,6 +194,7 @@ Pass PATHs after `--` to limit the comparison.
 Output:
   A summary line of added, changed, and removed functions with the net change in cognitive and cyclomatic complexity, then one row per touched function sorted by --sort. Added functions show `+value`, removed functions `-value`, and changed functions `before->after (delta)`.
   Duplicates introduced: clusters the change creates, whether the block repeats within changed files or copies code from files the change did not touch, listed as in `bp report --duplicates`. --snippet adds each block's first 3 lines, and --normalized also matches copies that differ only in identifier names or literal values.
+  --json names the comparison in `range` (`working_tree`, `two_dot`, or `three_dot`) with `base_ref`, `head_ref` for commit ranges, and `merge_base` for the commit a three-dot range compared against.
 
 Examples:
   bp diff
