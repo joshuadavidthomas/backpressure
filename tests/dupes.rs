@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Command;
 use std::sync::LazyLock;
@@ -535,4 +536,155 @@ fn diff_ignores_moving_duplicate_out_of_deleted_file_and_catches_expanding_untou
         analyze_diff(&[root_utf8], "HEAD", registry(), &options).expect("expanded diff");
     assert_eq!(expanded_diff.duplicates().len(), 1);
     assert_eq!(expanded_diff.duplicates()[0].occurrences().len(), 4);
+}
+
+#[test]
+fn shifted_slice_caps_already_covered_partners() {
+    let spec = registry()
+        .get(&LanguageSlug::new("python"))
+        .expect("python");
+
+    // 6 sites share a long 7-line TableStyle block (higher impact, so accepted first).
+    // 2 additional sites share only the last 4 lines (shifted suffix).
+    // The secondary shifted cluster must not echo all 6 already-covered sites; it keeps only the
+    // 2 fresh sites plus 1 canonical covered partner (3x instead of 8x).
+    let mut full_sites = String::new();
+    for idx in 0..6 {
+        writeln!(
+            full_sites,
+            "def full_{idx}(table_{idx}):\n\
+             \x20   table_{idx}.setStyle(TableStyle([\n\
+             \x20       ('FONTNAME', (0, 0), (-1, -1), 'Helvetica'),\n\
+             \x20       ('FONTSIZE', (0, 0), (-1, -1), 9),\n\
+             \x20       ('LEFTPADDING', (0, 0), (-1, -1), 0),\n\
+             \x20       ('RIGHTPADDING', (0, 0), (-1, -1), 0),\n\
+             \x20       ('TOPPADDING', (0, 0), (-1, -1), 0),\n\
+             \x20       ('BOTTOMPADDING', (0, 0), (-1, -1), 0),\n\
+             \x20       ('VALIGN', (0, 0), (-1, -1), 'TOP'),\n\
+             \x20   ]))\n\
+             \x20   return {idx}\n"
+        )
+        .expect("write to String");
+    }
+
+    let shifted_sites = "\
+def shifted_a(other_a):
+    other_a.setStyle(TableStyle([
+        ('RIGHTPADDING', (0, 0), (-1, -1), 0),
+        ('TOPPADDING', (0, 0), (-1, -1), 0),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 0),
+        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+    ]))
+    return 100
+
+def shifted_b(other_b):
+    other_b.setStyle(TableStyle([
+        ('RIGHTPADDING', (0, 0), (-1, -1), 0),
+        ('TOPPADDING', (0, 0), (-1, -1), 0),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 0),
+        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+    ]))
+    return 200
+";
+
+    let file_full = analyze_source(Utf8Path::new("full.py"), spec, &full_sites).expect("full.py");
+    let file_shifted =
+        analyze_source(Utf8Path::new("shifted.py"), spec, shifted_sites).expect("shifted.py");
+
+    let report = RepoReport::from_files_with_duplication(
+        vec![file_full, file_shifted],
+        DuplicationConfig::new(35, 4),
+    );
+    let clusters = report.duplication().clusters();
+    assert_eq!(
+        clusters.len(),
+        2,
+        "expected primary full cluster + 1 capped shifted cluster: {clusters:#?}"
+    );
+    assert_eq!(clusters[0].occurrences().len(), 6);
+    assert_eq!(
+        clusters[1].occurrences().len(),
+        3,
+        "shifted cluster should include 2 fresh sites + 1 canonical partner, not all 6 covered sites: {:#?}",
+        clusters[1]
+    );
+    assert_eq!(
+        clusters[1]
+            .occurrences()
+            .iter()
+            .filter(|occ| occ.file() == "shifted.py")
+            .count(),
+        2
+    );
+    assert_eq!(
+        clusters[1]
+            .occurrences()
+            .iter()
+            .filter(|occ| occ.file() == "full.py")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn one_line_fringe_over_covered_block_is_suppressed() {
+    let spec = registry()
+        .get(&LanguageSlug::new("python"))
+        .expect("python");
+
+    // 6 sites have 5 lines (`LEFT..VALIGN`), 2 sites have 4 lines (`RIGHT..VALIGN`).
+    // Because the 8x 4-line block has higher impact, it is accepted first and covers all 8 sites;
+    // the 6x 5-line block only adds a 1-line fringe (< 50% uncovered) and must not re-emit a
+    // second overlapping cluster.
+    let mut full_sites = String::new();
+    for idx in 0..6 {
+        writeln!(
+            full_sites,
+            "def full_{idx}(table_{idx}):\n\
+             \x20   table_{idx}.setStyle(TableStyle([\n\
+             \x20       ('LEFTPADDING', (0, 0), (-1, -1), 0),\n\
+             \x20       ('RIGHTPADDING', (0, 0), (-1, -1), 0),\n\
+             \x20       ('TOPPADDING', (0, 0), (-1, -1), 0),\n\
+             \x20       ('BOTTOMPADDING', (0, 0), (-1, -1), 0),\n\
+             \x20       ('VALIGN', (0, 0), (-1, -1), 'TOP'),\n\
+             \x20   ]))\n\
+             \x20   return {idx}\n"
+        )
+        .expect("write to String");
+    }
+    let shifted_sites = "\
+def shifted_a(other_a):
+    other_a.setStyle(TableStyle([
+        ('RIGHTPADDING', (0, 0), (-1, -1), 0),
+        ('TOPPADDING', (0, 0), (-1, -1), 0),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 0),
+        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+    ]))
+    return 100
+
+def shifted_b(other_b):
+    other_b.setStyle(TableStyle([
+        ('RIGHTPADDING', (0, 0), (-1, -1), 0),
+        ('TOPPADDING', (0, 0), (-1, -1), 0),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 0),
+        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+    ]))
+    return 200
+";
+
+    let file_full = analyze_source(Utf8Path::new("full.py"), spec, &full_sites).expect("full.py");
+    let file_shifted =
+        analyze_source(Utf8Path::new("shifted.py"), spec, shifted_sites).expect("shifted.py");
+
+    let report = RepoReport::from_files_with_duplication(
+        vec![file_full, file_shifted],
+        DuplicationConfig::new(35, 4),
+    );
+    assert_eq!(
+        report.duplication().clusters().len(),
+        1,
+        "1-line fringe over an already-covered block should not emit a second overlapping cluster: {:#?}",
+        report.duplication().clusters()
+    );
+    assert_eq!(report.duplication().clusters()[0].occurrences().len(), 8);
 }

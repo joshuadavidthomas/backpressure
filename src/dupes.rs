@@ -718,9 +718,7 @@ fn detect_language_duplicates(
     });
 
     let mut state = AcceptanceState::new(n);
-    let mut scratch_positions = Vec::new();
-    let mut scratch_kept = Vec::new();
-    let mut scratch_hashes = Vec::new();
+    let mut scratch = AcceptanceScratch::default();
 
     for candidate in candidates {
         if state.total_covered >= active_tokens {
@@ -732,12 +730,18 @@ fn detect_language_duplicates(
             &mut layout,
             &mut state,
             config,
-            &mut scratch_positions,
-            &mut scratch_kept,
-            &mut scratch_hashes,
+            &mut scratch,
             out,
         );
     }
+}
+
+#[derive(Default)]
+struct AcceptanceScratch {
+    positions: Vec<usize>,
+    kept: Vec<KeptOccurrence>,
+    covered: Vec<KeptOccurrence>,
+    hashes: Vec<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -815,19 +819,13 @@ struct KeptOccurrence {
     local_offset: usize,
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Internal hot-path helper reusing scratch buffers across candidate intervals."
-)]
 fn try_accept_candidate(
     candidate: CandidateInterval,
     sa: &[u32],
     layout: &mut FileLayout<'_>,
     state: &mut AcceptanceState,
     config: DuplicationConfig,
-    positions: &mut Vec<usize>,
-    kept: &mut Vec<KeptOccurrence>,
-    hash_buf: &mut Vec<u64>,
+    scratch: &mut AcceptanceScratch,
     out: &mut Vec<DuplicateCluster>,
 ) {
     let lo = candidate.lo as usize;
@@ -838,23 +836,37 @@ fn try_accept_candidate(
         return;
     }
 
-    positions.clear();
-    positions.extend(sa[lo..=hi].iter().map(|&p| p as usize));
-    if positions.len() < config.occurrences {
+    scratch.positions.clear();
+    scratch
+        .positions
+        .extend(sa[lo..=hi].iter().map(|&p| p as usize));
+    if scratch.positions.len() < config.occurrences {
         return;
     }
 
-    positions.sort_unstable();
-    filter_non_overlapping(positions, len, layout, config.lines, kept);
-    if kept.len() < config.occurrences {
+    scratch.positions.sort_unstable();
+    filter_non_overlapping(
+        &scratch.positions,
+        len,
+        layout,
+        config.lines,
+        &mut scratch.kept,
+    );
+    if scratch.kept.len() < config.occurrences {
         return;
     }
 
-    if !has_enough_fresh_tokens(kept, len, &state.bit, config.tokens) {
+    if !select_cluster_occurrences(
+        &mut scratch.kept,
+        len,
+        &state.bit,
+        config,
+        &mut scratch.covered,
+    ) {
         return;
     }
 
-    let cluster = accept_cluster(kept, len, layout, state, hash_buf);
+    let cluster = accept_cluster(&scratch.kept, len, layout, state, &mut scratch.hashes);
     out.push(cluster);
 }
 
@@ -885,22 +897,87 @@ fn has_fresh_file_in_interval(
     false
 }
 
-fn has_enough_fresh_tokens(
-    kept: &[KeptOccurrence],
+/// Partition `kept` into majority-uncovered ("fresh") sites and already-covered sites, retaining
+/// all fresh sites plus at most `config.occurrences - 1` canonical covered partners.
+///
+/// Capping covered partners prevents shifted sub-slices of an already-reported block from echoing
+/// dozens of covered sites back into the top results, while still letting a new copy pair with a
+/// covered block and keeping cluster counts strictly monotonic as fresh copies are added.
+fn select_cluster_occurrences(
+    kept: &mut Vec<KeptOccurrence>,
     len: usize,
     bit: &FenwickTree,
-    min_tokens: usize,
+    config: DuplicationConfig,
+    covered_scratch: &mut Vec<KeptOccurrence>,
 ) -> bool {
-    let mut fresh_sites = 0usize;
-    let mut total_new_tokens = 0usize;
-    for occ in kept {
+    covered_scratch.clear();
+    let mut fresh_len = 0usize;
+    let mut total_fresh_tokens = 0usize;
+
+    for i in 0..kept.len() {
+        let occ = kept[i];
         let uncovered = len.saturating_sub(bit.range_sum(occ.pos, occ.pos + len));
-        total_new_tokens += uncovered;
-        if uncovered >= min_tokens || uncovered.saturating_mul(2) >= len {
-            fresh_sites += 1;
+        if uncovered.saturating_mul(2) >= len {
+            total_fresh_tokens += uncovered;
+            kept[fresh_len] = occ;
+            fresh_len += 1;
+        } else {
+            covered_scratch.push(occ);
         }
     }
-    fresh_sites > 0 && total_new_tokens >= min_tokens
+    kept.truncate(fresh_len);
+
+    if fresh_len == 0 || total_fresh_tokens < config.tokens {
+        return false;
+    }
+
+    let partner_cap = config.occurrences.saturating_sub(1);
+    let partners_to_take = covered_scratch.len().min(partner_cap);
+    if fresh_len + partners_to_take < config.occurrences {
+        return false;
+    }
+
+    append_canonical_partners(kept, covered_scratch, partners_to_take);
+    true
+}
+
+/// Append up to `count` deterministic covered partners, preferring files not already in `kept`.
+fn append_canonical_partners(
+    kept: &mut Vec<KeptOccurrence>,
+    covered: &[KeptOccurrence],
+    count: usize,
+) {
+    if count == 0 {
+        return;
+    }
+    let fresh_count = kept.len();
+    let mut added = 0usize;
+
+    for &partner in covered {
+        if added == count {
+            return;
+        }
+        if !kept[..fresh_count]
+            .iter()
+            .any(|occ| occ.file_idx == partner.file_idx)
+        {
+            kept.push(partner);
+            added += 1;
+        }
+    }
+
+    for &partner in covered {
+        if added == count {
+            return;
+        }
+        if kept[..fresh_count]
+            .iter()
+            .any(|occ| occ.file_idx == partner.file_idx)
+        {
+            kept.push(partner);
+            added += 1;
+        }
+    }
 }
 
 fn accept_cluster(
