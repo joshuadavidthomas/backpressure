@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::process::Command;
 
+use backpressure::diff::DiffReport;
 use backpressure::diff::analyze_diff;
 use backpressure::dupes::DuplicationConfig;
 use backpressure::metrics::MetricKind;
@@ -212,6 +213,23 @@ fn main_diverged(flag: bool, other: bool) -> i32 {
     dir
 }
 
+#[expect(clippy::expect_used, reason = "Integration test helper")]
+fn render_text(report: &DiffReport) -> String {
+    let mut out = Vec::new();
+    render_diff(
+        report,
+        RenderOptions::new(
+            ViewMode::Overview,
+            OutputFormat::Text,
+            MetricKind::Cognitive,
+            None,
+        ),
+        &mut out,
+    )
+    .expect("render diff text");
+    String::from_utf8(out).expect("utf8")
+}
+
 #[test]
 fn diff_two_dot_and_three_dot_ranges_and_ignores_dirty_working_tree() {
     let dir = init_branched_repo();
@@ -267,19 +285,7 @@ fn base_fn(x: i32) -> i32 {
     assert_eq!(two_dot.summary().changed(), 0);
 
     // Text output shows `<base>..<head>` in the header; JSON includes `head_ref`.
-    let mut text_out = Vec::new();
-    render_diff(
-        &two_dot,
-        RenderOptions::new(
-            ViewMode::Overview,
-            OutputFormat::Text,
-            MetricKind::Cognitive,
-            None,
-        ),
-        &mut text_out,
-    )
-    .expect("render two-dot text");
-    let text = String::from_utf8(text_out).expect("utf8");
+    let text = render_text(&two_dot);
     assert!(
         text.starts_with("Diff main..feature (2 files, 2 functions)\n"),
         "unexpected two-dot header:\n{text}"
@@ -316,6 +322,13 @@ fn base_fn(x: i32) -> i32 {
     assert_eq!(three_dot.summary().added(), 1);
     assert_eq!(three_dot.summary().removed(), 0);
     assert_eq!(three_dot.summary().changed(), 0);
+
+    // Text output keeps the three dots, so a merge-base diff is not mistaken for `main..feature`.
+    let text = render_text(&three_dot);
+    assert!(
+        text.starts_with("Diff main...feature (1 files, 1 functions)\n"),
+        "unexpected three-dot header:\n{text}"
+    );
 }
 
 #[test]

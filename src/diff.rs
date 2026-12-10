@@ -378,6 +378,8 @@ pub struct DiffReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     head_ref: Option<String>,
     #[serde(skip)]
+    target_label: String,
+    #[serde(skip)]
     repo_root: Utf8PathBuf,
     summary: DiffSummary,
     functions: Vec<FunctionDiff>,
@@ -395,6 +397,12 @@ impl DiffReport {
     #[must_use]
     pub fn head_ref(&self) -> Option<&str> {
         self.head_ref.as_deref()
+    }
+
+    /// What the diff compares, for display: `vs REF`, `BASE..HEAD`, or `BASE...HEAD`.
+    #[must_use]
+    pub fn target_label(&self) -> &str {
+        &self.target_label
     }
 
     #[must_use]
@@ -444,6 +452,8 @@ struct ResolvedDiffRange {
     before_ref: String,
     display_base: String,
     target: DiffTarget,
+    /// What the diff compares, as written on the command line (`vs REF`, `BASE..HEAD`, or `BASE...HEAD`).
+    label: String,
 }
 
 impl ResolvedDiffRange {
@@ -453,11 +463,13 @@ impl ResolvedDiffRange {
                 before_ref: base.clone(),
                 display_base: base.clone(),
                 target: DiffTarget::WorkingTree,
+                label: format!("vs {base}"),
             }),
             DiffSpec::TwoDot { base, head } => Ok(Self {
                 before_ref: base.clone(),
                 display_base: base.clone(),
                 target: DiffTarget::Commit(head.clone()),
+                label: format!("{base}..{head}"),
             }),
             DiffSpec::ThreeDot { base, head } => {
                 let merge_base = run_git(repo_root, &["merge-base", base, head])?;
@@ -465,6 +477,7 @@ impl ResolvedDiffRange {
                     before_ref: merge_base.trim().to_owned(),
                     display_base: base.clone(),
                     target: DiffTarget::Commit(head.clone()),
+                    label: format!("{base}...{head}"),
                 })
             }
         }
@@ -557,6 +570,7 @@ pub fn analyze_diff_spec(
     Ok(DiffReport {
         base_ref: range.display_base.clone(),
         head_ref: range.head_ref(),
+        target_label: range.label,
         repo_root,
         summary,
         functions: all_diffs,

@@ -1802,13 +1802,6 @@ fn render_diff_json<W: Write>(
     Ok(())
 }
 
-fn format_diff_target_label(report: &DiffReport) -> String {
-    match report.head_ref() {
-        Some(head) => format!("{}..{head}", report.base_ref()),
-        None => format!("vs {}", report.base_ref()),
-    }
-}
-
 fn render_diff_text<W: Write>(
     report: &DiffReport,
     options: RenderOptions,
@@ -1818,7 +1811,7 @@ fn render_diff_text<W: Write>(
     let summary = report.summary();
     let total_fns = summary.added() + summary.changed() + summary.removed();
     let dupes = report.duplicates();
-    let target_label = format_diff_target_label(report);
+    let target_label = report.target_label();
     if total_fns == 0 && dupes.is_empty() {
         writeln!(
             writer,
@@ -1829,7 +1822,7 @@ fn render_diff_text<W: Write>(
     }
 
     if total_fns > 0 {
-        render_diff_functions(report, &target_label, total_fns, options, color, writer)?;
+        render_diff_functions(report, target_label, total_fns, options, color, writer)?;
     }
 
     if !dupes.is_empty() {
@@ -1840,7 +1833,7 @@ fn render_diff_text<W: Write>(
         };
         render_diff_duplicates(
             report,
-            &target_label,
+            target_label,
             dupes,
             position,
             options,
