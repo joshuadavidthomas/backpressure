@@ -111,6 +111,15 @@ impl WalkOptions {
         self
     }
 
+    /// Worker count for a directory walk: `threads` when set, otherwise every available core.
+    /// The `ignore` crate's own default stops at 12, leaving cores idle on larger machines.
+    pub(crate) fn walker_threads(&self) -> usize {
+        self.threads.map_or_else(
+            || std::thread::available_parallelism().map_or(1, NonZeroUsize::get),
+            NonZeroUsize::get,
+        )
+    }
+
     /// Active duplication detection mode.
     #[must_use]
     pub const fn duplication_mode(&self) -> DuplicationMode {
@@ -322,7 +331,7 @@ fn analyze_directory_parallel(
     builder
         .standard_filters(true)
         .overrides(overrides)
-        .threads(options.threads().map_or(0, NonZeroUsize::get));
+        .threads(options.walker_threads());
     let canonical_root = std::fs::canonicalize(root).map_err(|err| Error::ReadFile {
         path: root.to_owned(),
         source: err,
