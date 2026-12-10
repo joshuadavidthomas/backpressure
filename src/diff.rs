@@ -371,12 +371,28 @@ impl DiffSummary {
     }
 }
 
+/// Which kind of comparison a diff made, named after the `bp diff` argument that selects it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiffRange {
+    /// `REF`: the working tree against `REF`.
+    WorkingTree,
+    /// `BASE..HEAD`: commit `HEAD` against commit `BASE`.
+    TwoDot,
+    /// `BASE...HEAD`: commit `HEAD` against the merge base of `BASE` and `HEAD`.
+    ThreeDot,
+}
+
 /// Full before/after complexity and duplication diff report against a git ref or commit range.
 #[derive(Debug, Clone, Serialize)]
 pub struct DiffReport {
+    range: DiffRange,
     base_ref: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     head_ref: Option<String>,
+    /// Commit the `before` side was read from for `BASE...HEAD`, which `base_ref` alone does not name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    merge_base: Option<String>,
     #[serde(skip)]
     target_label: String,
     #[serde(skip)]
@@ -388,6 +404,17 @@ pub struct DiffReport {
 }
 
 impl DiffReport {
+    #[must_use]
+    pub const fn range(&self) -> DiffRange {
+        self.range
+    }
+
+    /// Merge-base commit compared against for `BASE...HEAD`, or `None` for other ranges.
+    #[must_use]
+    pub fn merge_base(&self) -> Option<&str> {
+        self.merge_base.as_deref()
+    }
+
     #[must_use]
     pub fn base_ref(&self) -> &str {
         &self.base_ref
@@ -449,6 +476,7 @@ struct ChangedFile<'a> {
 }
 
 struct ResolvedDiffRange {
+    range: DiffRange,
     before_ref: String,
     display_base: String,
     target: DiffTarget,
@@ -460,12 +488,14 @@ impl ResolvedDiffRange {
     fn resolve(repo_root: &Utf8Path, spec: &DiffSpec) -> Result<Self, Error> {
         match spec {
             DiffSpec::WorkingTree { base } => Ok(Self {
+                range: DiffRange::WorkingTree,
                 before_ref: base.clone(),
                 display_base: base.clone(),
                 target: DiffTarget::WorkingTree,
                 label: format!("vs {base}"),
             }),
             DiffSpec::TwoDot { base, head } => Ok(Self {
+                range: DiffRange::TwoDot,
                 before_ref: base.clone(),
                 display_base: base.clone(),
                 target: DiffTarget::Commit(head.clone()),
@@ -474,12 +504,20 @@ impl ResolvedDiffRange {
             DiffSpec::ThreeDot { base, head } => {
                 let merge_base = run_git(repo_root, &["merge-base", base, head])?;
                 Ok(Self {
+                    range: DiffRange::ThreeDot,
                     before_ref: merge_base.trim().to_owned(),
                     display_base: base.clone(),
                     target: DiffTarget::Commit(head.clone()),
                     label: format!("{base}...{head}"),
                 })
             }
+        }
+    }
+
+    fn merge_base(&self) -> Option<String> {
+        match self.range {
+            DiffRange::ThreeDot => Some(self.before_ref.clone()),
+            DiffRange::WorkingTree | DiffRange::TwoDot => None,
         }
     }
 
@@ -568,8 +606,10 @@ pub fn analyze_diff_spec(
 
     let summary = summarize_diffs(files_with_changes, &all_diffs);
     Ok(DiffReport {
+        range: range.range,
         base_ref: range.display_base.clone(),
         head_ref: range.head_ref(),
+        merge_base: range.merge_base(),
         target_label: range.label,
         repo_root,
         summary,

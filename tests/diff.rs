@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::process::Command;
 
+use backpressure::diff::DiffRange;
 use backpressure::diff::DiffReport;
 use backpressure::diff::analyze_diff;
 use backpressure::dupes::DuplicationConfig;
@@ -329,6 +330,50 @@ fn base_fn(x: i32) -> i32 {
         text.starts_with("Diff main...feature (1 files, 1 functions)\n"),
         "unexpected three-dot header:\n{text}"
     );
+}
+
+#[test]
+fn diff_json_names_the_range_and_the_merge_base_it_compared() {
+    let dir = init_branched_repo();
+    let registry = support::pack_registry(&["rust"]).expect("rust pack");
+    let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 path");
+    let options = WalkOptions::new(HashSet::new());
+    let fork_point = Command::new("git")
+        .arg("-C")
+        .arg(dir.path())
+        .args(["rev-parse", "main~1"])
+        .output()
+        .expect("git rev-parse");
+    let fork_point = String::from_utf8(fork_point.stdout).expect("utf8");
+
+    let cases = [
+        ("main", DiffRange::WorkingTree, None),
+        ("main..feature", DiffRange::TwoDot, None),
+        (
+            "main...feature",
+            DiffRange::ThreeDot,
+            Some(fork_point.trim()),
+        ),
+    ];
+    for (spec, range, merge_base) in cases {
+        let report =
+            analyze_diff(std::slice::from_ref(&root), spec, &registry, &options).expect("diff");
+        assert_eq!(report.range(), range, "{spec}");
+        assert_eq!(report.merge_base(), merge_base, "{spec}");
+
+        let mut out = Vec::new();
+        let json_options = RenderOptions::new(
+            ViewMode::Overview,
+            OutputFormat::Json,
+            MetricKind::Cognitive,
+            None,
+        );
+        render_diff(&report, json_options, &mut out).expect("render diff json");
+        let json: serde_json::Value = serde_json::from_slice(&out).expect("valid json");
+        let expected_range = serde_json::to_value(range).expect("range json");
+        assert_eq!(json["range"], expected_range, "{spec}");
+        assert_eq!(json["merge_base"].as_str(), merge_base, "{spec}");
+    }
 }
 
 #[test]

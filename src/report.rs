@@ -23,6 +23,7 @@ use crate::churn::FileHotspot;
 use crate::churn::HOTSPOT_SCORE_FORMULA;
 use crate::churn::HotspotSort;
 use crate::churn::HotspotsReport;
+use crate::diff::DiffRange;
 use crate::diff::DiffReport;
 use crate::diff::FunctionChange;
 use crate::diff::FunctionDiff;
@@ -1797,9 +1798,12 @@ fn summarize_file_row(file: &FileMetrics) -> (FileRow<'_>, BigUint) {
 #[derive(Serialize)]
 struct DiffJsonEnvelope<'a> {
     schema_version: u32,
+    range: DiffRange,
     base_ref: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     head_ref: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    merge_base: Option<&'a str>,
     summary: &'a crate::diff::DiffSummary,
     functions: Vec<&'a FunctionDiff>,
     duplicates: Vec<&'a DuplicateCluster>,
@@ -1818,8 +1822,10 @@ fn render_diff_json<W: Write>(
     }
     let envelope = DiffJsonEnvelope {
         schema_version: 1,
+        range: report.range(),
         base_ref: report.base_ref(),
         head_ref: report.head_ref(),
+        merge_base: report.merge_base(),
         summary: report.summary(),
         functions: funcs,
         duplicates,
