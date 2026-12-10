@@ -50,7 +50,14 @@ class TrajectoryStep(BaseModel):
 class FinalMetrics(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
+    total_cost_usd: float | None = None
     cost_usd: float | None = None
+
+    def resolved_cost_usd(self) -> float | None:
+        for val in (self.total_cost_usd, self.cost_usd):
+            if val is not None and math.isfinite(val):
+                return val
+        return None
 
 
 class Trajectory(BaseModel):
@@ -66,11 +73,18 @@ class VerifierResult(BaseModel):
     rewards: dict[str, float | int] = Field(default_factory=dict)
 
 
+class AgentResult(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    cost_usd: float | None = None
+
+
 class TrialResultFile(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     task_name: str = ""
     verifier_result: VerifierResult | None = None
+    agent_result: AgentResult | None = None
 
 
 class TrialSummary(BaseModel):
@@ -79,6 +93,7 @@ class TrialSummary(BaseModel):
     trial_dir: Path
     rewards: dict[str, float]
     step_rewards: dict[str, dict[str, float]] = Field(default_factory=dict)
+    skill_loads: int = 0
     bp_calls: int = 0
     bp_subcommands: dict[str, int] = Field(default_factory=dict)
     turns: int = 0
@@ -89,6 +104,10 @@ class GroupSummary(BaseModel):
     trials: int
     passed: int
     pass_rate: float
+    erosion_mean: float | None = None
+    verbosity_mean: float | None = None
+    tiny_fn_ratio_mean: float | None = None
+    stray_files_mean: float | None = None
     worst_cognitive_mean: float | None = None
     avg_cognitive_mean: float | None = None
     worst_cyclomatic_mean: float | None = None
@@ -97,8 +116,15 @@ class GroupSummary(BaseModel):
     functions_mean: float | None = None
     code_lines_mean: float | None = None
     diff_cognitive_delta_mean: float | None = None
+    cost_usd_mean: float | None = None
+    cost_per_pass: float | None = None
+    skill_loads_mean: float = 0.0
     bp_calls_mean: float = 0.0
     turns_mean: float = 0.0
+    strict_ckpt_rate: float | None = None
+    isolated_ckpt_rate: float | None = None
+    erosion_delta_mean: float | None = None
+    erosion_increase_rate: float | None = None
 
 
 def load_json(path: Path) -> Any:
@@ -136,7 +162,8 @@ def extract_command_strings(obj: Any) -> list[str]:
     return found
 
 
-def inspect_trajectory(trial_dir: Path) -> tuple[int, dict[str, int], int, float | None]:
+def inspect_trajectory(trial_dir: Path) -> tuple[int, int, dict[str, int], int, float | None]:
+    skill_loads = 0
     bp_calls = 0
     subcommands: dict[str, int] = defaultdict(int)
     turns = 0
@@ -158,6 +185,8 @@ def inspect_trajectory(trial_dir: Path) -> tuple[int, dict[str, int], int, float
             if step.source == "agent":
                 turns += 1
             for call in step.tool_calls:
+                if (call.function_name or "").lower() == "skill":
+                    skill_loads += 1
                 for text in extract_command_strings(call.arguments):
                     if not BP_CMD_RE.search(text):
                         continue
@@ -169,12 +198,12 @@ def inspect_trajectory(trial_dir: Path) -> tuple[int, dict[str, int], int, float
                     else:
                         subcommands["other"] += 1
 
-        if traj.final_metrics and traj.final_metrics.cost_usd is not None:
-            cost = traj.final_metrics.cost_usd
-            if math.isfinite(cost):
+        if traj.final_metrics is not None:
+            cost = traj.final_metrics.resolved_cost_usd()
+            if cost is not None:
                 cost_usd = (cost_usd or 0.0) + cost
 
-    return bp_calls, dict(subcommands), turns, cost_usd
+    return skill_loads, bp_calls, dict(subcommands), turns, cost_usd
 
 
 def load_arm_trials(arm: str, job_dir: Path) -> list[TrialSummary]:
@@ -193,12 +222,16 @@ def load_arm_trials(arm: str, job_dir: Path) -> list[TrialSummary]:
 
         task_name = ""
         rewards: dict[str, float] = {}
+        result_cost: float | None = None
         if raw_result is not None:
             try:
                 parsed = TrialResultFile.model_validate(raw_result)
                 task_name = parsed.task_name
                 if parsed.verifier_result is not None:
                     rewards = to_float_rewards(parsed.verifier_result.rewards)
+                if parsed.agent_result is not None and parsed.agent_result.cost_usd is not None:
+                    if math.isfinite(parsed.agent_result.cost_usd):
+                        result_cost = parsed.agent_result.cost_usd
             except ValidationError:
                 pass
         if not rewards:
@@ -214,7 +247,8 @@ def load_arm_trials(arm: str, job_dir: Path) -> list[TrialSummary]:
                 if parsed_step:
                     step_rewards[step_dir.name] = parsed_step
 
-        bp_calls, bp_subs, turns, cost = inspect_trajectory(child)
+        skill_loads, bp_calls, bp_subs, turns, traj_cost = inspect_trajectory(child)
+        cost = traj_cost if traj_cost is not None else result_cost
         trials.append(
             TrialSummary(
                 arm=arm,
@@ -222,6 +256,7 @@ def load_arm_trials(arm: str, job_dir: Path) -> list[TrialSummary]:
                 trial_dir=child,
                 rewards=rewards,
                 step_rewards=step_rewards,
+                skill_loads=skill_loads,
                 bp_calls=bp_calls,
                 bp_subcommands=bp_subs,
                 turns=turns,
@@ -232,8 +267,88 @@ def load_arm_trials(arm: str, job_dir: Path) -> list[TrialSummary]:
     return trials
 
 
+def natural_sort_key(name: str) -> list[int | str]:
+    return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", name)]
+
+
+def trial_passed(trial: TrialSummary) -> bool:
+    if "tests_passed" in trial.rewards:
+        return trial.rewards["tests_passed"] >= 1.0
+    if "strict_pass_rate" in trial.rewards:
+        return trial.rewards["strict_pass_rate"] >= 1.0
+    return trial.rewards.get("reward", 0.0) >= 1.0
+
+
+def step_strict_ok(step: dict[str, float]) -> bool:
+    if "strict_passed" in step:
+        return step["strict_passed"] >= 1.0
+    if "strict_pass_rate" in step:
+        return step["strict_pass_rate"] >= 1.0
+    if "tests_passed" in step:
+        return step["tests_passed"] >= 1.0
+    return step.get("reward", 0.0) >= 1.0
+
+
+def step_isolated_ok(step: dict[str, float]) -> bool:
+    if "isolated_passed" in step:
+        return step["isolated_passed"] >= 1.0
+    if "isolated_pass_rate" in step:
+        return step["isolated_pass_rate"] >= 1.0
+    return step_strict_ok(step)
+
+
+def compute_multistep_stats(
+    trials: list[TrialSummary],
+) -> tuple[float | None, float | None, float | None, float | None]:
+    """Compute strict/isolated checkpoint pass rates, erosion delta, and erosion increase rate."""
+    strict_hits = 0
+    isolated_hits = 0
+    total_ckpts = 0
+    erosion_deltas: list[float] = []
+    erosion_increases = 0
+    erosion_transitions = 0
+
+    for trial in trials:
+        if not trial.step_rewards:
+            continue
+        ordered = sorted(trial.step_rewards.keys(), key=natural_sort_key)
+        prior_strict = True
+        erosions: list[float] = []
+        for step_name in ordered:
+            step = trial.step_rewards[step_name]
+            total_ckpts += 1
+            if step_isolated_ok(step):
+                isolated_hits += 1
+            prior_strict = prior_strict and step_strict_ok(step)
+            if prior_strict:
+                strict_hits += 1
+            if "erosion" in step:
+                erosions.append(step["erosion"])
+        if len(erosions) >= 2:
+            erosion_deltas.append(erosions[-1] - erosions[0])
+            for prev, curr in zip(erosions, erosions[1:]):
+                erosion_transitions += 1
+                if curr > prev + 1e-9:
+                    erosion_increases += 1
+
+    strict_rate = (strict_hits / total_ckpts) if total_ckpts else None
+    isolated_rate = (isolated_hits / total_ckpts) if total_ckpts else None
+    delta_mean = statistics.fmean(erosion_deltas) if erosion_deltas else None
+    inc_rate = (erosion_increases / erosion_transitions) if erosion_transitions else None
+    return strict_rate, isolated_rate, delta_mean, inc_rate
+
+
 def mean_or_dash(values: list[float], fmt: str = "{:.1f}") -> str:
     return fmt.format(statistics.fmean(values)) if values else "-"
+
+
+def format_cost_per_pass(costs: list[float], passed_count: int) -> str:
+    if not costs:
+        return "-"
+    total_cost = sum(costs)
+    if passed_count == 0:
+        return "inf" if total_cost > 0 else "-"
+    return f"${total_cost / passed_count:.2f}"
 
 
 def median_npath(log10_values: list[float]) -> str:
@@ -248,7 +363,7 @@ def median_npath(log10_values: list[float]) -> str:
 
 def summarize_group(trials: list[TrialSummary]) -> GroupSummary:
     total = len(trials)
-    passing = [t for t in trials if t.rewards.get("tests_passed", 0.0) >= 1.0]
+    passing = [t for t in trials if trial_passed(t)]
     pool = passing if passing else trials
 
     def collect(key: str) -> list[float]:
@@ -259,10 +374,19 @@ def summarize_group(trials: list[TrialSummary]) -> GroupSummary:
         return statistics.fmean(vals) if vals else None
 
     npath_vals = collect("worst_npath_log10")
+    costs = [t.cost_usd for t in trials if t.cost_usd is not None]
+    cost_mean = statistics.fmean(costs) if costs else None
+    cost_per_pass = (sum(costs) / len(passing)) if (costs and passing) else None
+    strict_ckpt, isolated_ckpt, erosion_delta, erosion_inc = compute_multistep_stats(trials)
+
     return GroupSummary(
         trials=total,
         passed=len(passing),
         pass_rate=(len(passing) / total) if total else 0.0,
+        erosion_mean=opt_mean("erosion"),
+        verbosity_mean=opt_mean("verbosity"),
+        tiny_fn_ratio_mean=opt_mean("tiny_fn_ratio"),
+        stray_files_mean=opt_mean("stray_files"),
         worst_cognitive_mean=opt_mean("worst_cognitive"),
         avg_cognitive_mean=opt_mean("avg_cognitive"),
         worst_cyclomatic_mean=opt_mean("worst_cyclomatic"),
@@ -271,8 +395,15 @@ def summarize_group(trials: list[TrialSummary]) -> GroupSummary:
         functions_mean=opt_mean("functions"),
         code_lines_mean=opt_mean("code_lines"),
         diff_cognitive_delta_mean=opt_mean("diff_cognitive_delta"),
+        cost_usd_mean=cost_mean,
+        cost_per_pass=cost_per_pass,
+        skill_loads_mean=statistics.fmean([float(t.skill_loads) for t in trials]) if trials else 0.0,
         bp_calls_mean=statistics.fmean([float(t.bp_calls) for t in trials]) if trials else 0.0,
         turns_mean=statistics.fmean([float(t.turns) for t in trials]) if trials else 0.0,
+        strict_ckpt_rate=strict_ckpt,
+        isolated_ckpt_rate=isolated_ckpt,
+        erosion_delta_mean=erosion_delta,
+        erosion_increase_rate=erosion_inc,
     )
 
 
@@ -288,10 +419,10 @@ def render_markdown(arms: list[str], all_trials: list[TrialSummary]) -> str:
     lines = [
         "# Backpressure Eval Summary",
         "",
-        "Complexity metrics are averaged over passing runs (`tests_passed == 1`).",
+        "Complexity metrics are averaged over passing runs (falling back to all runs when none pass).",
         "",
-        "| Task | Arm | Pass | Worst Cog | Avg Cog | Worst Cyc | Worst Nest | Med NPath | Fns | Diff Cog Δ | `bp` Calls |",
-        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Task | Arm | Pass | Erosion | Worst Cog | Avg Cog | Worst Cyc | Worst Nest | Med NPath | Fns | Tiny% | Stray | Diff Cog Δ | $/Pass | Skill | `bp` Calls |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
 
     for task in tasks:
@@ -299,8 +430,9 @@ def render_markdown(arms: list[str], all_trials: list[TrialSummary]) -> str:
             trials = by_task_arm.get((task, arm), [])
             if not trials:
                 continue
-            passing = [t for t in trials if t.rewards.get("tests_passed", 0.0) >= 1.0]
+            passing = [t for t in trials if trial_passed(t)]
             pool = passing if passing else trials
+            erosion = [t.rewards["erosion"] for t in pool if "erosion" in t.rewards]
             cog = [t.rewards["worst_cognitive"] for t in pool if "worst_cognitive" in t.rewards]
             avg_cog = [t.rewards["avg_cognitive"] for t in pool if "avg_cognitive" in t.rewards]
             cyc = [t.rewards["worst_cyclomatic"] for t in pool if "worst_cyclomatic" in t.rewards]
@@ -309,40 +441,80 @@ def render_markdown(arms: list[str], all_trials: list[TrialSummary]) -> str:
                 t.rewards["worst_npath_log10"] for t in pool if "worst_npath_log10" in t.rewards
             ]
             fns = [t.rewards["functions"] for t in pool if "functions" in t.rewards]
+            tiny = [t.rewards["tiny_fn_ratio"] for t in pool if "tiny_fn_ratio" in t.rewards]
+            stray = [t.rewards["stray_files"] for t in pool if "stray_files" in t.rewards]
             diff_cog = [
                 t.rewards["diff_cognitive_delta"]
                 for t in pool
                 if "diff_cognitive_delta" in t.rewards
             ]
+            costs = [t.cost_usd for t in trials if t.cost_usd is not None]
+            skill_loads = [float(t.skill_loads) for t in trials]
             bp_calls = [float(t.bp_calls) for t in trials]
 
             lines.append(
                 f"| `{task}` | `{arm}` | {len(passing)}/{len(trials)} "
+                f"| {mean_or_dash(erosion, '{:.3f}')} "
                 f"| {mean_or_dash(cog)} | {mean_or_dash(avg_cog, '{:.2f}')} "
                 f"| {mean_or_dash(cyc)} | {mean_or_dash(nest)} "
                 f"| {median_npath(npath)} | {mean_or_dash(fns)} "
-                f"| {mean_or_dash(diff_cog, '{:+.1f}')} | {mean_or_dash(bp_calls)} |"
+                f"| {mean_or_dash(tiny, '{:.0%}')} | {mean_or_dash(stray)} "
+                f"| {mean_or_dash(diff_cog, '{:+.1f}')} "
+                f"| {format_cost_per_pass(costs, len(passing))} "
+                f"| {mean_or_dash(skill_loads)} "
+                f"| {mean_or_dash(bp_calls)} |"
             )
 
     step_rows: list[str] = []
+    trajectory_rows: list[str] = []
     for task in tasks:
         for arm in arms:
             trials = by_task_arm.get((task, arm), [])
-            step_names = sorted({s for t in trials for s in t.step_rewards})
+            step_names = sorted({s for t in trials for s in t.step_rewards}, key=natural_sort_key)
+            if not step_names:
+                continue
+
+            strict_by_trial_step: dict[tuple[Path, str], bool] = {}
+            for trial in trials:
+                prior_strict = True
+                for s in step_names:
+                    if s not in trial.step_rewards:
+                        prior_strict = False
+                        continue
+                    prior_strict = prior_strict and step_strict_ok(trial.step_rewards[s])
+                    strict_by_trial_step[(trial.trial_dir, s)] = prior_strict
+
             for step_name in step_names:
-                step_dicts = [
-                    t.step_rewards[step_name] for t in trials if step_name in t.step_rewards
-                ]
-                passed = sum(1 for d in step_dicts if d.get("tests_passed", 0.0) >= 1.0)
+                trials_with_step = [t for t in trials if step_name in t.step_rewards]
+                step_dicts = [t.step_rewards[step_name] for t in trials_with_step]
+                strict_passed = sum(
+                    1
+                    for t in trials_with_step
+                    if strict_by_trial_step.get((t.trial_dir, step_name), False)
+                )
+                isolated_passed = sum(1 for d in step_dicts if step_isolated_ok(d))
+                erosion = [d["erosion"] for d in step_dicts if "erosion" in d]
                 cog = [d["worst_cognitive"] for d in step_dicts if "worst_cognitive" in d]
                 nest = [d["worst_nesting"] for d in step_dicts if "worst_nesting" in d]
                 diff_cog = [
                     d["diff_cognitive_delta"] for d in step_dicts if "diff_cognitive_delta" in d
                 ]
                 step_rows.append(
-                    f"| `{task}` | `{arm}` | `{step_name}` | {passed}/{len(step_dicts)} "
-                    f"| {mean_or_dash(cog)} | {mean_or_dash(nest)} | {mean_or_dash(diff_cog, '{:+.1f}')} |"
+                    f"| `{task}` | `{arm}` | `{step_name}` "
+                    f"| {strict_passed}/{len(step_dicts)} | {isolated_passed}/{len(step_dicts)} "
+                    f"| {mean_or_dash(erosion, '{:.3f}')} "
+                    f"| {mean_or_dash(cog)} | {mean_or_dash(nest)} "
+                    f"| {mean_or_dash(diff_cog, '{:+.1f}')} |"
                 )
+
+            strict_rate, isolated_rate, erosion_delta, erosion_inc = compute_multistep_stats(trials)
+            strict_str = f"{strict_rate:.0%}" if strict_rate is not None else "-"
+            iso_str = f"{isolated_rate:.0%}" if isolated_rate is not None else "-"
+            delta_str = f"{erosion_delta:+.3f}" if erosion_delta is not None else "-"
+            inc_str = f"{erosion_inc:.0%}" if erosion_inc is not None else "-"
+            trajectory_rows.append(
+                f"| `{task}` | `{arm}` | {strict_str} | {iso_str} | {delta_str} | {inc_str} |"
+            )
 
     if step_rows:
         lines.extend(
@@ -350,9 +522,21 @@ def render_markdown(arms: list[str], all_trials: list[TrialSummary]) -> str:
                 "",
                 "## Multi-step Checkpoint Progression",
                 "",
-                "| Task | Arm | Step | Pass | Worst Cog | Worst Nest | Step Diff Cog Δ |",
-                "| --- | --- | --- | ---: | ---: | ---: | ---: |",
+                "| Task | Arm | Step | Strict | Isolated | Erosion | Worst Cog | Worst Nest | Step Diff Cog Δ |",
+                "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
                 *step_rows,
+            ]
+        )
+
+    if trajectory_rows:
+        lines.extend(
+            [
+                "",
+                "## Multi-step Trajectory Summary",
+                "",
+                "| Task | Arm | Strict Ckpt% | Isolated Ckpt% | Erosion Δ (First→Last) | Erosion↑ Rate |",
+                "| --- | --- | ---: | ---: | ---: | ---: |",
+                *trajectory_rows,
             ]
         )
 

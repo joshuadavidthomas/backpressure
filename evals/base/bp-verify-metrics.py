@@ -69,11 +69,20 @@ class Complexity(BaseModel):
     exits: MetricSummary = Field(default_factory=MetricSummary)
 
 
+class BpFunction(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    lines: int = 0
+    cyclomatic: int = 0
+    cognitive: int = 0
+
+
 class BpReport(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     overview: Overview = Field(default_factory=Overview)
     complexity: Complexity = Field(default_factory=Complexity)
+    functions: list[BpFunction] = Field(default_factory=list)
 
 
 class DiffSummary(BaseModel):
@@ -102,8 +111,13 @@ class BpDiff(BaseModel):
 class RewardPayload(BaseModel):
     reward: float
     tests_passed: int
+    strict_passed: int | None = None
+    isolated_passed: int | None = None
     functions: int
     code_lines: int
+    erosion: float
+    tiny_fn_ratio: float
+    stray_files: int
     worst_cognitive: int
     avg_cognitive: float
     total_cognitive: int
@@ -124,8 +138,100 @@ class RewardPayload(BaseModel):
     modified: int | None = None
 
 
+IGNORED_DIRS = frozenset(
+    {
+        ".git",
+        ".bp",
+        ".venv",
+        "venv",
+        "target",
+        "node_modules",
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        "dist",
+        "build",
+    }
+)
+IGNORED_FILES = frozenset({"Cargo.lock", "setup.sh", ".DS_Store"})
+IGNORED_SUFFIXES = (".pyc", ".pyo", ".tsbuildinfo")
+
+
 def safe_log10(n: int) -> float:
     return round(math.log10(n), 4) if n > 0 else 0.0
+
+
+def compute_erosion(functions: list[BpFunction], cc_threshold: int = 10) -> float:
+    """SlopCodeBench structural erosion: share of CC * sqrt(SLOC) mass in CC > 10 functions."""
+    total_mass = 0.0
+    high_mass = 0.0
+    for fn in functions:
+        mass = float(fn.cyclomatic) * math.sqrt(max(fn.lines, 0))
+        total_mass += mass
+        if fn.cyclomatic > cc_threshold:
+            high_mass += mass
+    if total_mass <= 0.0:
+        return 0.0
+    return round(high_mass / total_mass, 4)
+
+
+def compute_tiny_fn_ratio(functions: list[BpFunction], max_lines: int = 3) -> float:
+    """Share of functions with <= max_lines lines and cyclomatic <= 1 (trivial-wrapper guard)."""
+    if not functions:
+        return 0.0
+    tiny = sum(1 for fn in functions if fn.lines <= max_lines and fn.cyclomatic <= 1)
+    return round(tiny / len(functions), 4)
+
+
+def baseline_git_files(cwd: Path) -> set[str]:
+    roots = subprocess.run(
+        ["git", "rev-list", "--max-parents=0", "HEAD"],
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if roots.returncode != 0 or not roots.stdout.strip():
+        return set()
+    root_sha = roots.stdout.strip().splitlines()[0]
+    ls = subprocess.run(
+        ["git", "ls-tree", "-r", "--name-only", root_sha],
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if ls.returncode != 0:
+        return set()
+    return {line.strip() for line in ls.stdout.splitlines() if line.strip()}
+
+
+def count_stray_files(cwd: Path, src: str) -> int:
+    """Count extra files left outside src/, tests/, and the initial commit."""
+    allowed_roots: set[str] = {"tests"}
+    src_rel = Path(src)
+    if src_rel.parts and src_rel.parts[0] != ".":
+        allowed_roots.add(src_rel.parts[0])
+    else:
+        return 0
+
+    baseline = baseline_git_files(cwd)
+    stray = 0
+    for dirpath, dirnames, filenames in os.walk(cwd):
+        dirnames[:] = [d for d in dirnames if d not in IGNORED_DIRS]
+        rel_dir = Path(dirpath).relative_to(cwd)
+        if rel_dir.parts and rel_dir.parts[0] in allowed_roots:
+            dirnames[:] = []
+            continue
+        for filename in filenames:
+            if filename in IGNORED_FILES or filename.endswith(IGNORED_SUFFIXES):
+                continue
+            rel_posix = (rel_dir / filename).as_posix() if rel_dir.parts else filename
+            if rel_posix in baseline:
+                continue
+            stray += 1
+    return stray
 
 
 def run_bp_json(bp_bin: str, args: list[str], cwd: Path) -> str | None:
@@ -153,6 +259,14 @@ def verify(
         int,
         typer.Option(min=0, max=1, help="1 if the functional test suite passed, 0 otherwise."),
     ],
+    isolated_passed: Annotated[
+        int | None,
+        typer.Option(
+            min=0,
+            max=1,
+            help="1 if this checkpoint's own tests passed in isolation (multi-step tasks).",
+        ),
+    ] = None,
     src: Annotated[
         str,
         typer.Option(help="Path relative to cwd to analyze with `bp report` and `bp diff`."),
@@ -173,6 +287,7 @@ def verify(
     resolved_cwd = cwd.resolve()
     out_dir = out.parent
     out_dir.mkdir(parents=True, exist_ok=True)
+    stray_files = count_stray_files(resolved_cwd, src)
 
     report = BpReport()
     raw_report = run_bp_json(bp_bin, ["report", "--functions", "--json", src], resolved_cwd)
@@ -190,8 +305,13 @@ def verify(
     payload = RewardPayload(
         reward=float(tests_passed),
         tests_passed=tests_passed,
+        strict_passed=tests_passed if isolated_passed is not None else None,
+        isolated_passed=isolated_passed,
         functions=report.overview.functions,
         code_lines=report.overview.lines,
+        erosion=compute_erosion(report.functions),
+        tiny_fn_ratio=compute_tiny_fn_ratio(report.functions),
+        stray_files=stray_files,
         worst_cognitive=comp.cognitive.max_int(),
         avg_cognitive=comp.cognitive.avg_float(),
         total_cognitive=comp.cognitive.total_int(),
