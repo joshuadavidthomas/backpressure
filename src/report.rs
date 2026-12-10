@@ -13,7 +13,7 @@ use termcolor::ColorSpec;
 use termcolor::WriteColor;
 
 use crate::diff::DiffReport;
-use crate::diff::DiffStatus;
+use crate::diff::FunctionChange;
 use crate::diff::FunctionDiff;
 use crate::diff::MetricSnapshot;
 use crate::error::Error;
@@ -365,7 +365,7 @@ fn render_json<W: Write>(
     };
 
     let envelope = JsonEnvelope {
-        schema_version: 1,
+        schema_version: 2,
         overview: JsonOverview {
             functions: report.functions(),
             files: report.files(),
@@ -565,17 +565,13 @@ fn render_complexity_table<W: Write>(
         write_big_decimal(&mut table, summary.max())?;
         write!(table, "\t").map_err(Error::Write)?;
 
-        match (
-            summary.worst_function(),
-            summary.worst_file(),
-            summary.worst_line(),
-        ) {
-            (Some(func), Some(file), Some(line)) => {
-                write_cyan(&mut table, func)?;
+        match summary.worst() {
+            Some(worst) => {
+                write_cyan(&mut table, worst.name())?;
                 write!(table, "\t").map_err(Error::Write)?;
-                write_dim_location(&mut table, file, line)?;
+                write_dim_location(&mut table, worst.file(), worst.line())?;
             }
-            _ => {
+            None => {
                 writeln!(table, "-\t").map_err(Error::Write)?;
             }
         }
@@ -833,45 +829,27 @@ fn render_diff_text<W: Write>(
 }
 
 fn write_diff_row(table: &mut Buffer, diff: &FunctionDiff) -> Result<(), Error> {
-    let status = match diff.status() {
-        DiffStatus::Added => "added",
-        DiffStatus::Changed => "changed",
-        DiffStatus::Removed => "removed",
-    };
-
-    write!(table, "  {status}\t").map_err(Error::Write)?;
+    let change = diff.change();
+    write!(table, "  {}\t", change.label()).map_err(Error::Write)?;
     write_u64_diff_cell(
         table,
-        diff.before().map(MetricSnapshot::cognitive),
-        diff.after().map(MetricSnapshot::cognitive),
+        change,
+        MetricSnapshot::cognitive,
         diff.cognitive_delta(),
     )?;
     write!(table, "\t").map_err(Error::Write)?;
     write_u64_diff_cell(
         table,
-        diff.before().map(MetricSnapshot::cyclomatic),
-        diff.after().map(MetricSnapshot::cyclomatic),
+        change,
+        MetricSnapshot::cyclomatic,
         diff.cyclomatic_delta(),
     )?;
     write!(table, "\t").map_err(Error::Write)?;
-    write_u64_diff_cell(
-        table,
-        diff.before().map(MetricSnapshot::nesting),
-        diff.after().map(MetricSnapshot::nesting),
-        diff.nesting_delta(),
-    )?;
+    write_u64_diff_cell(table, change, MetricSnapshot::nesting, diff.nesting_delta())?;
     write!(table, "\t").map_err(Error::Write)?;
-    write_npath_diff_cell(
-        table,
-        diff.before().map(MetricSnapshot::npath),
-        diff.after().map(MetricSnapshot::npath),
-    )?;
+    write_npath_diff_cell(table, change)?;
     write!(table, "\t").map_err(Error::Write)?;
-    write_lines_diff_cell(
-        table,
-        diff.before().map(MetricSnapshot::lines),
-        diff.after().map(MetricSnapshot::lines),
-    )?;
+    write_lines_diff_cell(table, change)?;
     write!(table, "\t").map_err(Error::Write)?;
     write_cyan(table, diff.name())?;
     write!(table, "\t").map_err(Error::Write)?;
@@ -937,58 +915,62 @@ fn write_signed_delta(buf: &mut Buffer, delta: i128) -> Result<(), Error> {
 
 fn write_u64_diff_cell(
     buf: &mut Buffer,
-    before: Option<u64>,
-    after: Option<u64>,
+    change: &FunctionChange,
+    metric: fn(&MetricSnapshot) -> u64,
     delta: i128,
 ) -> Result<(), Error> {
-    match (before, after) {
-        (Some(b), Some(a)) if b == a => write!(buf, "{a}").map_err(Error::Write),
-        (Some(b), Some(a)) => {
-            let sign = if delta > 0 { "+" } else { "" };
-            write_delta_fmt(buf, delta, format_args!("{b}->{a} ({sign}{delta})"))
+    match change {
+        FunctionChange::Added { after } => {
+            write_delta_fmt(buf, delta, format_args!("+{}", metric(after)))
         }
-        (None, Some(a)) => write_delta_fmt(buf, delta, format_args!("+{a}")),
-        (Some(b), None) => write_delta_fmt(buf, delta, format_args!("-{b}")),
-        (None, None) => write!(buf, "-").map_err(Error::Write),
+        FunctionChange::Removed { before } => {
+            write_delta_fmt(buf, delta, format_args!("-{}", metric(before)))
+        }
+        FunctionChange::Changed { before, after } => {
+            let (b, a) = (metric(before), metric(after));
+            if b == a {
+                write!(buf, "{a}").map_err(Error::Write)
+            } else {
+                let sign = if delta > 0 { "+" } else { "" };
+                write_delta_fmt(buf, delta, format_args!("{b}->{a} ({sign}{delta})"))
+            }
+        }
     }
 }
 
-fn write_npath_diff_cell(
-    buf: &mut Buffer,
-    before: Option<&str>,
-    after: Option<&str>,
-) -> Result<(), Error> {
-    match (before, after) {
-        (Some(b), Some(a)) if b == a => write_big_decimal(buf, a),
-        (Some(b), Some(a)) => {
-            write_big_decimal(buf, b)?;
-            write!(buf, "->").map_err(Error::Write)?;
-            write_big_decimal(buf, a)
-        }
-        (None, Some(a)) => {
+fn write_npath_diff_cell(buf: &mut Buffer, change: &FunctionChange) -> Result<(), Error> {
+    match change {
+        FunctionChange::Added { after } => {
             write!(buf, "+").map_err(Error::Write)?;
-            write_big_decimal(buf, a)
+            write_big_npath(buf, after.npath())
         }
-        (Some(b), None) => {
+        FunctionChange::Removed { before } => {
             write!(buf, "-").map_err(Error::Write)?;
-            write_big_decimal(buf, b)
+            write_big_npath(buf, before.npath())
         }
-        (None, None) => write!(buf, "-").map_err(Error::Write),
+        FunctionChange::Changed { before, after } if before.npath() == after.npath() => {
+            write_big_npath(buf, after.npath())
+        }
+        FunctionChange::Changed { before, after } => {
+            write_big_npath(buf, before.npath())?;
+            write!(buf, "->").map_err(Error::Write)?;
+            write_big_npath(buf, after.npath())
+        }
     }
 }
 
-fn write_lines_diff_cell(
-    buf: &mut Buffer,
-    before: Option<usize>,
-    after: Option<usize>,
-) -> Result<(), Error> {
-    match (before, after) {
-        (Some(b), Some(a)) if b == a => write!(buf, "{a}").map_err(Error::Write),
-        (Some(b), Some(a)) => write!(buf, "{b}->{a}").map_err(Error::Write),
-        (None, Some(a)) => write!(buf, "+{a}").map_err(Error::Write),
-        (Some(b), None) => write!(buf, "-{b}").map_err(Error::Write),
-        (None, None) => write!(buf, "-").map_err(Error::Write),
+fn write_lines_diff_cell(buf: &mut Buffer, change: &FunctionChange) -> Result<(), Error> {
+    match change {
+        FunctionChange::Added { after } => write!(buf, "+{}", after.lines()),
+        FunctionChange::Removed { before } => write!(buf, "-{}", before.lines()),
+        FunctionChange::Changed { before, after } if before.lines() == after.lines() => {
+            write!(buf, "{}", after.lines())
+        }
+        FunctionChange::Changed { before, after } => {
+            write!(buf, "{}->{}", before.lines(), after.lines())
+        }
     }
+    .map_err(Error::Write)
 }
 
 fn write_delta_fmt(buf: &mut Buffer, delta: i128, args: fmt::Arguments<'_>) -> Result<(), Error> {

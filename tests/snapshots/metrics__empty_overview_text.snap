@@ -1,0 +1,20 @@
+---
+source: tests/metrics.rs
+expression: "render_to_string(&empty, ViewMode::Overview, OutputFormat::Text)"
+---
+Overview
+  functions   0
+  files       0
+  lines       0
+  tests       0
+  test lines  0
+
+Complexity
+              total  avg  max  worst  
+  cognitive   0      0.0  0    -      
+  cyclomatic  0      0.0  0    -      
+  nesting     -      0.0  0    -      
+  npath       -      0.0  0    -      
+  exits       0      0.0  0    -      
+
+More detail: --files, --functions [PATHS...], --diff [REF], --json

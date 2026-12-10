@@ -1,7 +1,6 @@
 use std::collections::HashSet;
 use std::process::Command;
 
-use backpressure::diff::DiffStatus;
 use backpressure::diff::analyze_diff;
 use backpressure::metrics::MetricKind;
 use backpressure::metrics::TestInclusion;
@@ -123,50 +122,34 @@ fn diff_reports_added_changed_and_removed_functions() {
     assert_eq!(sorted.len(), 3);
     // Worst regression / highest cognitive delta first: `new_fn` (+3), then `old_helper` (-2), then `cost` (-5).
     assert_eq!(sorted[0].name(), "new_fn");
-    assert_eq!(sorted[0].status(), DiffStatus::Added);
+    assert_eq!(sorted[0].change().label(), "added");
     assert_eq!(sorted[0].cognitive_delta(), 3);
 
     assert_eq!(sorted[1].name(), "old_helper");
-    assert_eq!(sorted[1].status(), DiffStatus::Removed);
+    assert_eq!(sorted[1].change().label(), "removed");
     assert_eq!(sorted[1].cognitive_delta(), -2);
 
     assert_eq!(sorted[2].name(), "cost");
-    assert_eq!(sorted[2].status(), DiffStatus::Changed);
+    assert_eq!(sorted[2].change().label(), "changed");
     assert_eq!(sorted[2].cognitive_delta(), -5);
 
-    let mut text = Vec::new();
-    render_diff(
-        &report,
-        RenderOptions::new(
-            ViewMode::Overview,
-            OutputFormat::Text,
-            MetricKind::Cognitive,
-            None,
-            TestInclusion::Exclude,
-        ),
-        &mut text,
-    )
-    .expect("render diff text");
-    let text_str = String::from_utf8(text).expect("utf8");
-    assert!(text_str.contains("Diff vs HEAD"));
-    assert!(text_str.contains("9->4 (-5)"));
-    assert!(text_str.contains("new_fn"));
-    assert!(!text_str.contains("unchanged"));
+    let render_to_string = |format: OutputFormat| {
+        let mut out = Vec::new();
+        render_diff(
+            &report,
+            RenderOptions::new(
+                ViewMode::Overview,
+                format,
+                MetricKind::Cognitive,
+                None,
+                TestInclusion::Exclude,
+            ),
+            &mut out,
+        )
+        .expect("render diff");
+        String::from_utf8(out).expect("utf8")
+    };
 
-    let mut json = Vec::new();
-    render_diff(
-        &report,
-        RenderOptions::new(
-            ViewMode::Overview,
-            OutputFormat::Json,
-            MetricKind::Cognitive,
-            None,
-            TestInclusion::Exclude,
-        ),
-        &mut json,
-    )
-    .expect("render diff json");
-    let parsed: serde_json::Value = serde_json::from_slice(&json).expect("valid json");
-    assert_eq!(parsed["schema_version"], 1);
-    assert_eq!(parsed["summary"]["cognitive_net"], -4);
+    insta::assert_snapshot!("diff_text", render_to_string(OutputFormat::Text));
+    insta::assert_snapshot!("diff_json", render_to_string(OutputFormat::Json));
 }

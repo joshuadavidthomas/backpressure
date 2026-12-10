@@ -7,6 +7,7 @@ use bstr::ByteSlice;
 use camino::Utf8Path;
 use num_bigint::BigUint;
 use serde::Serialize;
+use serde::ser::SerializeStruct;
 use tree_sitter::Node;
 use tree_sitter::Parser;
 
@@ -68,7 +69,7 @@ pub struct FunctionMetrics {
     cognitive: u64,
     cyclomatic: u64,
     nesting: u64,
-    #[serde(serialize_with = "serialize_biguint")]
+    #[serde(serialize_with = "serialize_npath")]
     npath: BigUint,
     exits: u64,
 }
@@ -274,15 +275,62 @@ impl LanguageSummary {
     }
 }
 
+/// Function with the highest value of a metric, named in that metric's summary row.
+#[derive(Debug, Clone)]
+pub struct WorstFunction {
+    name: String,
+    file: Arc<Utf8Path>,
+    line: usize,
+}
+
+impl WorstFunction {
+    fn of(func: &FunctionMetrics) -> Self {
+        Self {
+            name: func.name().to_owned(),
+            file: func.file_arc(),
+            line: func.line(),
+        }
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    #[must_use]
+    pub fn file(&self) -> &Utf8Path {
+        &self.file
+    }
+
+    #[must_use]
+    pub const fn line(&self) -> usize {
+        self.line
+    }
+}
+
 /// Summary row for a single complexity metric across all analyzed functions.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct MetricSummary {
     total: Option<u64>,
     avg: f64,
     max: String,
-    worst_function: Option<String>,
-    worst_file: Option<Arc<Utf8Path>>,
-    worst_line: Option<usize>,
+    worst: Option<WorstFunction>,
+}
+
+// JSON keeps flat `worst_function`, `worst_file`, and `worst_line` keys, all `null` when no
+// function was analyzed.
+impl Serialize for MetricSummary {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let worst = self.worst.as_ref();
+        let mut state = serializer.serialize_struct("MetricSummary", 6)?;
+        state.serialize_field("total", &self.total)?;
+        state.serialize_field("avg", &self.avg)?;
+        state.serialize_field("max", &self.max)?;
+        state.serialize_field("worst_function", &worst.map(WorstFunction::name))?;
+        state.serialize_field("worst_file", &worst.map(WorstFunction::file))?;
+        state.serialize_field("worst_line", &worst.map(WorstFunction::line))?;
+        state.end()
+    }
 }
 
 impl MetricSummary {
@@ -302,18 +350,8 @@ impl MetricSummary {
     }
 
     #[must_use]
-    pub fn worst_function(&self) -> Option<&str> {
-        self.worst_function.as_deref()
-    }
-
-    #[must_use]
-    pub fn worst_file(&self) -> Option<&Utf8Path> {
-        self.worst_file.as_deref()
-    }
-
-    #[must_use]
-    pub const fn worst_line(&self) -> Option<usize> {
-        self.worst_line
+    pub const fn worst(&self) -> Option<&WorstFunction> {
+        self.worst.as_ref()
     }
 }
 
@@ -1264,9 +1302,7 @@ where
             total: (show_total == ShowTotal::Yes).then_some(0),
             avg: 0.0,
             max: String::from("0"),
-            worst_function: None,
-            worst_file: None,
-            worst_line: None,
+            worst: None,
         };
     }
 
@@ -1296,23 +1332,11 @@ where
     )]
     let avg = total as f64 / funcs.len() as f64;
 
-    let (max, worst_function, worst_file, worst_line) = match worst {
-        Some((func, val)) => (
-            val.to_string(),
-            Some(func.name().to_owned()),
-            Some(func.file_arc()),
-            Some(func.line()),
-        ),
-        None => (String::from("0"), None, None, None),
-    };
-
     MetricSummary {
         total: (show_total == ShowTotal::Yes).then_some(total),
         avg,
-        max,
-        worst_function,
-        worst_file,
-        worst_line,
+        max: worst.map_or_else(|| String::from("0"), |(_, val)| val.to_string()),
+        worst: worst.map(|(func, _)| WorstFunction::of(func)),
     }
 }
 
@@ -1322,9 +1346,7 @@ fn summarize_npath(funcs: &[&FunctionMetrics]) -> MetricSummary {
             total: None,
             avg: 0.0,
             max: String::from("0"),
-            worst_function: None,
-            worst_file: None,
-            worst_line: None,
+            worst: None,
         };
     }
 
@@ -1348,23 +1370,11 @@ fn summarize_npath(funcs: &[&FunctionMetrics]) -> MetricSummary {
     }
 
     let avg = biguint_to_f64(&total) / usize_to_f64(funcs.len());
-    let (max, worst_function, worst_file, worst_line) = match worst {
-        Some(func) => (
-            func.npath().to_string(),
-            Some(func.name().to_owned()),
-            Some(func.file_arc()),
-            Some(func.line()),
-        ),
-        None => (String::from("0"), None, None, None),
-    };
-
     MetricSummary {
         total: None,
         avg,
-        max,
-        worst_function,
-        worst_file,
-        worst_line,
+        max: worst.map_or_else(|| String::from("0"), |func| func.npath().to_string()),
+        worst: worst.map(WorstFunction::of),
     }
 }
 
@@ -1380,13 +1390,10 @@ fn usize_to_f64(value: usize) -> f64 {
     value as f64
 }
 
-fn serialize_biguint<S>(value: &BigUint, serializer: S) -> Result<S::Ok, S::Error>
+/// Serialize an npath count as a decimal string, since it can exceed what JSON numbers hold exactly.
+pub(crate) fn serialize_npath<S>(value: &BigUint, serializer: S) -> Result<S::Ok, S::Error>
 where
     S: serde::Serializer,
 {
-    if let Ok(small) = u64::try_from(value) {
-        serializer.serialize_u64(small)
-    } else {
-        serializer.serialize_str(&value.to_string())
-    }
+    serializer.collect_str(value)
 }

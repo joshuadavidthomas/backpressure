@@ -1,0 +1,93 @@
+---
+source: tests/diff.rs
+expression: "render_to_string(OutputFormat::Json)"
+---
+{
+  "schema_version": 1,
+  "base_ref": "HEAD",
+  "summary": {
+    "files_changed": 2,
+    "added": 1,
+    "changed": 1,
+    "removed": 1,
+    "cognitive_added": 3,
+    "cognitive_removed": 7,
+    "cognitive_net": -4,
+    "cyclomatic_added": 3,
+    "cyclomatic_removed": 2,
+    "cyclomatic_net": 1
+  },
+  "functions": [
+    {
+      "name": "new_fn",
+      "file": "extra.rs",
+      "language": "rust",
+      "status": "added",
+      "before": null,
+      "after": {
+        "line": 2,
+        "lines": 8,
+        "cognitive": 3,
+        "cyclomatic": 3,
+        "nesting": 2,
+        "npath": "3",
+        "exits": 2
+      },
+      "cognitive_delta": 3,
+      "cyclomatic_delta": 3,
+      "nesting_delta": 2,
+      "exits_delta": 2,
+      "lines_delta": 8
+    },
+    {
+      "name": "old_helper",
+      "file": "cost.rs",
+      "language": "rust",
+      "status": "removed",
+      "before": {
+        "line": 18,
+        "lines": 3,
+        "cognitive": 2,
+        "cyclomatic": 2,
+        "nesting": 1,
+        "npath": "2",
+        "exits": 1
+      },
+      "after": null,
+      "cognitive_delta": -2,
+      "cyclomatic_delta": -2,
+      "nesting_delta": -1,
+      "exits_delta": -1,
+      "lines_delta": -3
+    },
+    {
+      "name": "cost",
+      "file": "cost.rs",
+      "language": "rust",
+      "status": "changed",
+      "before": {
+        "line": 6,
+        "lines": 11,
+        "cognitive": 9,
+        "cyclomatic": 4,
+        "nesting": 3,
+        "npath": "4",
+        "exits": 1
+      },
+      "after": {
+        "line": 6,
+        "lines": 6,
+        "cognitive": 4,
+        "cyclomatic": 4,
+        "nesting": 1,
+        "npath": "4",
+        "exits": 2
+      },
+      "cognitive_delta": -5,
+      "cyclomatic_delta": 0,
+      "nesting_delta": -2,
+      "exits_delta": 1,
+      "lines_delta": -5
+    }
+  ]
+}

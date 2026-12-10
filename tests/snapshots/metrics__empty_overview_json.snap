@@ -1,0 +1,57 @@
+---
+source: tests/metrics.rs
+expression: "render_to_string(&empty, ViewMode::Overview, OutputFormat::Json)"
+---
+{
+  "schema_version": 2,
+  "overview": {
+    "functions": 0,
+    "files": 0,
+    "lines": 0,
+    "tests": 0,
+    "test_lines": 0,
+    "languages": []
+  },
+  "complexity": {
+    "cognitive": {
+      "total": 0,
+      "avg": 0.0,
+      "max": "0",
+      "worst_function": null,
+      "worst_file": null,
+      "worst_line": null
+    },
+    "cyclomatic": {
+      "total": 0,
+      "avg": 0.0,
+      "max": "0",
+      "worst_function": null,
+      "worst_file": null,
+      "worst_line": null
+    },
+    "nesting": {
+      "total": null,
+      "avg": 0.0,
+      "max": "0",
+      "worst_function": null,
+      "worst_file": null,
+      "worst_line": null
+    },
+    "npath": {
+      "total": null,
+      "avg": 0.0,
+      "max": "0",
+      "worst_function": null,
+      "worst_file": null,
+      "worst_line": null
+    },
+    "exits": {
+      "total": 0,
+      "avg": 0.0,
+      "max": "0",
+      "worst_function": null,
+      "worst_file": null,
+      "worst_line": null
+    }
+  }
+}
