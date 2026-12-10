@@ -238,7 +238,7 @@ exclude = ["vendor/", "src/generated/**"]
 min_tokens = 35       # minimum Tree-sitter leaf tokens per duplicate block
 min_lines = 4         # minimum line span per duplicate block
 min_occurrences = 2   # minimum copies to form a cluster
-normalized = false    # also match copies that differ only in identifier names or literal values
+normalized = false    # also match copies of logic that differ only in names or values
 ```
 
 To define a standalone Tree-sitter language or override an installed pack's query:

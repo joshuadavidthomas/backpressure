@@ -20,6 +20,7 @@ use backpressure::metrics::RepoReport;
 use backpressure::metrics::TokenExtraction;
 use backpressure::metrics::analyze_bytes_with_tokens;
 use backpressure::metrics::analyze_source;
+use backpressure::query::QueryIndex;
 use backpressure::report::ColorPreference;
 use backpressure::report::DuplicateLayout;
 use backpressure::report::OutputFormat;
@@ -1235,6 +1236,167 @@ def fetch_invoice(ctx):
         norm_report.duplication().clusters()[0].occurrences().len(),
         2
     );
+}
+
+/// Imports, dicts, a verbatim style table, and a renamed function body, twice.
+///
+/// Imports and dicts that differ only in names or values look alike once normalized, but there
+/// is no logic to extract. The style table repeats verbatim, so it stays a duplicate exactly as
+/// without `--normalized`. The two fetch functions differ only in names and contain a branch, so
+/// `--normalized` adds them. The second half is in a different order so neighboring blocks do
+/// not chain into one long match.
+const MIXED_NORMALIZATION_SOURCE: &str = r#"
+from billing.models import Invoice
+from billing.models import Payment
+from billing.models import Refund
+from billing.models import Credit
+from billing.models import Ledger
+from billing.models import Statement
+from billing.models import Account
+
+PRICES = {
+    "basic": 10,
+    "plus": 20,
+    "pro": 30,
+    "team": 40,
+    "corp": 50,
+    "max": 60,
+    "ultra": 70,
+    "mega": 80,
+    "giga": 90,
+}
+
+HEADER_STYLE = [
+    ("LEFTPADDING", (0, 0), (-1, -1), 0),
+    ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+    ("TOPPADDING", (0, 0), (-1, -1), 0),
+    ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+]
+
+def fetch_customer(request):
+    user_profile = getattr(request.user, 'profile', None)
+    client_id = getattr(user_profile, 'client_id', None)
+    with propmix_call_context(
+        source=PropMixCallSource.INTERACTIVE,
+        client_id=str(client_id) if client_id else None,
+    ):
+        return load_customer(client_id)
+
+from orders.models import Order
+from orders.models import Line
+from orders.models import Shipment
+from orders.models import Return
+from orders.models import Coupon
+from orders.models import Cart
+from orders.models import Wishlist
+
+def fetch_invoice(ctx):
+    org_account = getattr(ctx.session, "account", None)
+    tenant_key = getattr(org_account, "tenant_id", None)
+    with billing_call_context(
+        source=BillingCallSource.BACKGROUND,
+        tenant_key=str(tenant_key) if tenant_key else None,
+    ):
+        return load_invoice(tenant_key)
+
+FOOTER_STYLE = [
+    ("LEFTPADDING", (0, 0), (-1, -1), 0),
+    ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+    ("TOPPADDING", (0, 0), (-1, -1), 0),
+    ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+]
+
+LIMITS = {
+    "seats": 1,
+    "projects": 2,
+    "storage": 3,
+    "exports": 4,
+    "webhooks": 5,
+    "tokens": 6,
+    "domains": 7,
+    "regions": 8,
+    "backups": 9,
+}
+"#;
+
+#[expect(clippy::expect_used, reason = "Integration test helper")]
+fn python_cluster_spans(
+    source: &str,
+    normalization: TokenNormalization,
+) -> Vec<Vec<(usize, usize)>> {
+    let py_spec = registry()
+        .get(&LanguageSlug::new("python"))
+        .expect("python");
+    let file = analyze_bytes_with_tokens(
+        Utf8Path::new("mixed.py"),
+        py_spec,
+        source.as_bytes(),
+        TokenExtraction::Collect(normalization),
+    )
+    .expect("analyze");
+    let report = RepoReport::from_files_with_duplication(
+        vec![file],
+        DuplicationConfig::new(35, 4).with_normalization(normalization),
+    );
+    let mut spans: Vec<Vec<(usize, usize)>> = report
+        .duplication()
+        .clusters()
+        .iter()
+        .map(|cluster| {
+            cluster
+                .occurrences()
+                .iter()
+                .map(|occ| (occ.start_line(), occ.end_line()))
+                .collect()
+        })
+        .collect();
+    spans.sort();
+    spans
+}
+
+#[test]
+fn normalized_mode_keeps_identical_copies_and_branching_logic_but_not_renamed_data() {
+    let padding = vec![(22, 27), (55, 60)];
+    assert_eq!(
+        python_cluster_spans(MIXED_NORMALIZATION_SOURCE, TokenNormalization::Exact),
+        vec![padding.clone()]
+    );
+
+    let normalized =
+        python_cluster_spans(MIXED_NORMALIZATION_SOURCE, TokenNormalization::Normalized);
+    assert_eq!(normalized.len(), 2, "{normalized:?}");
+    assert!(normalized.contains(&padding), "{normalized:?}");
+    let fetch = normalized
+        .iter()
+        .find(|spans| **spans != padding)
+        .expect("fetch cluster");
+    assert!(
+        fetch[0].0 >= 29 && fetch[1].0 >= 46 && fetch[1].1 < 55,
+        "expected the fetch bodies, got {fetch:?}"
+    );
+}
+
+#[test]
+fn branch_offsets_mark_the_deciding_keyword_or_operator() {
+    let spec = registry()
+        .get(&LanguageSlug::new("python"))
+        .expect("python");
+    let compiled = spec.compiled().expect("compiled");
+    // A boolean operator's node starts at its left operand; the branch is marked at `or`, so
+    // a match ending at `first` does not count as containing it.
+    let source = "x = first or second\nif ready:\n    go()\n";
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(compiled.ts_language())
+        .expect("set language");
+    let tree = parser.parse(source, None).expect("parse");
+    let index = QueryIndex::build(compiled, &tree, source.as_bytes());
+
+    let expected = [
+        source.find(" or ").expect("or") + 1,
+        source.find("if").expect("if"),
+    ];
+    assert_eq!(index.branch_offsets(), expected);
 }
 
 #[test]

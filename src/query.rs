@@ -84,6 +84,27 @@ pub enum ControlRole {
     LabeledJump,
 }
 
+impl ControlRole {
+    /// Whether the construct chooses between paths: a branch, loop, handler, boolean operator,
+    /// or jump. Exits, closures, and default arms do not.
+    #[must_use]
+    pub const fn branches(self) -> bool {
+        match self {
+            Self::If
+            | Self::ElseIf
+            | Self::Else
+            | Self::Switch
+            | Self::SwitchArm
+            | Self::Ternary
+            | Self::Catch
+            | Self::Loop
+            | Self::Logical(_)
+            | Self::LabeledJump => true,
+            Self::SwitchDefaultArm | Self::Lambda | Self::Exit => false,
+        }
+    }
+}
+
 /// Captured metadata for a single file after running its language query.
 #[derive(Debug)]
 pub struct QueryIndex {
@@ -92,6 +113,7 @@ pub struct QueryIndex {
     comment_nodes: FxHashSet<usize>,
     decl_offsets: Vec<usize>,
     flow_offsets: Vec<usize>,
+    branch_offsets: Vec<usize>,
     comment_line_count: usize,
 }
 
@@ -114,22 +136,28 @@ impl QueryIndex {
         builder.finish()
     }
 
-    /// Build a lightweight index containing only non-`extra` `@comment` nodes for token extraction.
+    /// Build a lightweight index for token extraction: non-`extra` `@comment` nodes and the start
+    /// of each branching construct.
     #[must_use]
     pub fn comments_only(compiled: &CompiledLanguage, tree: &Tree, source: &[u8]) -> Self {
         let query = compiled.query();
         let capture_kinds = compiled.capture_kinds();
         let mut comment_nodes = FxHashSet::default();
+        let mut branch_offsets = Vec::new();
 
         QUERY_CURSOR.with(|cell| {
             let mut cursor = cell.borrow_mut();
             let mut matches = cursor.matches(query, tree.root_node(), source);
             while let Some(query_match) = matches.next() {
                 for capture in query_match.captures() {
-                    if capture_kinds.get(capture.index as usize) == Some(&CaptureKind::Comment)
-                        && !capture.node.is_extra()
-                    {
-                        comment_nodes.insert(capture.node.id());
+                    match capture_kinds.get(capture.index as usize) {
+                        Some(CaptureKind::Comment) if !capture.node.is_extra() => {
+                            comment_nodes.insert(capture.node.id());
+                        }
+                        Some(CaptureKind::Role(role)) if role.branches() => {
+                            branch_offsets.push(branch_marker_offset(capture.node));
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -141,6 +169,7 @@ impl QueryIndex {
             comment_nodes,
             decl_offsets: Vec::new(),
             flow_offsets: Vec::new(),
+            branch_offsets: sorted_unique(branch_offsets),
             comment_line_count: 0,
         }
     }
@@ -183,10 +212,32 @@ impl QueryIndex {
         has_offset_in(&self.flow_offsets, start_byte, end_byte)
     }
 
+    /// Sorted start bytes of every branching construct (see [`ControlRole::branches`]).
+    #[must_use]
+    pub fn branch_offsets(&self) -> &[usize] {
+        &self.branch_offsets
+    }
+
     #[must_use]
     pub const fn comment_line_count(&self) -> usize {
         self.comment_line_count
     }
+}
+
+/// Where a branching construct makes its choice: its first keyword or operator token, such as
+/// `if`, `for`, `except`, `or`, `?`, or `=>`. A node's own start can be an operand instead: a
+/// boolean operator starts at its left operand, so a match ending at `a` in `a or b` would
+/// otherwise count as containing the `or`.
+fn branch_marker_offset(node: Node<'_>) -> usize {
+    let mut cursor = node.walk();
+    let marker = node.children(&mut cursor).find(|child| !child.is_named());
+    marker.map_or_else(|| node.start_byte(), |child| child.start_byte())
+}
+
+fn sorted_unique(mut offsets: Vec<usize>) -> Vec<usize> {
+    offsets.sort_unstable();
+    offsets.dedup();
+    offsets
 }
 
 fn has_offset_in(offsets: &[usize], start_byte: usize, end_byte: usize) -> bool {
@@ -204,6 +255,7 @@ struct IndexBuilder {
     comment_nodes: FxHashSet<usize>,
     decl_offsets: Vec<usize>,
     flow_offsets: Vec<usize>,
+    branch_offsets: Vec<usize>,
     comment_spans: Vec<(usize, usize)>,
 }
 
@@ -239,7 +291,12 @@ impl IndexBuilder {
                         .push((node.start_position().row, node.end_position().row));
                 }
                 CaptureKind::Ignored => {}
-                CaptureKind::Role(role) => self.record_role(node.id(), node.start_byte(), role),
+                CaptureKind::Role(role) => {
+                    if role.branches() {
+                        self.branch_offsets.push(branch_marker_offset(node));
+                    }
+                    self.record_role(node.id(), node.start_byte(), role);
+                }
             }
         }
 
@@ -297,6 +354,7 @@ impl IndexBuilder {
             comment_nodes: self.comment_nodes,
             decl_offsets: self.decl_offsets,
             flow_offsets: self.flow_offsets,
+            branch_offsets: sorted_unique(self.branch_offsets),
             comment_line_count,
         }
     }
