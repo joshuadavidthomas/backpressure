@@ -7,7 +7,6 @@ use std::num::NonZeroUsize;
 
 use camino::Utf8Component;
 use camino::Utf8Path;
-use camino::Utf8PathBuf;
 use num_bigint::BigUint;
 use serde::Serialize;
 use tabwriter::TabWriter;
@@ -1207,27 +1206,29 @@ fn dir_bucket(path: &Utf8Path, depth: usize) -> String {
     let Some(parent) = path.parent() else {
         return String::from(".");
     };
-    let mut out = Utf8PathBuf::new();
+    let mut out = String::new();
     let mut taken = 0usize;
     for comp in parent.components() {
         match comp {
             Utf8Component::CurDir => {}
-            Utf8Component::RootDir | Utf8Component::Prefix(_) => {
-                out.push(comp.as_str());
-            }
+            Utf8Component::Prefix(prefix) => out.push_str(prefix.as_str()),
+            Utf8Component::RootDir => out.push('/'),
             Utf8Component::ParentDir | Utf8Component::Normal(_) => {
                 if taken >= depth {
                     break;
                 }
-                out.push(comp.as_str());
+                if !out.is_empty() && !out.ends_with('/') {
+                    out.push('/');
+                }
+                out.push_str(comp.as_str());
                 taken += 1;
             }
         }
     }
-    if out.as_str().is_empty() {
+    if out.is_empty() {
         String::from(".")
     } else {
-        out.into_string()
+        out
     }
 }
 
