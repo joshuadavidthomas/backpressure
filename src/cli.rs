@@ -11,7 +11,10 @@ use clap::ValueEnum;
 use clap::builder::BoolishValueParser;
 use clap::builder::TypedValueParser;
 
+use crate::churn::DEFAULT_CHURN_WINDOW;
+use crate::churn::HotspotSort;
 use crate::config::Config;
+use crate::diff::DiffSpec;
 use crate::dupes::DuplicateSort;
 use crate::dupes::TokenNormalization;
 use crate::error::Error;
@@ -24,6 +27,7 @@ use crate::pack::install::CacheMaintenance;
 use crate::pack::install::ReinstallMode;
 use crate::report::ColorPreference;
 use crate::report::DuplicateLayout;
+use crate::report::HotspotsRenderOptions;
 use crate::report::MetricFilters;
 use crate::report::OutputFormat;
 use crate::report::PackListScope;
@@ -32,12 +36,15 @@ use crate::report::SnippetMode;
 use crate::report::ViewMode;
 use crate::walk::WalkOptions;
 
+const DEFAULT_HOTSPOTS_TOP: usize = 20;
+
 /// Top-level command requested by the CLI.
 #[derive(Debug, Clone)]
 pub enum CommandMode<'a> {
     Report(&'a ReportArgs),
     Diff(&'a DiffArgs),
     Explain(&'a ExplainArgs),
+    Hotspots(&'a HotspotsArgs),
     Lang(LangCommand),
     Skill(SkillCommand),
 }
@@ -92,9 +99,9 @@ bp is triage, not a score to chase: judge clarity from the code itself. Inherent
 
 const AFTER_LONG_HELP: &str = "\
 Workflow:
-  1. Triage (when auditing or refactoring): `bp report` shows where complexity and duplication concentrate, and its views narrow that to directories, files, functions, one metric's distribution, or duplicate clusters. Read the flagged code, using `bp explain` to see which lines drive a function's score, to separate accidental complexity or duplication from inherent structure.
+  1. Triage (when auditing or refactoring): `bp report` shows where complexity and duplication concentrate, and its views narrow that to directories, files, functions, one metric's distribution, or duplicate clusters, and `bp hotspots` ranks the complex files that change most often. Read the flagged code, using `bp explain` to see which lines drive a function's score, to separate accidental complexity or duplication from inherent structure.
   2. Simplify accidental complexity and consolidate repeated blocks using the moves below.
-  3. Verify as you go (after each refactor, feature, or optimization): `bp diff` shows how the functions you touched changed and which duplicates you introduced. Every touched function with a sharp complexity jump or newly introduced duplicate cluster is either simplified or surfaced to the user with the tradeoff.
+  3. Verify as you go (after each refactor, feature, or optimization): `bp diff` shows how the functions you touched changed and which duplicates you introduced, for uncommitted work or a commit range. Every touched function with a sharp complexity jump or newly introduced duplicate cluster is either simplified or surfaced to the user with the tradeoff.
 
 Refactoring moves:
   - Flatten nesting with guard clauses and early returns; a higher `exits` count is expected and healthy.
@@ -193,12 +200,14 @@ enum Command {
     /// Report complexity and duplication metrics: overview, per-directory, per-file, per-function, per-metric, or duplicate clusters.
     #[command(after_long_help = REPORT_AFTER_LONG_HELP)]
     Report(ReportArgs),
-    /// Compare the working tree against a git ref, showing per-function complexity deltas and new duplicates.
+    /// Compare against a git ref or commit range (`REF`, `BASE..HEAD`, `BASE...HEAD`), showing complexity deltas and new duplicates.
     #[command(after_long_help = DIFF_AFTER_LONG_HELP)]
     Diff(DiffArgs),
     /// Attribute complexity metrics line by line for a file or function (`<FILE>` or `<FILE>:<LINE>`).
     #[command(after_long_help = EXPLAIN_AFTER_LONG_HELP)]
     Explain(ExplainArgs),
+    /// Rank files by git churn weighted by complexity (`commits * max_cognitive`).
+    Hotspots(HotspotsArgs),
     /// Manage language packs (`add`, `list`, `remove`, `update`, `init`, `cache`).
     Lang {
         #[command(subcommand)]
@@ -315,7 +324,7 @@ pub struct ReportArgs {
 /// Arguments for `bp diff`.
 #[derive(Debug, Args)]
 pub struct DiffArgs {
-    /// Git ref to compare the working tree against.
+    /// Git ref or range to compare (`REF` vs working tree, `BASE..HEAD`, or `BASE...HEAD`).
     #[arg(value_name = "REF", default_value = "HEAD")]
     base_ref: String,
 
@@ -364,20 +373,35 @@ pub struct ExplainArgs {
     json: OutputFormat,
 }
 
-/// Discovery, filtering, and output options shared by `bp report` and `bp diff`.
+/// Arguments for `bp hotspots`.
 #[derive(Debug, Args)]
-pub struct AnalysisArgs {
+pub struct HotspotsArgs {
+    /// Files or directories to analyze (defaults to current directory).
+    #[arg(value_name = "PATH")]
+    paths: Vec<Utf8PathBuf>,
+
+    /// Git history window for commit counts (e.g. `30d`, `90d`, `6m`, `1y`, or any `git log --since` expression).
+    #[arg(long, value_name = "WINDOW", default_value = DEFAULT_CHURN_WINDOW)]
+    since: String,
+
+    /// Sort key for hotspot rows.
+    #[arg(long, value_enum, default_value_t = HotspotSortArg::Hotspot)]
+    sort: HotspotSortArg,
+
+    /// Limit number of hotspot rows shown (defaults to 20 in text mode, all rows in JSON mode).
+    #[arg(long, value_name = "N")]
+    top: Option<usize>,
+
+    #[command(flatten)]
+    discovery: DiscoveryArgs,
+}
+
+/// Discovery, filtering, and output options shared across analysis subcommands.
+#[derive(Debug, Args)]
+pub struct DiscoveryArgs {
     /// Path to a backpressure TOML config defining external languages.
     #[arg(long, value_name = "FILE")]
     config: Option<Utf8PathBuf>,
-
-    /// Sort key for table rows.
-    #[arg(long, value_enum, default_value_t = SortKey::Cognitive)]
-    sort: SortKey,
-
-    /// Limit number of table rows shown.
-    #[arg(long, value_name = "N")]
-    top: Option<usize>,
 
     /// Filter to specific language(s), e.g. --lang rust --lang contract.
     #[arg(long = "lang", value_name = "LANG", value_delimiter = ',')]
@@ -390,6 +414,34 @@ pub struct AnalysisArgs {
     /// Exclude files matching a glob pattern (shorthand for `--glob '!PATTERN'`).
     #[arg(long = "exclude", value_name = "GLOB")]
     excludes: Vec<String>,
+
+    /// Number of threads used to analyze files (default: chosen from available CPU cores).
+    #[arg(short = 'j', long, value_name = "N")]
+    threads: Option<NonZeroUsize>,
+
+    /// Output machine-readable JSON.
+    #[arg(
+        long,
+        action = ArgAction::SetTrue,
+        overrides_with = "json",
+        value_parser = flag(OutputFormat::Json, OutputFormat::Text)
+    )]
+    json: OutputFormat,
+}
+
+/// Discovery, filtering, and output options shared by `bp report` and `bp diff`.
+#[derive(Debug, Args)]
+pub struct AnalysisArgs {
+    #[command(flatten)]
+    discovery: DiscoveryArgs,
+
+    /// Sort key for table rows.
+    #[arg(long, value_enum, default_value_t = SortKey::Cognitive)]
+    sort: SortKey,
+
+    /// Limit number of table rows shown.
+    #[arg(long, value_name = "N")]
+    top: Option<usize>,
 
     /// Minimum token count for duplicate detection (default: 35, or `[duplicates].min_tokens`).
     #[arg(long, value_name = "N")]
@@ -416,19 +468,6 @@ pub struct AnalysisArgs {
         value_parser = flag(NormalizationFlag::Normalized, NormalizationFlag::Inherit)
     )]
     normalized: NormalizationFlag,
-
-    /// Number of threads used to analyze files (default: chosen from available CPU cores).
-    #[arg(short = 'j', long, value_name = "N")]
-    threads: Option<NonZeroUsize>,
-
-    /// Output machine-readable JSON.
-    #[arg(
-        long,
-        action = ArgAction::SetTrue,
-        overrides_with = "json",
-        value_parser = flag(OutputFormat::Json, OutputFormat::Text)
-    )]
-    json: OutputFormat,
 }
 
 #[derive(Debug, Subcommand)]
@@ -592,6 +631,35 @@ impl From<SortKey> for MetricKind {
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
+enum HotspotSortArg {
+    /// Churn-weighted score (`commits * max_cognitive`).
+    Hotspot,
+    /// Git commit count within the `--since` window.
+    Churn,
+    /// Highest single-function cognitive complexity in the file.
+    Cognitive,
+    /// Highest single-function cyclomatic complexity in the file.
+    Cyclomatic,
+    /// Maximum control-flow nesting depth in the file.
+    Nesting,
+    /// Total line count in the file.
+    Lines,
+}
+
+impl From<HotspotSortArg> for HotspotSort {
+    fn from(arg: HotspotSortArg) -> Self {
+        match arg {
+            HotspotSortArg::Hotspot => Self::Hotspot,
+            HotspotSortArg::Churn => Self::Churn,
+            HotspotSortArg::Cognitive => Self::Cognitive,
+            HotspotSortArg::Cyclomatic => Self::Cyclomatic,
+            HotspotSortArg::Nesting => Self::Nesting,
+            HotspotSortArg::Lines => Self::Lines,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
 enum ColorArg {
     Auto,
     Always,
@@ -643,6 +711,7 @@ impl Cli {
             Command::Report(args) => CommandMode::Report(args),
             Command::Diff(args) => CommandMode::Diff(args),
             Command::Explain(args) => CommandMode::Explain(args),
+            Command::Hotspots(args) => CommandMode::Hotspots(args),
             Command::Lang { action } => CommandMode::Lang(action.resolve()),
             Command::Skill { action } => CommandMode::Skill(*action),
         }
@@ -808,10 +877,16 @@ impl ReportArgs {
 }
 
 impl DiffArgs {
-    /// Git ref the working tree is compared against.
+    /// Raw git ref or range string passed on the command line.
     #[must_use]
     pub fn base_ref(&self) -> &str {
         &self.base_ref
+    }
+
+    /// Parsed git diff specification (`REF`, `BASE..HEAD`, or `BASE...HEAD`).
+    #[must_use]
+    pub fn diff_spec(&self) -> DiffSpec {
+        DiffSpec::parse(&self.base_ref)
     }
 
     /// Target paths to compare (defaults to `.`).
@@ -856,6 +931,38 @@ impl ExplainArgs {
     }
 }
 
+impl HotspotsArgs {
+    /// Target paths to analyze (defaults to `.`).
+    #[must_use]
+    pub fn resolved_paths(&self) -> Vec<Utf8PathBuf> {
+        resolve_paths(&self.paths)
+    }
+
+    /// Git history window for commit churn counts.
+    #[must_use]
+    pub fn since(&self) -> &str {
+        &self.since
+    }
+
+    /// Discovery, filtering, and output options.
+    #[must_use]
+    pub const fn discovery(&self) -> &DiscoveryArgs {
+        &self.discovery
+    }
+
+    /// Build output rendering options, defaulting to 20 rows in text mode when `--top` is omitted.
+    #[must_use]
+    pub fn render_options(&self, color: ColorPreference) -> HotspotsRenderOptions {
+        let format = self.discovery.output_format();
+        let top = match (self.top, format) {
+            (Some(limit), OutputFormat::Text | OutputFormat::Json) => Some(limit),
+            (None, OutputFormat::Text) => Some(DEFAULT_HOTSPOTS_TOP),
+            (None, OutputFormat::Json) => None,
+        };
+        HotspotsRenderOptions::new(format, self.sort.into(), top).with_color(color)
+    }
+}
+
 fn resolve_paths(paths: &[Utf8PathBuf]) -> Vec<Utf8PathBuf> {
     if paths.is_empty() {
         vec![Utf8PathBuf::from(".")]
@@ -870,7 +977,7 @@ enum MinLinesTarget {
     MetricFilter,
 }
 
-impl AnalysisArgs {
+impl DiscoveryArgs {
     /// Optional explicit `--config` path.
     #[must_use]
     pub fn config_path(&self) -> Option<&Utf8Path> {
@@ -879,14 +986,6 @@ impl AnalysisArgs {
 
     /// Build file-discovery options from these flags and `config`'s excludes, validating `--lang` names.
     pub fn walk_options(&self, config: &Config) -> Result<WalkOptions, Error> {
-        self.walk_options_for(config, MinLinesTarget::Duplication)
-    }
-
-    fn walk_options_for(
-        &self,
-        config: &Config,
-        min_lines_target: MinLinesTarget,
-    ) -> Result<WalkOptions, Error> {
         let registry = config.registry();
         let mut selected = HashSet::new();
         for name in &self.languages {
@@ -911,6 +1010,40 @@ impl AnalysisArgs {
             }
         }
 
+        let options = WalkOptions::new(selected)
+            .with_globs(globs)
+            .with_excludes(config.excludes().to_vec())
+            .with_duplication(config.duplication());
+        Ok(match self.threads {
+            Some(threads) => options.with_threads(threads),
+            None => options,
+        })
+    }
+
+    /// Requested output format (`--json` vs text).
+    #[must_use]
+    pub const fn output_format(&self) -> OutputFormat {
+        self.json
+    }
+}
+
+impl AnalysisArgs {
+    /// Optional explicit `--config` path.
+    #[must_use]
+    pub fn config_path(&self) -> Option<&Utf8Path> {
+        self.discovery.config_path()
+    }
+
+    /// Build file-discovery options from these flags and `config`'s excludes, validating `--lang` names.
+    pub fn walk_options(&self, config: &Config) -> Result<WalkOptions, Error> {
+        self.walk_options_for(config, MinLinesTarget::Duplication)
+    }
+
+    fn walk_options_for(
+        &self,
+        config: &Config,
+        min_lines_target: MinLinesTarget,
+    ) -> Result<WalkOptions, Error> {
         let mut duplication = config.duplication();
         if let Some(min_tokens) = self.min_tokens {
             duplication = duplication.with_min_tokens(min_tokens);
@@ -927,27 +1060,28 @@ impl AnalysisArgs {
             }
         }
 
-        let options = WalkOptions::new(selected)
-            .with_globs(globs)
-            .with_excludes(config.excludes().to_vec())
-            .with_duplication(duplication);
-        Ok(match self.threads {
-            Some(threads) => options.with_threads(threads),
-            None => options,
-        })
+        Ok(self
+            .discovery
+            .walk_options(config)?
+            .with_duplication(duplication))
     }
 
     /// Requested output format (`--json` vs text).
     #[must_use]
     pub const fn output_format(&self) -> OutputFormat {
-        self.json
+        self.discovery.output_format()
     }
 
     /// Build output rendering options for `view`.
     #[must_use]
     pub fn render_options(&self, view: ViewMode, color: ColorPreference) -> RenderOptions {
-        RenderOptions::new(view, self.json, self.sort.into(), self.top)
-            .with_color(color)
-            .with_snippet(self.snippet)
+        RenderOptions::new(
+            view,
+            self.discovery.output_format(),
+            self.sort.into(),
+            self.top,
+        )
+        .with_color(color)
+        .with_snippet(self.snippet)
     }
 }

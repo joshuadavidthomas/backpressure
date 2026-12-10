@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::process::Command;
 
 use backpressure::diff::analyze_diff;
+use backpressure::dupes::DuplicationConfig;
 use backpressure::metrics::MetricKind;
 use backpressure::report::OutputFormat;
 use backpressure::report::RenderOptions;
@@ -25,13 +26,20 @@ fn git(dir: &std::path::Path, args: &[&str]) {
 }
 
 #[expect(clippy::expect_used, reason = "Integration test helper")]
-fn init_sample_repo() -> tempfile::TempDir {
+fn init_git_repo() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
 
     git(root, &["init", "-b", "main"]);
     git(root, &["config", "user.email", "test@example.com"]);
     git(root, &["config", "user.name", "Test"]);
+    dir
+}
+
+#[expect(clippy::expect_used, reason = "Integration test helper")]
+fn init_sample_repo() -> tempfile::TempDir {
+    let dir = init_git_repo();
+    let root = dir.path();
 
     std::fs::write(
         root.join("cost.rs"),
@@ -145,4 +153,240 @@ fn diff_reports_added_changed_and_removed_functions() {
 
     insta::assert_snapshot!("diff_text", render_to_string(OutputFormat::Text));
     insta::assert_snapshot!("diff_json", render_to_string(OutputFormat::Json));
+}
+
+#[expect(clippy::expect_used, reason = "Integration test helper")]
+fn init_branched_repo() -> tempfile::TempDir {
+    let dir = init_git_repo();
+    let root = dir.path();
+
+    std::fs::write(
+        root.join("shared.rs"),
+        r"
+fn base_fn(x: i32) -> i32 {
+    if x > 0 { x } else { 0 }
+}
+",
+    )
+    .expect("write shared.rs");
+    git(root, &["add", "shared.rs"]);
+    git(root, &["commit", "-m", "base commit"]);
+
+    // Branch `feature` off the base commit and add a complex function.
+    git(root, &["checkout", "-b", "feature"]);
+    std::fs::write(
+        root.join("feature.rs"),
+        r"
+fn feature_work(a: bool, b: bool, c: bool) -> i32 {
+    if a {
+        if b {
+            if c {
+                return 3;
+            }
+            return 2;
+        }
+        return 1;
+    }
+    0
+}
+",
+    )
+    .expect("write feature.rs");
+    git(root, &["add", "feature.rs"]);
+    git(root, &["commit", "-m", "add feature_work"]);
+
+    // Advance `main` independently after the fork so `main..feature` != `main...feature`.
+    git(root, &["checkout", "main"]);
+    std::fs::write(
+        root.join("main_only.rs"),
+        r"
+fn main_diverged(flag: bool, other: bool) -> i32 {
+    if flag && other { 1 } else { 0 }
+}
+",
+    )
+    .expect("write main_only.rs");
+    git(root, &["add", "main_only.rs"]);
+    git(root, &["commit", "-m", "advance main"]);
+
+    dir
+}
+
+#[test]
+fn diff_two_dot_and_three_dot_ranges_and_ignores_dirty_working_tree() {
+    let dir = init_branched_repo();
+    let root = dir.path();
+
+    // Dirty the working tree with both tracked modifications and an untracked file.
+    // Neither should appear when comparing committed ranges.
+    std::fs::write(
+        root.join("shared.rs"),
+        r"
+fn base_fn(x: i32) -> i32 {
+    if x > 0 {
+        if x > 10 {
+            if x > 100 { return 100; }
+            return 10;
+        }
+        return 1;
+    }
+    0
+}
+",
+    )
+    .expect("dirty shared.rs");
+    std::fs::write(
+        root.join("untracked_dirty.rs"),
+        "fn dirty_untracked(x: bool) -> i32 { if x { 1 } else { 0 } }\n",
+    )
+    .expect("write untracked_dirty.rs");
+
+    let registry = support::pack_registry(&["rust"]).expect("rust pack");
+    let root_utf8 = Utf8PathBuf::from_path_buf(root.to_path_buf()).expect("utf8 path");
+    let options = WalkOptions::new(HashSet::new());
+
+    // Two-dot `main..feature` compares tree(main) directly to tree(feature):
+    // sees `feature_work` added AND `main_diverged` removed, ignores dirty working tree.
+    let two_dot = analyze_diff(
+        std::slice::from_ref(&root_utf8),
+        "main..feature",
+        &registry,
+        &options,
+    )
+    .expect("two-dot");
+    assert_eq!(two_dot.base_ref(), "main");
+    assert_eq!(two_dot.head_ref(), Some("feature"));
+    let two_dot_names: Vec<&str> = two_dot
+        .sorted_functions(MetricKind::Cognitive)
+        .iter()
+        .map(|f| f.name())
+        .collect();
+    assert_eq!(two_dot_names, vec!["feature_work", "main_diverged"]);
+    assert_eq!(two_dot.summary().added(), 1);
+    assert_eq!(two_dot.summary().removed(), 1);
+    assert_eq!(two_dot.summary().changed(), 0);
+
+    // Text output shows `<base>..<head>` in the header; JSON includes `head_ref`.
+    let mut text_out = Vec::new();
+    render_diff(
+        &two_dot,
+        RenderOptions::new(
+            ViewMode::Overview,
+            OutputFormat::Text,
+            MetricKind::Cognitive,
+            None,
+        ),
+        &mut text_out,
+    )
+    .expect("render two-dot text");
+    let text = String::from_utf8(text_out).expect("utf8");
+    assert!(
+        text.starts_with("Diff main..feature (2 files, 2 functions)\n"),
+        "unexpected two-dot header:\n{text}"
+    );
+
+    let mut json_out = Vec::new();
+    render_diff(
+        &two_dot,
+        RenderOptions::new(
+            ViewMode::Overview,
+            OutputFormat::Json,
+            MetricKind::Cognitive,
+            None,
+        ),
+        &mut json_out,
+    )
+    .expect("render two-dot json");
+    let parsed: serde_json::Value = serde_json::from_slice(&json_out).expect("valid json");
+    assert_eq!(parsed["base_ref"], "main");
+    assert_eq!(parsed["head_ref"], "feature");
+
+    // Three-dot `main...feature` compares merge-base(main, feature) to tree(feature):
+    // only sees `feature_work` added; `main_diverged` on main is excluded, dirty tree ignored.
+    let three_dot =
+        analyze_diff(&[root_utf8], "main...feature", &registry, &options).expect("three-dot");
+    assert_eq!(three_dot.base_ref(), "main");
+    assert_eq!(three_dot.head_ref(), Some("feature"));
+    let three_dot_names: Vec<&str> = three_dot
+        .sorted_functions(MetricKind::Cognitive)
+        .iter()
+        .map(|f| f.name())
+        .collect();
+    assert_eq!(three_dot_names, vec!["feature_work"]);
+    assert_eq!(three_dot.summary().added(), 1);
+    assert_eq!(three_dot.summary().removed(), 0);
+    assert_eq!(three_dot.summary().changed(), 0);
+}
+
+#[test]
+fn diff_commit_range_detects_duplicates_against_untouched_files_at_head() {
+    let dir = init_git_repo();
+    let root = dir.path();
+
+    let duplicated_body = r"    let normalized = input.trim().to_ascii_lowercase();
+    let mut score = 0usize;
+    for part in normalized.split(':') {
+        if !part.is_empty() && part != skip_tag {
+            score += part.len() * 3 + 1;
+        }
+    }
+    score";
+
+    std::fs::write(
+        root.join("untouched.rs"),
+        format!(
+            "pub fn existing_calc(input: &str, skip_tag: &str) -> usize {{\n{duplicated_body}\n}}\n"
+        ),
+    )
+    .expect("write untouched.rs");
+    std::fs::write(
+        root.join("target.rs"),
+        "pub fn original(x: usize) -> usize { x + 1 }\n",
+    )
+    .expect("write target.rs");
+    git(root, &["add", "untouched.rs", "target.rs"]);
+    git(root, &["commit", "-m", "initial"]);
+
+    // On `feature`, copy-paste the block from `untouched.rs` into `target.rs`.
+    git(root, &["checkout", "-b", "feature"]);
+    std::fs::write(
+        root.join("target.rs"),
+        format!(
+            "pub fn original(x: usize) -> usize {{ x + 1 }}\n\n\
+             pub fn copied_calc(input: &str, skip_tag: &str) -> usize {{\n{duplicated_body}\n}}\n"
+        ),
+    )
+    .expect("write copied target.rs");
+    git(root, &["add", "target.rs"]);
+    git(root, &["commit", "-m", "copy calc into target.rs"]);
+
+    // Switch back to `main` and overwrite `untouched.rs` in the working tree so disk != `feature`.
+    git(root, &["checkout", "main"]);
+    std::fs::write(root.join("untouched.rs"), "pub fn wiped() -> usize { 0 }\n")
+        .expect("overwrite untouched.rs in working tree");
+
+    let registry = support::pack_registry(&["rust"]).expect("rust pack");
+    let root_utf8 = Utf8PathBuf::from_path_buf(root.to_path_buf()).expect("utf8 path");
+    let options = WalkOptions::new(HashSet::new()).with_duplication(DuplicationConfig::new(25, 4));
+
+    let report =
+        analyze_diff(&[root_utf8], "main..feature", &registry, &options).expect("commit diff");
+    assert_eq!(
+        report.duplicates().len(),
+        1,
+        "should detect duplicate against untouched.rs blob at `feature`"
+    );
+    let files: Vec<&str> = report.duplicates()[0]
+        .occurrences()
+        .iter()
+        .map(|occ| occ.file().as_str())
+        .collect();
+    assert!(
+        files.contains(&"target.rs"),
+        "expected target.rs in {files:?}"
+    );
+    assert!(
+        files.contains(&"untouched.rs"),
+        "expected untouched.rs in {files:?}"
+    );
 }

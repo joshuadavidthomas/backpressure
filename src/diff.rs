@@ -2,7 +2,6 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -28,6 +27,11 @@ use crate::dupes::TokenNormalization;
 use crate::dupes::detect_duplicates;
 use crate::dupes::filter_diff_duplicates;
 use crate::error::Error;
+use crate::git::canonical_utf8;
+use crate::git::load_blobs_at_ref;
+use crate::git::resolve_repo_context;
+use crate::git::run_git;
+use crate::git::run_git_bytes;
 use crate::lang::LanguageRegistry;
 use crate::lang::LanguageSpec;
 use crate::metrics::FileMetrics;
@@ -40,6 +44,60 @@ use crate::metrics::find_enclosing_function;
 use crate::metrics::serialize_npath;
 use crate::walk::PathKind;
 use crate::walk::WalkOptions;
+
+const CAT_FILE_BATCH_SIZE: usize = 128;
+
+/// What the "after" side of a diff compares against.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiffTarget {
+    /// Compare against the current working tree (including untracked non-ignored files).
+    WorkingTree,
+    /// Compare against a specific git commit/tree ref (ignoring the working tree).
+    Commit(String),
+}
+
+/// Parsed git reference or commit range for `bp diff [REF]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiffSpec {
+    /// Single ref `<base>`: compare `<base>` against the working tree.
+    WorkingTree { base: String },
+    /// Two-dot range `<base>..<head>`: compare `<base>` directly against `<head>`.
+    TwoDot { base: String, head: String },
+    /// Three-dot range `<base>...<head>`: compare `git merge-base <base> <head>` against `<head>`.
+    ThreeDot { base: String, head: String },
+}
+
+impl DiffSpec {
+    /// Parse a git ref or range (`<base>`, `<base>..<head>`, or `<base>...<head>`).
+    ///
+    /// Empty endpoints in ranges default to `"HEAD"`, matching `git diff`.
+    #[must_use]
+    pub fn parse(raw: &str) -> Self {
+        let default_head = |part: &str| {
+            if part.is_empty() {
+                String::from("HEAD")
+            } else {
+                part.to_owned()
+            }
+        };
+
+        if let Some((base, head)) = raw.split_once("...") {
+            Self::ThreeDot {
+                base: default_head(base),
+                head: default_head(head),
+            }
+        } else if let Some((base, head)) = raw.split_once("..") {
+            Self::TwoDot {
+                base: default_head(base),
+                head: default_head(head),
+            }
+        } else {
+            Self::WorkingTree {
+                base: default_head(raw),
+            }
+        }
+    }
+}
 
 /// Snapshot of a single function's metrics on one side of a diff.
 #[derive(Debug, Clone, Serialize)]
@@ -313,10 +371,12 @@ impl DiffSummary {
     }
 }
 
-/// Full before/after complexity and duplication diff report against a git ref.
+/// Full before/after complexity and duplication diff report against a git ref or commit range.
 #[derive(Debug, Clone, Serialize)]
 pub struct DiffReport {
     base_ref: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    head_ref: Option<String>,
     #[serde(skip)]
     repo_root: Utf8PathBuf,
     summary: DiffSummary,
@@ -329,6 +389,12 @@ impl DiffReport {
     #[must_use]
     pub fn base_ref(&self) -> &str {
         &self.base_ref
+    }
+
+    /// Head git ref when comparing two commits (`base..head` or `base...head`), or `None` for working-tree diffs.
+    #[must_use]
+    pub fn head_ref(&self) -> Option<&str> {
+        self.head_ref.as_deref()
     }
 
     #[must_use]
@@ -374,42 +440,79 @@ struct ChangedFile<'a> {
     spec: &'a LanguageSpec,
 }
 
-/// Compute per-function complexity deltas between git `base_ref` and the current working tree.
+struct ResolvedDiffRange {
+    before_ref: String,
+    display_base: String,
+    target: DiffTarget,
+}
+
+impl ResolvedDiffRange {
+    fn resolve(repo_root: &Utf8Path, spec: &DiffSpec) -> Result<Self, Error> {
+        match spec {
+            DiffSpec::WorkingTree { base } => Ok(Self {
+                before_ref: base.clone(),
+                display_base: base.clone(),
+                target: DiffTarget::WorkingTree,
+            }),
+            DiffSpec::TwoDot { base, head } => Ok(Self {
+                before_ref: base.clone(),
+                display_base: base.clone(),
+                target: DiffTarget::Commit(head.clone()),
+            }),
+            DiffSpec::ThreeDot { base, head } => {
+                let merge_base = run_git(repo_root, &["merge-base", base, head])?;
+                Ok(Self {
+                    before_ref: merge_base.trim().to_owned(),
+                    display_base: base.clone(),
+                    target: DiffTarget::Commit(head.clone()),
+                })
+            }
+        }
+    }
+
+    fn head_ref(&self) -> Option<String> {
+        match &self.target {
+            DiffTarget::WorkingTree => None,
+            DiffTarget::Commit(head) => Some(head.clone()),
+        }
+    }
+}
+
+/// Compute per-function complexity and duplication deltas for a git ref or commit range.
+///
+/// Accepts a single ref (`HEAD`, `main`), a two-dot range (`base..head`), or a three-dot
+/// merge-base range (`base...head`).
 pub fn analyze_diff(
     paths: &[Utf8PathBuf],
-    base_ref: &str,
+    ref_spec: &str,
     registry: &LanguageRegistry,
     options: &WalkOptions,
 ) -> Result<DiffReport, Error> {
-    let probe = paths
-        .first()
-        .map_or_else(|| Utf8Path::new("."), Utf8PathBuf::as_path);
-    let repo_root = resolve_repo_root(probe)?;
-    let pathspecs = build_pathspecs(&repo_root, paths)?;
+    analyze_diff_spec(paths, &DiffSpec::parse(ref_spec), registry, options)
+}
 
-    let changed_files = collect_changed_files(&repo_root, base_ref, &pathspecs, registry, options)?;
+/// Compute per-function complexity and duplication deltas for a pre-parsed [`DiffSpec`].
+pub fn analyze_diff_spec(
+    paths: &[Utf8PathBuf],
+    spec: &DiffSpec,
+    registry: &LanguageRegistry,
+    options: &WalkOptions,
+) -> Result<DiffReport, Error> {
+    let (repo_root, pathspecs) = resolve_repo_context(paths)?;
+    let range = ResolvedDiffRange::resolve(&repo_root, spec)?;
+
+    let changed_files = collect_changed_files(&repo_root, &range, &pathspecs, registry, options)?;
 
     let token_extraction = match options.duplication_mode() {
         DuplicationMode::Enabled(config) => TokenExtraction::Collect(config.normalization()),
         DuplicationMode::Disabled => TokenExtraction::Skip,
     };
-    let diff_files = || -> Result<Vec<FileDiffResult>, Error> {
+    let per_file = run_with_threads(options.threads(), || {
         changed_files
             .par_iter()
-            .map(|entry| diff_single_file(&repo_root, base_ref, entry, token_extraction))
-            .collect()
-    };
-    let per_file = match options.threads() {
-        Some(threads) => rayon::ThreadPoolBuilder::new()
-            .num_threads(threads.get())
-            .build()
-            .map_err(|source| Error::ThreadPool {
-                threads: threads.get(),
-                source,
-            })?
-            .install(diff_files),
-        None => diff_files(),
-    };
+            .map(|entry| diff_single_file(&repo_root, &range, entry, token_extraction))
+            .collect::<Result<Vec<_>, _>>()
+    })?;
 
     let mut all_diffs = Vec::new();
     let mut files_with_changes = 0usize;
@@ -418,7 +521,7 @@ pub fn analyze_diff(
     let mut before_lines = 0usize;
     let mut after_lines = 0usize;
 
-    for result in per_file? {
+    for result in per_file {
         if !result.diffs.is_empty() {
             files_with_changes += 1;
             all_diffs.extend(result.diffs);
@@ -436,7 +539,7 @@ pub fn analyze_diff(
     let duplicates = match options.duplication_mode() {
         DuplicationMode::Enabled(dup_config) => compute_diff_duplicates(
             &repo_root,
-            base_ref,
+            &range,
             &pathspecs,
             &changed_files,
             &before_files,
@@ -452,7 +555,8 @@ pub fn analyze_diff(
 
     let summary = summarize_diffs(files_with_changes, &all_diffs);
     Ok(DiffReport {
-        base_ref: base_ref.to_owned(),
+        base_ref: range.display_base.clone(),
+        head_ref: range.head_ref(),
         repo_root,
         summary,
         functions: all_diffs,
@@ -460,100 +564,163 @@ pub fn analyze_diff(
     })
 }
 
-fn resolve_repo_root(probe: &Utf8Path) -> Result<Utf8PathBuf, Error> {
-    let dir = if probe.is_file() {
-        probe.parent().unwrap_or_else(|| Utf8Path::new("."))
-    } else {
-        probe
-    };
-    let output = run_git(dir, &["rev-parse", "--show-toplevel"])?;
-    let trimmed = output.trim();
-    Ok(Utf8PathBuf::from(trimmed))
+fn run_with_threads<T, F>(threads: Option<NonZeroUsize>, work: F) -> Result<T, Error>
+where
+    T: Send,
+    F: FnOnce() -> Result<T, Error> + Send,
+{
+    match threads {
+        Some(count) => rayon::ThreadPoolBuilder::new()
+            .num_threads(count.get())
+            .build()
+            .map_err(|source| Error::ThreadPool {
+                threads: count.get(),
+                source,
+            })?
+            .install(work),
+        None => work(),
+    }
 }
 
-fn build_pathspecs(repo_root: &Utf8Path, paths: &[Utf8PathBuf]) -> Result<Vec<String>, Error> {
-    let cwd = std::env::current_dir().map_err(Error::GitIo)?;
-    let cwd_utf8 = Utf8PathBuf::from_path_buf(cwd).unwrap_or_else(|_| Utf8PathBuf::from("."));
-    let canonical_root = std::fs::canonicalize(repo_root.as_std_path())
-        .ok()
-        .and_then(|p| Utf8PathBuf::from_path_buf(p).ok())
-        .unwrap_or_else(|| repo_root.to_owned());
+struct PathFilter<'a> {
+    overrides: ignore::overrides::Override,
+    canonical_root: Utf8PathBuf,
+    explicit_excluded: Vec<Utf8PathBuf>,
+    options: &'a WalkOptions,
+}
 
-    let mut specs = Vec::new();
-    for path in paths {
-        let abs = if path.is_absolute() {
-            path.clone()
-        } else {
-            cwd_utf8.join(path)
-        };
-        let canonical = std::fs::canonicalize(abs.as_std_path())
-            .ok()
-            .and_then(|p| Utf8PathBuf::from_path_buf(p).ok())
-            .unwrap_or(abs);
-
-        if let Ok(rel) = canonical.strip_prefix(&canonical_root)
-            && !rel.as_str().is_empty()
-        {
-            specs.push(rel.to_string());
-        }
+impl<'a> PathFilter<'a> {
+    fn build(
+        repo_root: &Utf8Path,
+        pathspecs: &[String],
+        options: &'a WalkOptions,
+    ) -> Result<Self, Error> {
+        let overrides = options.build_overrides(repo_root)?;
+        let canonical_root = canonical_utf8(repo_root);
+        // A path given on the command line is compared even when config excludes it.
+        let explicit_excluded: Vec<Utf8PathBuf> = pathspecs
+            .iter()
+            .map(|spec| canonical_root.join(spec))
+            .filter(|path| {
+                let kind = if path.is_dir() {
+                    PathKind::Directory
+                } else {
+                    PathKind::File
+                };
+                options.is_excluded(path, kind)
+            })
+            .collect();
+        Ok(Self {
+            overrides,
+            canonical_root,
+            explicit_excluded,
+            options,
+        })
     }
-    Ok(specs)
+
+    fn allows(&self, rel_path: &Utf8Path) -> bool {
+        let is_dir = false;
+        if self
+            .overrides
+            .matched(rel_path.as_std_path(), is_dir)
+            .is_ignore()
+        {
+            return false;
+        }
+        let abs_path = self.canonical_root.join(rel_path);
+        let excluded = self.options.is_excluded(&abs_path, PathKind::File)
+            && !self
+                .explicit_excluded
+                .iter()
+                .any(|explicit| abs_path.starts_with(explicit));
+        !excluded
+    }
 }
 
 fn collect_changed_files<'a>(
     repo_root: &Utf8Path,
-    base_ref: &str,
+    range: &ResolvedDiffRange,
     pathspecs: &[String],
     registry: &'a LanguageRegistry,
     options: &WalkOptions,
 ) -> Result<Vec<ChangedFile<'a>>, Error> {
-    let mut by_path: BTreeMap<Utf8PathBuf, FileChangeKind> = BTreeMap::new();
-
     let mut diff_args = vec![
         String::from("diff"),
         String::from("--name-status"),
         String::from("--no-renames"),
-        base_ref.to_owned(),
-        // Always separate so git rejects a base ref that is really a path (`bp diff src`).
-        String::from("--"),
+        String::from("-z"),
+        range.before_ref.clone(),
     ];
+    if let DiffTarget::Commit(head) = &range.target {
+        diff_args.push(head.clone());
+    }
+    // Always separate so git rejects a base ref that is really a path (`bp diff src`).
+    diff_args.push(String::from("--"));
     diff_args.extend(pathspecs.iter().cloned());
-    let diff_refs: Vec<&str> = diff_args.iter().map(String::as_str).collect();
-    let diff_out = run_git(repo_root, &diff_refs)?;
 
-    for line in diff_out.lines() {
-        let Some((status_raw, rel_raw)) = line.split_once('\t') else {
-            continue;
-        };
-        let kind = match status_raw.chars().next() {
-            Some('A') => FileChangeKind::Added,
-            Some('D') => FileChangeKind::Deleted,
-            Some('M' | 'T' | 'U') => FileChangeKind::Modified,
-            _ => continue,
-        };
-        by_path.insert(Utf8PathBuf::from(rel_raw), kind);
+    let diff_refs: Vec<&str> = diff_args.iter().map(String::as_str).collect();
+    let diff_out = run_git_bytes(repo_root, &diff_refs)?;
+    let mut by_path = parse_name_status_z(&diff_out);
+
+    if matches!(range.target, DiffTarget::WorkingTree) {
+        collect_untracked_files(repo_root, pathspecs, &mut by_path)?;
     }
 
+    select_changed_files(repo_root, pathspecs, by_path, registry, options)
+}
+
+fn parse_name_status_z(stdout: &[u8]) -> BTreeMap<Utf8PathBuf, FileChangeKind> {
+    let mut by_path = BTreeMap::new();
+    let mut parts = stdout.split(|&byte| byte == 0);
+    while let Some(status_bytes) = parts.next() {
+        if status_bytes.is_empty() {
+            continue;
+        }
+        let Some(path_bytes) = parts.next() else {
+            break;
+        };
+        let Ok(rel_str) = std::str::from_utf8(path_bytes) else {
+            continue;
+        };
+        let kind = match status_bytes.first().copied() {
+            Some(b'A') => FileChangeKind::Added,
+            Some(b'D') => FileChangeKind::Deleted,
+            Some(b'M' | b'T' | b'U') => FileChangeKind::Modified,
+            Some(_) | None => continue,
+        };
+        by_path.insert(Utf8PathBuf::from(rel_str), kind);
+    }
+    by_path
+}
+
+fn collect_untracked_files(
+    repo_root: &Utf8Path,
+    pathspecs: &[String],
+    by_path: &mut BTreeMap<Utf8PathBuf, FileChangeKind>,
+) -> Result<(), Error> {
     let mut untracked_args = vec![
         String::from("ls-files"),
         String::from("--others"),
         String::from("--exclude-standard"),
+        String::from("-z"),
     ];
     if !pathspecs.is_empty() {
         untracked_args.push(String::from("--"));
         untracked_args.extend(pathspecs.iter().cloned());
     }
     let untracked_refs: Vec<&str> = untracked_args.iter().map(String::as_str).collect();
-    let untracked_out = run_git(repo_root, &untracked_refs)?;
-    for line in untracked_out.lines() {
-        if !line.trim().is_empty() {
+    let untracked_out = run_git_bytes(repo_root, &untracked_refs)?;
+    for path_bytes in untracked_out.split(|&byte| byte == 0) {
+        if path_bytes.is_empty() {
+            continue;
+        }
+        if let Ok(rel_str) = std::str::from_utf8(path_bytes) {
             by_path
-                .entry(Utf8PathBuf::from(line.trim()))
+                .entry(Utf8PathBuf::from(rel_str))
                 .or_insert(FileChangeKind::Added);
         }
     }
-
-    select_changed_files(repo_root, pathspecs, by_path, registry, options)
+    Ok(())
 }
 
 /// Keep the changed files `bp diff` compares: those with an active language that no
@@ -565,41 +732,10 @@ fn select_changed_files<'a>(
     registry: &'a LanguageRegistry,
     options: &WalkOptions,
 ) -> Result<Vec<ChangedFile<'a>>, Error> {
-    let overrides = options.build_overrides(repo_root)?;
-    let canonical_root = std::fs::canonicalize(repo_root.as_std_path())
-        .ok()
-        .and_then(|p| Utf8PathBuf::from_path_buf(p).ok())
-        .unwrap_or_else(|| repo_root.to_owned());
-    // A path given on the command line is compared even when config excludes it.
-    let explicit_excluded: Vec<Utf8PathBuf> = pathspecs
-        .iter()
-        .map(|spec| canonical_root.join(spec))
-        .filter(|path| {
-            let kind = if path.is_dir() {
-                PathKind::Directory
-            } else {
-                PathKind::File
-            };
-            options.is_excluded(path, kind)
-        })
-        .collect();
-    let config_excluded = |rel_path: &Utf8Path| {
-        let abs_path = canonical_root.join(rel_path);
-        options.is_excluded(&abs_path, PathKind::File)
-            && !explicit_excluded
-                .iter()
-                .any(|explicit| abs_path.starts_with(explicit))
-    };
-
+    let filter = PathFilter::build(repo_root, pathspecs, options)?;
     let files = by_path
         .into_iter()
-        .filter(|(rel_path, _)| {
-            let is_dir = false;
-            !overrides
-                .matched(rel_path.as_std_path(), is_dir)
-                .is_ignore()
-                && !config_excluded(rel_path)
-        })
+        .filter(|(rel_path, _)| filter.allows(rel_path))
         .filter_map(|(rel_path, kind)| {
             let spec = registry.for_path(&rel_path)?;
             options.allows_slug(spec.slug()).then_some(ChangedFile {
@@ -620,14 +756,14 @@ struct FileDiffResult {
 
 fn diff_single_file(
     repo_root: &Utf8Path,
-    base_ref: &str,
+    range: &ResolvedDiffRange,
     entry: &ChangedFile<'_>,
     token_extraction: TokenExtraction,
 ) -> Result<FileDiffResult, Error> {
     let before = match entry.kind {
         FileChangeKind::Added => None,
         FileChangeKind::Modified | FileChangeKind::Deleted => {
-            let spec_arg = format!("{base_ref}:{}", entry.rel_path);
+            let spec_arg = format!("{}:{}", range.before_ref, entry.rel_path);
             let source = run_git_bytes(repo_root, &["show", &spec_arg])?;
             Some(analyze_bytes_with_tokens(
                 &entry.rel_path,
@@ -641,11 +777,7 @@ fn diff_single_file(
     let after = match entry.kind {
         FileChangeKind::Deleted => None,
         FileChangeKind::Added | FileChangeKind::Modified => {
-            let disk_path = repo_root.join(&entry.rel_path);
-            let source = std::fs::read(&disk_path).map_err(|err| Error::ReadFile {
-                path: entry.rel_path.clone(),
-                source: err,
-            })?;
+            let source = read_after_bytes(repo_root, &range.target, &entry.rel_path)?;
             Some(analyze_bytes_with_tokens(
                 &entry.rel_path,
                 entry.spec,
@@ -664,6 +796,26 @@ fn diff_single_file(
         before,
         after,
     })
+}
+
+fn read_after_bytes(
+    repo_root: &Utf8Path,
+    target: &DiffTarget,
+    rel_path: &Utf8Path,
+) -> Result<Vec<u8>, Error> {
+    match target {
+        DiffTarget::WorkingTree => {
+            let disk_path = repo_root.join(rel_path);
+            std::fs::read(&disk_path).map_err(|err| Error::ReadFile {
+                path: rel_path.to_owned(),
+                source: err,
+            })
+        }
+        DiffTarget::Commit(head) => {
+            let spec_arg = format!("{head}:{rel_path}");
+            run_git_bytes(repo_root, &["show", &spec_arg])
+        }
+    }
 }
 
 struct UntouchedFileTokens {
@@ -694,7 +846,7 @@ impl UntouchedFileTokens {
 )]
 fn compute_diff_duplicates(
     repo_root: &Utf8Path,
-    base_ref: &str,
+    range: &ResolvedDiffRange,
     pathspecs: &[String],
     changed_files: &[ChangedFile<'_>],
     before_files: &[FileMetrics],
@@ -709,7 +861,7 @@ fn compute_diff_duplicates(
         return Ok(Vec::new());
     }
 
-    let changed_lines = collect_changed_lines(repo_root, base_ref, pathspecs, changed_files)?;
+    let changed_lines = collect_changed_lines(repo_root, range, pathspecs, changed_files)?;
     let after_changed_inputs: Vec<FileTokenInput<'_>> =
         after_files.iter().map(FileMetrics::token_input).collect();
     let window_filter = DiffWindowFilter::build(&after_changed_inputs, &changed_lines, config);
@@ -717,14 +869,26 @@ fn compute_diff_duplicates(
         return Ok(Vec::new());
     }
 
-    let untouched = collect_matching_untouched_files(
-        repo_root,
-        changed_files,
-        registry,
-        options,
-        &window_filter,
-        config.normalization(),
-    )?;
+    let untouched = match &range.target {
+        DiffTarget::WorkingTree => collect_matching_untouched_files(
+            repo_root,
+            changed_files,
+            registry,
+            options,
+            &window_filter,
+            config.normalization(),
+        )?,
+        DiffTarget::Commit(head) => collect_matching_untouched_commit_files(
+            repo_root,
+            head,
+            pathspecs,
+            changed_files,
+            registry,
+            options,
+            &window_filter,
+            config.normalization(),
+        )?,
+    };
     let untouched_lines: usize = untouched.iter().map(UntouchedFileTokens::max_line).sum();
 
     let mut after_inputs = Vec::with_capacity(after_changed_inputs.len() + untouched.len());
@@ -742,7 +906,13 @@ fn compute_diff_duplicates(
 
     let before_dupes = detect_duplicates(&before_inputs, before_lines + untouched_lines, config);
     let mut introduced = filter_diff_duplicates(&before_dupes, &after_dupes, &changed_lines);
-    attach_diff_duplicate_functions(&mut introduced, after_files, repo_root, registry);
+    attach_diff_duplicate_functions(
+        &mut introduced,
+        after_files,
+        repo_root,
+        &range.target,
+        registry,
+    );
     Ok(introduced)
 }
 
@@ -750,6 +920,7 @@ fn attach_diff_duplicate_functions(
     clusters: &mut [DuplicateCluster],
     after_files: &[FileMetrics],
     repo_root: &Utf8Path,
+    target: &DiffTarget,
     registry: &LanguageRegistry,
 ) {
     if clusters.is_empty() {
@@ -767,7 +938,7 @@ fn attach_diff_duplicate_functions(
         }
         let funcs = untouched_cache
             .entry(path.to_owned())
-            .or_insert_with(|| load_untouched_functions(repo_root, path, registry));
+            .or_insert_with(|| load_untouched_functions(repo_root, target, path, registry));
         find_enclosing_function(funcs, start_line).map(str::to_owned)
     };
 
@@ -778,20 +949,157 @@ fn attach_diff_duplicate_functions(
 
 fn load_untouched_functions(
     repo_root: &Utf8Path,
+    target: &DiffTarget,
     rel_path: &Utf8Path,
     registry: &LanguageRegistry,
 ) -> Vec<FunctionMetrics> {
     let Some(spec) = registry.for_path(rel_path) else {
         return Vec::new();
     };
-    let disk_path = repo_root.join(rel_path);
-    let Ok(bytes) = std::fs::read(&disk_path) else {
-        return Vec::new();
+    let bytes = match target {
+        DiffTarget::WorkingTree => {
+            let disk_path = repo_root.join(rel_path);
+            let Ok(bytes) = std::fs::read(&disk_path) else {
+                return Vec::new();
+            };
+            bytes
+        }
+        DiffTarget::Commit(head) => {
+            let spec_arg = format!("{head}:{rel_path}");
+            let Ok(bytes) = run_git_bytes(repo_root, &["show", &spec_arg]) else {
+                return Vec::new();
+            };
+            bytes
+        }
     };
     match analyze_bytes_with_tokens(rel_path, spec, &bytes, TokenExtraction::Skip) {
         Ok(metrics) => metrics.functions().to_vec(),
         Err(_) => Vec::new(),
     }
+}
+
+/// Discover untouched files at `head_ref` via `git ls-tree`, read their blobs via
+/// `git cat-file --batch`, and keep only those hitting `window_filter`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Commit-range untouched file scanning needs repo context, filters, and token normalization."
+)]
+fn collect_matching_untouched_commit_files(
+    repo_root: &Utf8Path,
+    head_ref: &str,
+    pathspecs: &[String],
+    changed_files: &[ChangedFile<'_>],
+    registry: &LanguageRegistry,
+    options: &WalkOptions,
+    window_filter: &DiffWindowFilter,
+    normalization: TokenNormalization,
+) -> Result<Vec<UntouchedFileTokens>, Error> {
+    let changed_paths: FxHashSet<&Utf8Path> = changed_files
+        .iter()
+        .map(|entry| entry.rel_path.as_path())
+        .collect();
+    let filter = PathFilter::build(repo_root, pathspecs, options)?;
+
+    let mut args = vec![
+        String::from("ls-tree"),
+        String::from("-r"),
+        String::from("-z"),
+        String::from("--name-only"),
+        head_ref.to_owned(),
+        String::from("--"),
+    ];
+    args.extend(pathspecs.iter().cloned());
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let stdout = run_git_bytes(repo_root, &arg_refs)?;
+
+    let candidates: Vec<(Utf8PathBuf, &LanguageSpec)> = stdout
+        .split(|&byte| byte == 0)
+        .filter(|slice| !slice.is_empty())
+        .filter_map(|slice| std::str::from_utf8(slice).ok())
+        .filter_map(|rel_str| {
+            let rel_path = Utf8PathBuf::from(rel_str);
+            if changed_paths.contains(rel_path.as_path()) || !filter.allows(&rel_path) {
+                return None;
+            }
+            let spec = registry.for_path(&rel_path)?;
+            (options.allows_slug(spec.slug()) && window_filter.wants_language(spec.slug().as_str()))
+                .then_some((rel_path, spec))
+        })
+        .collect();
+
+    let mut matched = Vec::new();
+    for chunk in candidates.chunks(CAT_FILE_BATCH_SIZE) {
+        let loaded = load_commit_candidate_bytes(repo_root, head_ref, chunk)?;
+        let chunk_matches = run_with_threads(options.threads(), || {
+            loaded
+                .par_iter()
+                .filter_map(|file| {
+                    scan_untouched_bytes(
+                        &file.rel_path,
+                        file.spec,
+                        &file.bytes,
+                        window_filter,
+                        normalization,
+                    )
+                    .transpose()
+                })
+                .collect::<Result<Vec<_>, _>>()
+        })?;
+        matched.extend(chunk_matches);
+    }
+
+    matched.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(matched)
+}
+
+struct LoadedCommitFile<'a> {
+    rel_path: Utf8PathBuf,
+    spec: &'a LanguageSpec,
+    bytes: Vec<u8>,
+}
+
+fn load_commit_candidate_bytes<'a>(
+    repo_root: &Utf8Path,
+    head_ref: &str,
+    candidates: &[(Utf8PathBuf, &'a LanguageSpec)],
+) -> Result<Vec<LoadedCommitFile<'a>>, Error> {
+    let mut batch_items = Vec::new();
+    let mut fallback_items = Vec::new();
+    for (rel_path, spec) in candidates {
+        if rel_path.as_str().contains(['\n', '\r']) {
+            fallback_items.push((rel_path, *spec));
+        } else {
+            batch_items.push((rel_path, *spec));
+        }
+    }
+
+    let mut loaded = Vec::with_capacity(candidates.len());
+    if !batch_items.is_empty() {
+        let batch_paths: Vec<&Utf8Path> =
+            batch_items.iter().map(|(path, _)| path.as_path()).collect();
+        let blobs = load_blobs_at_ref(repo_root, head_ref, &batch_paths)?;
+        for ((rel_path, spec), blob) in batch_items.into_iter().zip(blobs) {
+            if let Some(bytes) = blob {
+                loaded.push(LoadedCommitFile {
+                    rel_path: rel_path.clone(),
+                    spec,
+                    bytes,
+                });
+            }
+        }
+    }
+
+    for (rel_path, spec) in fallback_items {
+        let spec_arg = format!("{head_ref}:{rel_path}");
+        let bytes = run_git_bytes(repo_root, &["show", &spec_arg])?;
+        loaded.push(LoadedCommitFile {
+            rel_path: rel_path.clone(),
+            spec,
+            bytes,
+        });
+    }
+
+    Ok(loaded)
 }
 
 /// Walk untouched repository files in matching languages in parallel, keeping only those with at
@@ -940,7 +1248,17 @@ fn scan_untouched_file(
         path: rel_path.to_owned(),
         source: err,
     })?;
-    let tokens = extract_file_tokens(rel_path, spec, &bytes, normalization)?;
+    scan_untouched_bytes(rel_path, spec, &bytes, window_filter, normalization)
+}
+
+fn scan_untouched_bytes(
+    rel_path: &Utf8Path,
+    spec: &LanguageSpec,
+    bytes: &[u8],
+    window_filter: &DiffWindowFilter,
+    normalization: TokenNormalization,
+) -> Result<Option<UntouchedFileTokens>, Error> {
+    let tokens = extract_file_tokens(rel_path, spec, bytes, normalization)?;
     if !window_filter.matches_tokens(spec.slug().as_str(), &tokens) {
         return Ok(None);
     }
@@ -954,7 +1272,7 @@ fn scan_untouched_file(
 
 fn collect_changed_lines(
     repo_root: &Utf8Path,
-    base_ref: &str,
+    range: &ResolvedDiffRange,
     pathspecs: &[String],
     changed_files: &[ChangedFile<'_>],
 ) -> Result<FxHashMap<String, Vec<LineRange>>, Error> {
@@ -971,12 +1289,18 @@ fn collect_changed_lines(
     let mut args = vec![
         String::from("-c"),
         String::from("core.quotePath=false"),
+        String::from("-c"),
+        String::from("diff.noprefix=false"),
         String::from("diff"),
-        String::from("-U0"),
+        String::from("--unified=0"),
+        String::from("--no-color"),
         String::from("--no-renames"),
-        base_ref.to_owned(),
-        String::from("--"),
+        range.before_ref.clone(),
     ];
+    if let DiffTarget::Commit(head) = &range.target {
+        args.push(head.clone());
+    }
+    args.push(String::from("--"));
     args.extend(pathspecs.iter().cloned());
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let diff_out = run_git(repo_root, &arg_refs)?;
@@ -1174,30 +1498,69 @@ fn npath_signed_rank(diff: &FunctionDiff) -> (i8, BigUint) {
     }
 }
 
-fn run_git_bytes(dir: &Utf8Path, args: &[&str]) -> Result<Vec<u8>, Error> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir.as_std_path())
-        .args(args)
-        .output()
-        .map_err(Error::GitIo)?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        return Err(Error::GitCommand {
-            command: format!("git {}", args.join(" ")),
-            detail: stderr,
-        });
-    }
-
-    Ok(output.stdout)
-}
-
-fn run_git(dir: &Utf8Path, args: &[&str]) -> Result<String, Error> {
-    let stdout = run_git_bytes(dir, args)?;
-    Ok(String::from_utf8_lossy(&stdout).into_owned())
-}
-
 fn usize_to_i128(value: usize) -> i128 {
     i128::try_from(value).unwrap_or(i128::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DiffSpec;
+
+    #[test]
+    fn parse_diff_spec_single_two_dot_and_three_dot() {
+        assert_eq!(
+            DiffSpec::parse("HEAD"),
+            DiffSpec::WorkingTree {
+                base: String::from("HEAD"),
+            }
+        );
+        assert_eq!(
+            DiffSpec::parse("main"),
+            DiffSpec::WorkingTree {
+                base: String::from("main"),
+            }
+        );
+        assert_eq!(
+            DiffSpec::parse("main..feature"),
+            DiffSpec::TwoDot {
+                base: String::from("main"),
+                head: String::from("feature"),
+            }
+        );
+        assert_eq!(
+            DiffSpec::parse("main.."),
+            DiffSpec::TwoDot {
+                base: String::from("main"),
+                head: String::from("HEAD"),
+            }
+        );
+        assert_eq!(
+            DiffSpec::parse("..feature"),
+            DiffSpec::TwoDot {
+                base: String::from("HEAD"),
+                head: String::from("feature"),
+            }
+        );
+        assert_eq!(
+            DiffSpec::parse("main...feature"),
+            DiffSpec::ThreeDot {
+                base: String::from("main"),
+                head: String::from("feature"),
+            }
+        );
+        assert_eq!(
+            DiffSpec::parse("main..."),
+            DiffSpec::ThreeDot {
+                base: String::from("main"),
+                head: String::from("HEAD"),
+            }
+        );
+        assert_eq!(
+            DiffSpec::parse("...feature"),
+            DiffSpec::ThreeDot {
+                base: String::from("HEAD"),
+                head: String::from("feature"),
+            }
+        );
+    }
 }
