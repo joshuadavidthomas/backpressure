@@ -6,6 +6,7 @@ use ignore::gitignore::Gitignore;
 use ignore::gitignore::GitignoreBuilder;
 use serde::Deserialize;
 
+use crate::dupes::DuplicationConfig;
 use crate::error::Error;
 use crate::fs::parse_xdg_dir;
 use crate::lang::LanguageDefinition;
@@ -26,7 +27,15 @@ struct ConfigFile {
     #[serde(default)]
     exclude: Vec<String>,
     #[serde(default)]
+    duplicates: DuplicatesConfigEntry,
+    #[serde(default)]
     languages: BTreeMap<LanguageSlug, LanguageConfigEntry>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct DuplicatesConfigEntry {
+    min_tokens: Option<usize>,
+    min_lines: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -39,11 +48,12 @@ struct LanguageConfigEntry {
     query: Option<String>,
 }
 
-/// Languages and file excludes merged from installed packs and config files.
+/// Languages, excludes, and duplication thresholds merged from installed packs and config files.
 #[derive(Debug)]
 pub struct Config {
     registry: LanguageRegistry,
     excludes: Vec<Gitignore>,
+    duplication: DuplicationConfig,
 }
 
 impl Config {
@@ -59,12 +69,24 @@ impl Config {
         &self.excludes
     }
 
+    /// Resolved duplication detection thresholds from layered config files.
+    #[must_use]
+    pub const fn duplication(&self) -> DuplicationConfig {
+        self.duplication
+    }
+
     fn apply_file(&mut self, config_path: &Utf8Path) -> Result<(), Error> {
         let parsed = read_config_file(config_path)?;
         register_config_languages(&mut self.registry, config_path, parsed.languages)?;
         if !parsed.exclude.is_empty() {
             self.excludes
                 .push(build_excludes(config_path, &parsed.exclude)?);
+        }
+        if let Some(min_tokens) = parsed.duplicates.min_tokens {
+            self.duplication = self.duplication.with_min_tokens(min_tokens);
+        }
+        if let Some(min_lines) = parsed.duplicates.min_lines {
+            self.duplication = self.duplication.with_min_lines(min_lines);
         }
         Ok(())
     }
@@ -86,6 +108,7 @@ pub fn load_config(
     let mut config = Config {
         registry: LanguageRegistry::new(),
         excludes: Vec::new(),
+        duplication: DuplicationConfig::default(),
     };
 
     if let Ok(packs_root) = packs_dir() {

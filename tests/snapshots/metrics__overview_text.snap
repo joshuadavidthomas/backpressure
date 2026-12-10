@@ -3,9 +3,10 @@ source: tests/metrics.rs
 expression: "render_to_string(&report, ViewMode::Overview, OutputFormat::Text)"
 ---
 Overview
-  functions  1
-  files      1
-  lines      9
+  functions   1
+  files       1
+  lines       9
+  duplicates  0
 
 Complexity
               total  avg  max  worst  
@@ -15,4 +16,4 @@ Complexity
   npath       -      3.0  3    alpha  src/alpha.rs:2
   exits       2      2.0  2    alpha  src/alpha.rs:2
 
-More detail: --files, --functions [PATHS...], --json, or bp diff [REF]
+More detail: --files, --functions, --duplicates [PATHS...], --json, or bp diff [REF]

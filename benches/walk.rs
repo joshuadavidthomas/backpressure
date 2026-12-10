@@ -51,3 +51,18 @@ fn walk_fixture_tree(bencher: Bencher<'_, '_>) {
         black_box(report);
     });
 }
+
+/// End-to-end single-threaded scan skipping token extraction and duplication (used by text `--files`/`--functions`).
+#[divan::bench]
+#[expect(clippy::expect_used, reason = "Benchmark setup")]
+fn walk_fixture_tree_without_duplication(bencher: Bencher<'_, '_>) {
+    let registry = pack_registry();
+    let root = Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("benches/fixtures/tree");
+    let options = walk_options().without_duplication();
+
+    bencher.bench_local(move || {
+        let report = analyze_paths(black_box(std::slice::from_ref(&root)), &registry, &options)
+            .expect("walk");
+        black_box(report);
+    });
+}

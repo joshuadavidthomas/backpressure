@@ -11,6 +11,13 @@ use serde::ser::SerializeStruct;
 use tree_sitter::Node;
 use tree_sitter::Parser;
 
+use crate::dupes::DuplicationConfig;
+use crate::dupes::DuplicationMode;
+use crate::dupes::DuplicationReport;
+use crate::dupes::FileTokenInput;
+use crate::dupes::SourceToken;
+use crate::dupes::detect_duplicates;
+use crate::dupes::extract_tokens;
 use crate::error::Error;
 use crate::lang::LanguageSpec;
 use crate::query::ControlRole;
@@ -27,6 +34,13 @@ thread_local! {
         language: None,
         parser: Parser::new(),
     });
+}
+
+/// Whether single-file analysis also extracts leaf tokens for duplication detection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenExtraction {
+    Collect,
+    Skip,
 }
 
 /// Sort key for `bp report --files`/`--functions` and `bp diff` tables.
@@ -148,6 +162,8 @@ pub struct FileMetrics {
     comment_lines: usize,
     blank_lines: usize,
     functions: Vec<FunctionMetrics>,
+    #[serde(skip)]
+    tokens: Vec<SourceToken>,
 }
 
 impl FileMetrics {
@@ -189,6 +205,21 @@ impl FileMetrics {
     #[must_use]
     pub fn functions(&self) -> &[FunctionMetrics] {
         &self.functions
+    }
+
+    #[must_use]
+    pub fn tokens(&self) -> &[SourceToken] {
+        &self.tokens
+    }
+
+    #[must_use]
+    pub fn token_input(&self) -> FileTokenInput<'_> {
+        FileTokenInput::new(
+            &self.path,
+            &self.language,
+            &self.language_display,
+            &self.tokens,
+        )
     }
 }
 
@@ -362,15 +393,34 @@ pub struct RepoReport {
     nesting: MetricSummary,
     npath: MetricSummary,
     exits: MetricSummary,
+    duplication: DuplicationReport,
     file_metrics: Vec<FileMetrics>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     uninstalled_packs: Vec<UninstalledPackHint>,
 }
 
 impl RepoReport {
-    /// Aggregate per-file metrics into a repo-wide report.
+    /// Aggregate per-file metrics into a repo-wide report using default duplication settings.
     #[must_use]
-    pub fn from_files(mut file_metrics: Vec<FileMetrics>) -> Self {
+    pub fn from_files(file_metrics: Vec<FileMetrics>) -> Self {
+        Self::from_files_with_duplication(file_metrics, DuplicationConfig::default())
+    }
+
+    /// Aggregate per-file metrics into a repo-wide report with custom duplication settings.
+    #[must_use]
+    pub fn from_files_with_duplication(
+        file_metrics: Vec<FileMetrics>,
+        duplication_config: DuplicationConfig,
+    ) -> Self {
+        Self::from_files_with_mode(file_metrics, DuplicationMode::Enabled(duplication_config))
+    }
+
+    /// Aggregate per-file metrics into a repo-wide report, optionally skipping duplication detection.
+    #[must_use]
+    pub fn from_files_with_mode(
+        mut file_metrics: Vec<FileMetrics>,
+        duplication_mode: DuplicationMode,
+    ) -> Self {
         file_metrics.sort_by(|a, b| a.path.cmp(&b.path));
 
         let mut by_lang: BTreeMap<Arc<str>, LanguageSummary> = BTreeMap::new();
@@ -402,6 +452,15 @@ impl RepoReport {
         let npath = summarize_npath(&selected);
         let exits = summarize_u64(&selected, ShowTotal::Yes, FunctionMetrics::exits);
 
+        let duplication = match duplication_mode {
+            DuplicationMode::Enabled(config) => {
+                let token_inputs: Vec<FileTokenInput<'_>> =
+                    file_metrics.iter().map(FileMetrics::token_input).collect();
+                detect_duplicates(&token_inputs, total_lines, config)
+            }
+            DuplicationMode::Disabled => DuplicationReport::default(),
+        };
+
         Self {
             files: file_metrics.len(),
             functions: selected.len(),
@@ -412,6 +471,7 @@ impl RepoReport {
             nesting,
             npath,
             exits,
+            duplication,
             file_metrics,
             uninstalled_packs: Vec::new(),
         }
@@ -475,6 +535,11 @@ impl RepoReport {
     }
 
     #[must_use]
+    pub const fn duplication(&self) -> &DuplicationReport {
+        &self.duplication
+    }
+
+    #[must_use]
     pub fn file_metrics(&self) -> &[FileMetrics] {
         &self.file_metrics
     }
@@ -510,31 +575,25 @@ pub fn analyze_bytes(
     spec: &LanguageSpec,
     source: &[u8],
 ) -> Result<FileMetrics, Error> {
+    analyze_bytes_with_tokens(path, spec, source, TokenExtraction::Collect)
+}
+
+/// Analyze raw source bytes, optionally skipping leaf-token extraction when duplication is disabled.
+pub fn analyze_bytes_with_tokens(
+    path: &Utf8Path,
+    spec: &LanguageSpec,
+    source: &[u8],
+    token_extraction: TokenExtraction,
+) -> Result<FileMetrics, Error> {
     let compiled = spec.compiled()?;
-    let tree = PARSER.with(|cell| {
-        let mut cached = cell.borrow_mut();
-        let target_lang = compiled.ts_language();
-        if cached.language.as_ref() != Some(target_lang) {
-            cached
-                .parser
-                .set_language(target_lang)
-                .map_err(|err| Error::LanguageSetup {
-                    language: spec.display_name().to_owned(),
-                    source: err,
-                })?;
-            cached.language = Some(target_lang.clone());
-        }
-        cached
-            .parser
-            .parse(source, None)
-            .ok_or_else(|| Error::ParseFailed {
-                path: path.to_owned(),
-                language: spec.display_name().to_owned(),
-            })
-    })?;
+    let tree = parse_with_cached_parser(path, spec, compiled, source)?;
 
     let index = QueryIndex::build(compiled, &tree, source);
     let line_stats = count_lines(source, index.comment_line_count());
+    let tokens = match token_extraction {
+        TokenExtraction::Collect => extract_tokens(&tree, source, &index),
+        TokenExtraction::Skip => Vec::new(),
+    };
     let shared_path: Arc<Utf8Path> = Arc::from(path);
     let shared_lang = spec.slug_arc();
 
@@ -556,6 +615,51 @@ pub fn analyze_bytes(
         comment_lines: line_stats.comments,
         blank_lines: line_stats.blanks,
         functions,
+        tokens,
+    })
+}
+
+/// Parse `source` and extract only its non-comment leaf tokens (skipping complexity metrics).
+///
+/// Used when scanning untouched repository files during `bp diff` to detect clones against
+/// existing code without paying for function/control-flow analysis.
+pub fn extract_file_tokens(
+    path: &Utf8Path,
+    spec: &LanguageSpec,
+    source: &[u8],
+) -> Result<Vec<SourceToken>, Error> {
+    let compiled = spec.compiled()?;
+    let tree = parse_with_cached_parser(path, spec, compiled, source)?;
+    let index = QueryIndex::comments_only(compiled, &tree, source);
+    Ok(extract_tokens(&tree, source, &index))
+}
+
+fn parse_with_cached_parser(
+    path: &Utf8Path,
+    spec: &LanguageSpec,
+    compiled: &crate::lang::CompiledLanguage,
+    source: &[u8],
+) -> Result<tree_sitter::Tree, Error> {
+    PARSER.with(|cell| {
+        let mut cached = cell.borrow_mut();
+        let target_lang = compiled.ts_language();
+        if cached.language.as_ref() != Some(target_lang) {
+            cached
+                .parser
+                .set_language(target_lang)
+                .map_err(|err| Error::LanguageSetup {
+                    language: spec.display_name().to_owned(),
+                    source: err,
+                })?;
+            cached.language = Some(target_lang.clone());
+        }
+        cached
+            .parser
+            .parse(source, None)
+            .ok_or_else(|| Error::ParseFailed {
+                path: path.to_owned(),
+                language: spec.display_name().to_owned(),
+            })
     })
 }
 

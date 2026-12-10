@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 
 use rustc_hash::FxHashMap;
+use rustc_hash::FxHashSet;
 use tree_sitter::Node;
 use tree_sitter::Query;
 use tree_sitter::QueryCursor;
@@ -88,6 +89,7 @@ pub enum ControlRole {
 pub struct QueryIndex {
     functions: FxHashMap<usize, String>,
     roles: FxHashMap<usize, ControlRole>,
+    comment_nodes: FxHashSet<usize>,
     decl_offsets: Vec<usize>,
     flow_offsets: Vec<usize>,
     comment_line_count: usize,
@@ -112,6 +114,37 @@ impl QueryIndex {
         builder.finish()
     }
 
+    /// Build a lightweight index containing only non-`extra` `@comment` nodes for token extraction.
+    #[must_use]
+    pub fn comments_only(compiled: &CompiledLanguage, tree: &Tree, source: &[u8]) -> Self {
+        let query = compiled.query();
+        let capture_kinds = compiled.capture_kinds();
+        let mut comment_nodes = FxHashSet::default();
+
+        QUERY_CURSOR.with(|cell| {
+            let mut cursor = cell.borrow_mut();
+            let mut matches = cursor.matches(query, tree.root_node(), source);
+            while let Some(query_match) = matches.next() {
+                for capture in query_match.captures() {
+                    if capture_kinds.get(capture.index as usize) == Some(&CaptureKind::Comment)
+                        && !capture.node.is_extra()
+                    {
+                        comment_nodes.insert(capture.node.id());
+                    }
+                }
+            }
+        });
+
+        Self {
+            functions: FxHashMap::default(),
+            roles: FxHashMap::default(),
+            comment_nodes,
+            decl_offsets: Vec::new(),
+            flow_offsets: Vec::new(),
+            comment_line_count: 0,
+        }
+    }
+
     #[must_use]
     pub fn function_name(&self, node: Node<'_>) -> Option<&str> {
         if self.functions.is_empty() {
@@ -131,6 +164,11 @@ impl QueryIndex {
             return None;
         }
         self.roles.get(&node.id()).copied()
+    }
+
+    #[must_use]
+    pub fn is_comment(&self, node: Node<'_>) -> bool {
+        !self.comment_nodes.is_empty() && self.comment_nodes.contains(&node.id())
     }
 
     /// Return true if `[start_byte, end_byte)` contains any `@function`.
@@ -163,6 +201,7 @@ fn has_offset_in(offsets: &[usize], start_byte: usize, end_byte: usize) -> bool 
 struct IndexBuilder {
     functions: FxHashMap<usize, String>,
     roles: FxHashMap<usize, ControlRole>,
+    comment_nodes: FxHashSet<usize>,
     decl_offsets: Vec<usize>,
     flow_offsets: Vec<usize>,
     comment_spans: Vec<(usize, usize)>,
@@ -191,6 +230,11 @@ impl IndexBuilder {
                     }
                 }
                 CaptureKind::Comment => {
+                    // Most grammars mark comments as `extra`, which `extract_tokens` skips
+                    // without a map lookup; only record non-extra comments here.
+                    if !node.is_extra() {
+                        self.comment_nodes.insert(node.id());
+                    }
                     self.comment_spans
                         .push((node.start_position().row, node.end_position().row));
                 }
@@ -250,6 +294,7 @@ impl IndexBuilder {
         QueryIndex {
             functions: self.functions,
             roles: self.roles,
+            comment_nodes: self.comment_nodes,
             decl_offsets: self.decl_offsets,
             flow_offsets: self.flow_offsets,
             comment_line_count,
@@ -257,7 +302,7 @@ impl IndexBuilder {
     }
 }
 
-fn count_merged_rows(spans: &mut [(usize, usize)]) -> usize {
+pub(crate) fn count_merged_rows(spans: &mut [(usize, usize)]) -> usize {
     if spans.is_empty() {
         return 0;
     }

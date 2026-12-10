@@ -85,15 +85,16 @@ bp is triage, not a score to chase: judge clarity from the code itself. Inherent
 
 const AFTER_LONG_HELP: &str = "\
 Workflow:
-  1. Triage hotspots (when auditing or refactoring): run `bp report` or `bp report --functions --top 20 [PATH]`, then read the flagged functions to separate accidental from inherent complexity.
-  2. Simplify accidental complexity using the moves below.
-  3. Verify as you go (after each refactor, feature, or optimization): run `bp diff` (or `bp diff <ref>`). Every touched function with a sharp complexity jump is either simplified or surfaced to the user with the tradeoff.
+  1. Triage hotspots (when auditing or refactoring): run `bp report`, `bp report --functions --top 20 [PATH]`, or `bp report --duplicates [PATH]`, then read the flagged code to separate accidental complexity or duplication from inherent structure.
+  2. Simplify accidental complexity and consolidate repeated blocks using the moves below.
+  3. Verify as you go (after each refactor, feature, or optimization): run `bp diff` (or `bp diff <ref>`). Every touched function with a sharp complexity jump or newly introduced duplicate cluster is either simplified or surfaced to the user with the tradeoff.
 
 Refactoring moves:
   - Flatten nesting with guard clauses and early returns; a higher `exits` count is expected and healthy.
   - Collapse branching state into enums, unions, or structs with exhaustive `match`/`switch` dispatch.
   - Use declarative pipelines (`filter`, `map`, iterators) for collection transforms.
-  - Extract a cohesive sub-operation at `nesting >= 4` or high cognitive complexity; leave clear linear code inline.";
+  - Extract a cohesive sub-operation at `nesting >= 4` or high cognitive complexity; leave clear linear code inline.
+  - When identical setup or context blocks repeat across call sites, push that work into the callee or context manager instead of copying it at each site.";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -115,9 +116,9 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Report complexity metrics: a project overview, or per-file and per-function tables.
+    /// Report complexity and duplication metrics: overview, per-file, per-function, or duplicate clusters.
     Report(ReportArgs),
-    /// Compare the working tree against a git ref, showing per-function complexity deltas.
+    /// Compare the working tree against a git ref, showing per-function complexity deltas and new duplicates.
     Diff(DiffArgs),
     /// Manage language packs (`add`, `list`, `remove`, `update`, `init`, `cache`).
     Lang {
@@ -143,7 +144,7 @@ pub struct ReportArgs {
         long,
         action = ArgAction::SetTrue,
         overrides_with = "files",
-        conflicts_with = "functions",
+        conflicts_with_all = ["functions", "duplicates"],
         value_parser = flag(ViewMode::Files, ViewMode::Overview)
     )]
     files: ViewMode,
@@ -153,10 +154,21 @@ pub struct ReportArgs {
         long,
         action = ArgAction::SetTrue,
         overrides_with = "functions",
-        conflicts_with = "files",
+        conflicts_with_all = ["files", "duplicates"],
         value_parser = flag(ViewMode::Functions, ViewMode::Overview)
     )]
     functions: ViewMode,
+
+    /// Show duplicate code clusters across analyzed files.
+    #[arg(
+        long,
+        alias = "dupes",
+        action = ArgAction::SetTrue,
+        overrides_with = "duplicates",
+        conflicts_with_all = ["files", "functions"],
+        value_parser = flag(ViewMode::Duplicates, ViewMode::Overview)
+    )]
+    duplicates: ViewMode,
 
     #[command(flatten)]
     analysis: AnalysisArgs,
@@ -203,6 +215,14 @@ pub struct AnalysisArgs {
     /// Exclude files matching a glob pattern (shorthand for `--glob '!PATTERN'`).
     #[arg(long = "exclude", value_name = "GLOB")]
     excludes: Vec<String>,
+
+    /// Minimum token count for duplicate detection (default: 35, or `[duplicates].min_tokens`).
+    #[arg(long, value_name = "N")]
+    min_tokens: Option<usize>,
+
+    /// Minimum line span for duplicate detection (default: 4, or `[duplicates].min_lines`).
+    #[arg(long, value_name = "N")]
+    min_lines: Option<usize>,
 
     /// Number of threads used to analyze files (default: chosen from available CPU cores).
     #[arg(short = 'j', long, value_name = "N")]
@@ -479,11 +499,13 @@ impl ReportArgs {
         &self.analysis
     }
 
-    /// Requested view: overview, `--files`, or `--functions`.
+    /// Requested view: overview, `--files`, `--functions`, or `--duplicates`.
     #[must_use]
     pub fn view(&self) -> ViewMode {
-        // `--files` and `--functions` conflict, so at most one of them is not the overview.
-        if self.functions == ViewMode::Functions {
+        // `--files`, `--functions`, and `--duplicates` conflict, so at most one is not `Overview`.
+        if self.duplicates == ViewMode::Duplicates {
+            self.duplicates
+        } else if self.functions == ViewMode::Functions {
             self.functions
         } else {
             self.files
@@ -552,13 +574,28 @@ impl AnalysisArgs {
             }
         }
 
+        let mut duplication = config.duplication();
+        if let Some(min_tokens) = self.min_tokens {
+            duplication = duplication.with_min_tokens(min_tokens);
+        }
+        if let Some(min_lines) = self.min_lines {
+            duplication = duplication.with_min_lines(min_lines);
+        }
+
         let options = WalkOptions::new(selected)
             .with_globs(globs)
-            .with_excludes(config.excludes().to_vec());
+            .with_excludes(config.excludes().to_vec())
+            .with_duplication(duplication);
         Ok(match self.threads {
             Some(threads) => options.with_threads(threads),
             None => options,
         })
+    }
+
+    /// Requested output format (`--json` vs text).
+    #[must_use]
+    pub const fn output_format(&self) -> OutputFormat {
+        self.json
     }
 
     /// Build output rendering options for `view`.

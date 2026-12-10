@@ -1,22 +1,40 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::num::NonZeroUsize;
 use std::process::Command;
+use std::sync::Arc;
+use std::sync::Mutex;
 
 use camino::Utf8Path;
 use camino::Utf8PathBuf;
+use ignore::WalkBuilder;
+use ignore::WalkState;
 use num_bigint::BigUint;
 use rayon::prelude::*;
+use rustc_hash::FxHashMap;
+use rustc_hash::FxHashSet;
 use serde::Serialize;
 use serde::Serializer;
 use serde::ser::SerializeStruct;
 
+use crate::dupes::DiffWindowFilter;
+use crate::dupes::DuplicateCluster;
+use crate::dupes::DuplicationMode;
+use crate::dupes::FileTokenInput;
+use crate::dupes::LineRange;
+use crate::dupes::SourceToken;
+use crate::dupes::detect_duplicates;
+use crate::dupes::filter_diff_duplicates;
 use crate::error::Error;
 use crate::lang::LanguageRegistry;
 use crate::lang::LanguageSpec;
+use crate::metrics::FileMetrics;
 use crate::metrics::FunctionMetrics;
 use crate::metrics::MetricKind;
-use crate::metrics::analyze_bytes;
+use crate::metrics::TokenExtraction;
+use crate::metrics::analyze_bytes_with_tokens;
+use crate::metrics::extract_file_tokens;
 use crate::metrics::serialize_npath;
 use crate::walk::PathKind;
 use crate::walk::WalkOptions;
@@ -293,12 +311,14 @@ impl DiffSummary {
     }
 }
 
-/// Full before/after complexity diff report against a git ref.
+/// Full before/after complexity and duplication diff report against a git ref.
 #[derive(Debug, Clone, Serialize)]
 pub struct DiffReport {
     base_ref: String,
     summary: DiffSummary,
     functions: Vec<FunctionDiff>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    duplicates: Vec<DuplicateCluster>,
 }
 
 impl DiffReport {
@@ -315,6 +335,12 @@ impl DiffReport {
     #[must_use]
     pub fn functions(&self) -> &[FunctionDiff] {
         &self.functions
+    }
+
+    /// Duplicate clusters introduced or expanded by the diff.
+    #[must_use]
+    pub fn duplicates(&self) -> &[DuplicateCluster] {
+        &self.duplicates
     }
 
     /// Return functions sorted descending by delta for `metric`.
@@ -354,10 +380,14 @@ pub fn analyze_diff(
 
     let changed_files = collect_changed_files(&repo_root, base_ref, &pathspecs, registry, options)?;
 
-    let diff_files = || -> Result<Vec<Vec<FunctionDiff>>, Error> {
+    let token_extraction = match options.duplication_mode() {
+        DuplicationMode::Enabled(_) => TokenExtraction::Collect,
+        DuplicationMode::Disabled => TokenExtraction::Skip,
+    };
+    let diff_files = || -> Result<Vec<FileDiffResult>, Error> {
         changed_files
             .par_iter()
-            .map(|entry| diff_single_file(&repo_root, base_ref, entry))
+            .map(|entry| diff_single_file(&repo_root, base_ref, entry, token_extraction))
             .collect()
     };
     let per_file = match options.threads() {
@@ -374,18 +404,49 @@ pub fn analyze_diff(
 
     let mut all_diffs = Vec::new();
     let mut files_with_changes = 0usize;
-    for file_diffs in per_file? {
-        if !file_diffs.is_empty() {
+    let mut before_files = Vec::new();
+    let mut after_files = Vec::new();
+    let mut before_lines = 0usize;
+    let mut after_lines = 0usize;
+
+    for result in per_file? {
+        if !result.diffs.is_empty() {
             files_with_changes += 1;
-            all_diffs.extend(file_diffs);
+            all_diffs.extend(result.diffs);
+        }
+        if let Some(before) = result.before {
+            before_lines += before.lines();
+            before_files.push(before);
+        }
+        if let Some(after) = result.after {
+            after_lines += after.lines();
+            after_files.push(after);
         }
     }
+
+    let duplicates = match options.duplication_mode() {
+        DuplicationMode::Enabled(dup_config) => compute_diff_duplicates(
+            &repo_root,
+            base_ref,
+            &pathspecs,
+            &changed_files,
+            &before_files,
+            before_lines,
+            &after_files,
+            after_lines,
+            registry,
+            options,
+            dup_config,
+        )?,
+        DuplicationMode::Disabled => Vec::new(),
+    };
 
     let summary = summarize_diffs(files_with_changes, &all_diffs);
     Ok(DiffReport {
         base_ref: base_ref.to_owned(),
         summary,
         functions: all_diffs,
+        duplicates,
     })
 }
 
@@ -541,35 +602,356 @@ fn select_changed_files<'a>(
     Ok(files)
 }
 
+struct FileDiffResult {
+    diffs: Vec<FunctionDiff>,
+    before: Option<FileMetrics>,
+    after: Option<FileMetrics>,
+}
+
 fn diff_single_file(
     repo_root: &Utf8Path,
     base_ref: &str,
     entry: &ChangedFile<'_>,
-) -> Result<Vec<FunctionDiff>, Error> {
-    let before_funcs = match entry.kind {
-        FileChangeKind::Added => Vec::new(),
+    token_extraction: TokenExtraction,
+) -> Result<FileDiffResult, Error> {
+    let before = match entry.kind {
+        FileChangeKind::Added => None,
         FileChangeKind::Modified | FileChangeKind::Deleted => {
             let spec_arg = format!("{base_ref}:{}", entry.rel_path);
             let source = run_git_bytes(repo_root, &["show", &spec_arg])?;
-            let metrics = analyze_bytes(&entry.rel_path, entry.spec, &source)?;
-            metrics.functions().to_vec()
+            Some(analyze_bytes_with_tokens(
+                &entry.rel_path,
+                entry.spec,
+                &source,
+                token_extraction,
+            )?)
         }
     };
 
-    let after_funcs = match entry.kind {
-        FileChangeKind::Deleted => Vec::new(),
+    let after = match entry.kind {
+        FileChangeKind::Deleted => None,
         FileChangeKind::Added | FileChangeKind::Modified => {
             let disk_path = repo_root.join(&entry.rel_path);
             let source = std::fs::read(&disk_path).map_err(|err| Error::ReadFile {
                 path: entry.rel_path.clone(),
                 source: err,
             })?;
-            let metrics = analyze_bytes(&entry.rel_path, entry.spec, &source)?;
-            metrics.functions().to_vec()
+            Some(analyze_bytes_with_tokens(
+                &entry.rel_path,
+                entry.spec,
+                &source,
+                token_extraction,
+            )?)
         }
     };
 
-    Ok(match_function_diffs(&before_funcs, &after_funcs))
+    let before_funcs = before.as_ref().map_or(&[][..], FileMetrics::functions);
+    let after_funcs = after.as_ref().map_or(&[][..], FileMetrics::functions);
+    let diffs = match_function_diffs(before_funcs, after_funcs);
+
+    Ok(FileDiffResult {
+        diffs,
+        before,
+        after,
+    })
+}
+
+struct UntouchedFileTokens {
+    path: Arc<Utf8Path>,
+    language: Arc<str>,
+    language_display: Arc<str>,
+    tokens: Vec<SourceToken>,
+}
+
+impl UntouchedFileTokens {
+    fn as_input(&self) -> FileTokenInput<'_> {
+        FileTokenInput::new(
+            &self.path,
+            &self.language,
+            &self.language_display,
+            &self.tokens,
+        )
+    }
+
+    fn max_line(&self) -> usize {
+        self.tokens.last().map_or(0, SourceToken::end_line)
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Diff duplication helper combining before/after files, untouched repo files, and git hunks."
+)]
+fn compute_diff_duplicates(
+    repo_root: &Utf8Path,
+    base_ref: &str,
+    pathspecs: &[String],
+    changed_files: &[ChangedFile<'_>],
+    before_files: &[FileMetrics],
+    before_lines: usize,
+    after_files: &[FileMetrics],
+    after_lines: usize,
+    registry: &LanguageRegistry,
+    options: &WalkOptions,
+    config: crate::dupes::DuplicationConfig,
+) -> Result<Vec<DuplicateCluster>, Error> {
+    if after_files.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let changed_lines = collect_changed_lines(repo_root, base_ref, pathspecs, changed_files)?;
+    let after_changed_inputs: Vec<FileTokenInput<'_>> =
+        after_files.iter().map(FileMetrics::token_input).collect();
+    let window_filter = DiffWindowFilter::build(&after_changed_inputs, &changed_lines, config);
+    if window_filter.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let untouched = collect_matching_untouched_files(
+        repo_root,
+        changed_files,
+        registry,
+        options,
+        &window_filter,
+    )?;
+    let untouched_lines: usize = untouched.iter().map(UntouchedFileTokens::max_line).sum();
+
+    let mut after_inputs = Vec::with_capacity(after_changed_inputs.len() + untouched.len());
+    after_inputs.extend(after_changed_inputs);
+    after_inputs.extend(untouched.iter().map(UntouchedFileTokens::as_input));
+
+    let after_dupes = detect_duplicates(&after_inputs, after_lines + untouched_lines, config);
+    if after_dupes.clusters().is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut before_inputs = Vec::with_capacity(before_files.len() + untouched.len());
+    before_inputs.extend(before_files.iter().map(FileMetrics::token_input));
+    before_inputs.extend(untouched.iter().map(UntouchedFileTokens::as_input));
+
+    let before_dupes = detect_duplicates(&before_inputs, before_lines + untouched_lines, config);
+    Ok(filter_diff_duplicates(
+        &before_dupes,
+        &after_dupes,
+        &changed_lines,
+    ))
+}
+
+/// Walk untouched repository files in matching languages in parallel, keeping only those with at
+/// least one `min_tokens` window hitting `window_filter`.
+fn collect_matching_untouched_files(
+    repo_root: &Utf8Path,
+    changed_files: &[ChangedFile<'_>],
+    registry: &LanguageRegistry,
+    options: &WalkOptions,
+    window_filter: &DiffWindowFilter,
+) -> Result<Vec<UntouchedFileTokens>, Error> {
+    let changed_paths: FxHashSet<&Utf8Path> = changed_files
+        .iter()
+        .map(|entry| entry.rel_path.as_path())
+        .collect();
+    let walker = build_untouched_walker(repo_root, options)?;
+    let collected: Mutex<Vec<Result<UntouchedFileTokens, Error>>> = Mutex::new(Vec::new());
+
+    walker.run(|| {
+        let mut batch = UntouchedBatch {
+            shared: &collected,
+            local: Vec::new(),
+        };
+        let changed = &changed_paths;
+        Box::new(move |entry_result| {
+            if let Some(res) = try_scan_untouched_entry(
+                entry_result,
+                repo_root,
+                changed,
+                registry,
+                options,
+                window_filter,
+            ) {
+                batch.local.push(res);
+            }
+            WalkState::Continue
+        })
+    });
+
+    let results = collected
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut matched = Vec::with_capacity(results.len());
+    for item in results {
+        matched.push(item?);
+    }
+    matched.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(matched)
+}
+
+fn build_untouched_walker(
+    repo_root: &Utf8Path,
+    options: &WalkOptions,
+) -> Result<ignore::WalkParallel, Error> {
+    let overrides = options.build_overrides(repo_root)?;
+    let canonical_root =
+        std::fs::canonicalize(repo_root.as_std_path()).map_err(|err| Error::ReadFile {
+            path: repo_root.to_owned(),
+            source: err,
+        })?;
+
+    let mut builder = WalkBuilder::new(repo_root);
+    builder
+        .standard_filters(true)
+        .overrides(overrides)
+        .threads(options.threads().map_or(0, NonZeroUsize::get));
+
+    let excludes = options.excludes().to_vec();
+    if !excludes.is_empty() {
+        let walk_root = repo_root.as_std_path().to_owned();
+        builder.filter_entry(move |entry| {
+            let rel = entry
+                .path()
+                .strip_prefix(&walk_root)
+                .unwrap_or(entry.path());
+            let is_dir = entry.file_type().is_some_and(|ft| ft.is_dir());
+            let abs = canonical_root.join(rel);
+            !excludes.iter().any(|rules| {
+                abs.starts_with(rules.path())
+                    && rules.matched_path_or_any_parents(&abs, is_dir).is_ignore()
+            })
+        });
+    }
+
+    Ok(builder.build_parallel())
+}
+
+fn try_scan_untouched_entry(
+    entry_result: Result<ignore::DirEntry, ignore::Error>,
+    repo_root: &Utf8Path,
+    changed: &FxHashSet<&Utf8Path>,
+    registry: &LanguageRegistry,
+    options: &WalkOptions,
+    window_filter: &DiffWindowFilter,
+) -> Option<Result<UntouchedFileTokens, Error>> {
+    let entry = entry_result.ok()?;
+    if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+        return None;
+    }
+    let disk_path = Utf8PathBuf::from_path_buf(entry.into_path()).ok()?;
+    let rel_path = disk_path
+        .strip_prefix(repo_root)
+        .unwrap_or(disk_path.as_path());
+    if changed.contains(rel_path) {
+        return None;
+    }
+    let spec = registry.for_path(&disk_path)?;
+    if !options.allows_slug(spec.slug()) || !window_filter.wants_language(spec.slug().as_str()) {
+        return None;
+    }
+    match scan_untouched_file(&disk_path, rel_path, spec, window_filter) {
+        Ok(Some(file_tokens)) => Some(Ok(file_tokens)),
+        Ok(None) => None,
+        Err(err) => Some(Err(err)),
+    }
+}
+
+struct UntouchedBatch<'a> {
+    shared: &'a Mutex<Vec<Result<UntouchedFileTokens, Error>>>,
+    local: Vec<Result<UntouchedFileTokens, Error>>,
+}
+
+impl Drop for UntouchedBatch<'_> {
+    fn drop(&mut self) {
+        if !self.local.is_empty() {
+            let mut guard = self
+                .shared
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.append(&mut self.local);
+        }
+    }
+}
+
+fn scan_untouched_file(
+    disk_path: &Utf8Path,
+    rel_path: &Utf8Path,
+    spec: &LanguageSpec,
+    window_filter: &DiffWindowFilter,
+) -> Result<Option<UntouchedFileTokens>, Error> {
+    let bytes = std::fs::read(disk_path).map_err(|err| Error::ReadFile {
+        path: rel_path.to_owned(),
+        source: err,
+    })?;
+    let tokens = extract_file_tokens(rel_path, spec, &bytes)?;
+    if !window_filter.matches_tokens(spec.slug().as_str(), &tokens) {
+        return Ok(None);
+    }
+    Ok(Some(UntouchedFileTokens {
+        path: Arc::from(rel_path),
+        language: spec.slug_arc(),
+        language_display: spec.display_name_arc(),
+        tokens,
+    }))
+}
+
+fn collect_changed_lines(
+    repo_root: &Utf8Path,
+    base_ref: &str,
+    pathspecs: &[String],
+    changed_files: &[ChangedFile<'_>],
+) -> Result<FxHashMap<String, Vec<LineRange>>, Error> {
+    let mut ranges: FxHashMap<String, Vec<LineRange>> = FxHashMap::default();
+    for entry in changed_files {
+        if entry.kind == FileChangeKind::Added {
+            ranges
+                .entry(entry.rel_path.to_string())
+                .or_default()
+                .push(LineRange::new(1, usize::MAX));
+        }
+    }
+
+    let mut args = vec![
+        String::from("-c"),
+        String::from("core.quotePath=false"),
+        String::from("diff"),
+        String::from("-U0"),
+        String::from("--no-renames"),
+        base_ref.to_owned(),
+        String::from("--"),
+    ];
+    args.extend(pathspecs.iter().cloned());
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let diff_out = run_git(repo_root, &arg_refs)?;
+
+    let mut current_file: Option<String> = None;
+    for line in diff_out.lines() {
+        if let Some(rest) = line.strip_prefix("+++ ") {
+            current_file = rest.strip_prefix("b/").map(str::to_owned);
+        } else if line.starts_with("@@ ")
+            && let Some(file) = current_file.as_deref()
+            && let Some(range) = parse_hunk_new_range(line)
+        {
+            ranges.entry(file.to_owned()).or_default().push(range);
+        }
+    }
+
+    Ok(ranges)
+}
+
+fn parse_hunk_new_range(header: &str) -> Option<LineRange> {
+    let plus_part = header.split('+').nth(1)?;
+    let span = plus_part.split_whitespace().next()?;
+    let (start_str, count_str) = match span.split_once(',') {
+        Some((s, c)) => (s, Some(c)),
+        None => (span, None),
+    };
+    let start: usize = start_str.parse().ok()?;
+    let count: usize = match count_str {
+        Some(c) => c.parse().ok()?,
+        None => 1,
+    };
+    if count == 0 {
+        return None;
+    }
+    let end = start.saturating_add(count.saturating_sub(1));
+    Some(LineRange::new(start, end))
 }
 
 fn match_function_diffs(

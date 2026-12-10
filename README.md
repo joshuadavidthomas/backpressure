@@ -4,7 +4,7 @@ Fast, Tree-sitter-backed code complexity metrics for coding agents and developer
 
 Tests and type checkers tell a coding agent whether its code works, so it keeps iterating until everything passes. They do not flag a working change that adds deep nesting or sprawling conditionals. Usually you only spot that when you read the diff and ask the agent to simplify it.
 
-`bp` gives agents a local structural feedback loop modeled on Boundary's [`baml codequality`](https://boundaryml.com/blog/teaching-agents-to-write-maintainable-code) (featured in [AI That Works #83: Agentic Backpressure at Scale](https://boundaryml.com/podcast/2026-12-01-agentic-backpressure-at-scale)), brought to any language with a [Tree-sitter](https://tree-sitter.github.io/tree-sitter/) grammar. It computes per-function cognitive complexity, cyclomatic complexity, nesting depth, NPath complexity, and exit count across 24 official language packs, so an agent can locate hotspots (`file:line`) and check complexity deltas on its own diffs as it works. `bp` always exits `0` when analysis succeeds; the numbers are advisory signals for deciding which functions to read.
+`bp` gives agents a local structural feedback loop modeled on Boundary's [`baml codequality`](https://boundaryml.com/blog/teaching-agents-to-write-maintainable-code) (featured in [AI That Works #83: Agentic Backpressure at Scale](https://boundaryml.com/podcast/2026-12-01-agentic-backpressure-at-scale)), brought to any language with a [Tree-sitter](https://tree-sitter.github.io/tree-sitter/) grammar. It computes per-function cognitive complexity, cyclomatic complexity, nesting depth, NPath complexity, exit count, and token-stream code duplication across 24 official language packs, so an agent can locate hotspots (`file:line`) and check complexity deltas and newly introduced duplicates on its own diffs as it works. `bp` always exits `0` when analysis succeeds; the numbers are advisory signals for deciding which functions to read.
 
 <!-- [[[cog
 # Sample output: `just cog` regenerates it, `just cog --check` verifies it.
@@ -44,9 +44,10 @@ sample("report")
 ```sh
 $ bp report
 Overview
-  functions  468
-  files      14
-  lines      10,699
+  functions   468
+  files       14
+  lines       10,699
+  duplicates  21 clusters (330 lines, 3.1%)
 
   language    files  fns  lines
   Go          2      138  2,216
@@ -63,7 +64,7 @@ Complexity
   npath       -      141,448  66,060,288  execute  go/cobra/command.go:905
   exits       746    1.6      16          execute  go/cobra/command.go:905
 
-More detail: --files, --functions [PATHS...], --json, or bp diff [REF]
+More detail: --files, --functions, --duplicates [PATHS...], --json, or bp diff [REF]
 ```
 <!-- [[[end]]] -->
 
@@ -146,21 +147,23 @@ $ bp report --functions --top 5
 ```
 <!-- [[[end]]] -->
 
-### Drill into files or functions
+### Drill into files, functions, or duplicates
 
 ```sh
 bp report --files
 bp report --functions --top 20
 bp report --functions src/metrics.rs --sort cognitive --top 10
+bp report --duplicates --top 10
+bp report --dupes --min-tokens 40 --min-lines 6
 bp report --lang rust --exclude 'vendor/**' --exclude 'generated/**'
 bp report -g 'src/**' --functions
 ```
 
-`bp report` accepts one or more file or directory paths (defaulting to `.`), respects `.gitignore`, skips hidden directories, and filters files with ripgrep-style `-g`/`--glob` patterns (prefix with `!` to exclude). `--sort` accepts `cognitive` (default), `cyclomatic`, `nesting`, `npath`, `exits`, or `lines`. Every non-excluded file is analyzed equally—use `.bp.toml` `exclude`, `--exclude`, or `-g` to skip paths such as vendored, generated, or test files. `bp` analyzes files in parallel with a thread count chosen from your CPU cores; `-j N` (`--threads N`) sets it explicitly.
+`bp report` accepts one or more file or directory paths (defaulting to `.`), respects `.gitignore`, skips hidden directories, and filters files with ripgrep-style `-g`/`--glob` patterns (prefix with `!` to exclude). `--sort` accepts `cognitive` (default), `cyclomatic`, `nesting`, `npath`, `exits`, or `lines`. `--duplicates` (`--dupes`) lists repeated Tree-sitter leaf-token blocks across files (ignoring comments and whitespace), tunable with `--min-tokens` (default `35`) and `--min-lines` (default `4`). Every non-excluded file is analyzed equally—use `.bp.toml` `exclude`, `--exclude`, or `-g` to skip paths such as vendored, generated, or test files. `bp` analyzes files in parallel with a thread count chosen from your CPU cores; `-j N` (`--threads N`) sets it explicitly.
 
-### Check complexity deltas against git
+### Check complexity deltas and new duplicates against git
 
-Compare your working tree (including untracked non-ignored files) against `HEAD` or another git ref to see per-function deltas for added, modified, and removed functions:
+Compare your working tree (including untracked non-ignored files) against `HEAD` or another git ref to see per-function deltas for added, modified, and removed functions, plus duplicate clusters introduced in the diff (both repeated within changed files and copied from untouched repo files):
 
 ```sh
 bp diff                  # working tree vs HEAD
@@ -171,7 +174,7 @@ bp diff --json           # structured JSON
 
 ### JSON and color output
 
-Pass `--json` to `bp report` (with or without `--files`/`--functions`) or `bp diff` for structured output. ANSI color defaults to `auto` (disabled when piped or when `NO_COLOR` is set) and can be controlled with `--color auto|always|never`.
+Pass `--json` to `bp report` (with or without `--files`/`--functions`/`--duplicates`) or `bp diff` for structured output. ANSI color defaults to `auto` (disabled when piped or when `NO_COLOR` is set) and can be controlled with `--color auto|always|never`.
 
 ## Metrics
 
@@ -182,6 +185,7 @@ Pass `--json` to `bp report` (with or without `--files`/`--functions`) or `bp di
 | `nesting` | Maximum control-flow nesting depth inside a function. |
 | `npath` | Acyclic execution path count using arbitrary-precision integers so path counts never overflow. |
 | `exits` | Count of `return`, `throw`, `raise`, and similar exit statements (minimum `1` per function). |
+| `duplicates` | Repeated maximal Tree-sitter leaf-token sequences (ignoring comments and whitespace) meeting `min_tokens` (default `35`) and `min_lines` (default `4`), summarized in the overview and expanded with `--duplicates` or `bp diff`. |
 
 Parsers and state machines often score high even when written cleanly, and splitting straightforward linear code into tiny wrappers to lower a number usually hurts readability.
 
@@ -259,6 +263,11 @@ To keep code that is not yours out of `bp report` and `bp diff`, such as vendore
 
 ```toml
 exclude = ["vendor/", "src/generated/**"]
+
+[duplicates]
+min_tokens = 35       # minimum Tree-sitter leaf tokens per duplicate block
+min_lines = 4         # minimum line span per duplicate block
+min_occurrences = 2   # minimum copies to form a cluster
 ```
 
 To define a standalone Tree-sitter language or override an installed pack's query:
