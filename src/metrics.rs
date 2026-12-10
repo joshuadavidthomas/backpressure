@@ -43,7 +43,7 @@ pub enum TokenExtraction {
     Skip,
 }
 
-/// Sort key for `bp report --files`/`--functions` and `bp diff` tables.
+/// Sort key for `bp report --files`/`--functions`/`--dirs`/`--metric` and `bp diff` tables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MetricKind {
     Cognitive,
@@ -52,6 +52,21 @@ pub enum MetricKind {
     NPath,
     Exits,
     Lines,
+}
+
+impl MetricKind {
+    /// Canonical lowercase CLI/JSON name for this metric.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Cognitive => "cognitive",
+            Self::Cyclomatic => "cyclomatic",
+            Self::Nesting => "nesting",
+            Self::NPath => "npath",
+            Self::Exits => "exits",
+            Self::Lines => "lines",
+        }
+    }
 }
 
 /// Complexity and size metrics for a single function or method.
@@ -231,6 +246,9 @@ pub struct LanguageSummary {
     files: usize,
     functions: usize,
     lines: usize,
+    avg_cognitive: f64,
+    max_cognitive: u64,
+    duplication_pct: f64,
 }
 
 impl LanguageSummary {
@@ -257,6 +275,21 @@ impl LanguageSummary {
     #[must_use]
     pub const fn lines(&self) -> usize {
         self.lines
+    }
+
+    #[must_use]
+    pub const fn avg_cognitive(&self) -> f64 {
+        self.avg_cognitive
+    }
+
+    #[must_use]
+    pub const fn max_cognitive(&self) -> u64 {
+        self.max_cognitive
+    }
+
+    #[must_use]
+    pub const fn duplication_pct(&self) -> f64 {
+        self.duplication_pct
     }
 }
 
@@ -298,6 +331,8 @@ impl WorstFunction {
 pub struct MetricSummary {
     total: Option<u64>,
     avg: f64,
+    p50: Option<String>,
+    p95: Option<String>,
     max: String,
     worst: Option<WorstFunction>,
 }
@@ -307,9 +342,11 @@ pub struct MetricSummary {
 impl Serialize for MetricSummary {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let worst = self.worst.as_ref();
-        let mut state = serializer.serialize_struct("MetricSummary", 6)?;
+        let mut state = serializer.serialize_struct("MetricSummary", 8)?;
         state.serialize_field("total", &self.total)?;
         state.serialize_field("avg", &self.avg)?;
+        state.serialize_field("p50", &self.p50)?;
+        state.serialize_field("p95", &self.p95)?;
         state.serialize_field("max", &self.max)?;
         state.serialize_field("worst_function", &worst.map(WorstFunction::name))?;
         state.serialize_field("worst_file", &worst.map(WorstFunction::file))?;
@@ -327,6 +364,16 @@ impl MetricSummary {
     #[must_use]
     pub const fn avg(&self) -> f64 {
         self.avg
+    }
+
+    #[must_use]
+    pub fn p50(&self) -> Option<&str> {
+        self.p50.as_deref()
+    }
+
+    #[must_use]
+    pub fn p95(&self) -> Option<&str> {
+        self.p95.as_deref()
     }
 
     #[must_use]
@@ -423,34 +470,12 @@ impl RepoReport {
     ) -> Self {
         file_metrics.sort_by(|a, b| a.path.cmp(&b.path));
 
-        let mut by_lang: BTreeMap<Arc<str>, LanguageSummary> = BTreeMap::new();
         let mut total_lines = 0usize;
         let mut selected: Vec<&FunctionMetrics> = Vec::new();
-
         for file in &file_metrics {
             total_lines += file.lines;
-
-            let entry = by_lang
-                .entry(Arc::clone(&file.language))
-                .or_insert_with(|| LanguageSummary {
-                    language: Arc::clone(&file.language),
-                    display_name: Arc::clone(&file.language_display),
-                    files: 0,
-                    functions: 0,
-                    lines: 0,
-                });
-            entry.files += 1;
-            entry.functions += file.functions.len();
-            entry.lines += file.lines;
-
             selected.extend(file.functions.iter());
         }
-
-        let cognitive = summarize_u64(&selected, ShowTotal::Yes, FunctionMetrics::cognitive);
-        let cyclomatic = summarize_u64(&selected, ShowTotal::Yes, FunctionMetrics::cyclomatic);
-        let nesting = summarize_u64(&selected, ShowTotal::No, FunctionMetrics::nesting);
-        let npath = summarize_npath(&selected);
-        let exits = summarize_u64(&selected, ShowTotal::Yes, FunctionMetrics::exits);
 
         let duplication = match duplication_mode {
             DuplicationMode::Enabled(config) => {
@@ -461,11 +486,48 @@ impl RepoReport {
             DuplicationMode::Disabled => DuplicationReport::default(),
         };
 
+        let dup_by_file = duplication.duplicated_lines_by_file();
+        let mut by_lang: BTreeMap<Arc<str>, LanguageAcc> = BTreeMap::new();
+        for file in &file_metrics {
+            let entry = by_lang
+                .entry(Arc::clone(&file.language))
+                .or_insert_with(|| LanguageAcc {
+                    language: Arc::clone(&file.language),
+                    display_name: Arc::clone(&file.language_display),
+                    files: 0,
+                    functions: 0,
+                    lines: 0,
+                    total_cognitive: 0,
+                    max_cognitive: 0,
+                    duplicated_lines: 0,
+                });
+            entry.files += 1;
+            entry.functions += file.functions.len();
+            entry.lines += file.lines;
+            for func in &file.functions {
+                entry.total_cognitive = entry.total_cognitive.saturating_add(func.cognitive);
+                entry.max_cognitive = entry.max_cognitive.max(func.cognitive);
+            }
+            let file_dup = dup_by_file
+                .get(file.path.as_ref())
+                .copied()
+                .unwrap_or(0)
+                .min(file.lines);
+            entry.duplicated_lines += file_dup;
+        }
+        let languages = by_lang.into_values().map(LanguageAcc::finish).collect();
+
+        let cognitive = summarize_u64(&selected, ShowTotal::Yes, FunctionMetrics::cognitive);
+        let cyclomatic = summarize_u64(&selected, ShowTotal::Yes, FunctionMetrics::cyclomatic);
+        let nesting = summarize_u64(&selected, ShowTotal::No, FunctionMetrics::nesting);
+        let npath = summarize_npath(&selected);
+        let exits = summarize_u64(&selected, ShowTotal::Yes, FunctionMetrics::exits);
+
         Self {
             files: file_metrics.len(),
             functions: selected.len(),
             lines: total_lines,
-            languages: by_lang.into_values().collect(),
+            languages,
             cognitive,
             cyclomatic,
             nesting,
@@ -1255,6 +1317,51 @@ fn compute_exits(fn_node: Node<'_>, explicit_exits: u64, index: &QueryIndex) -> 
     }
 }
 
+struct LanguageAcc {
+    language: Arc<str>,
+    display_name: Arc<str>,
+    files: usize,
+    functions: usize,
+    lines: usize,
+    total_cognitive: u64,
+    max_cognitive: u64,
+    duplicated_lines: usize,
+}
+
+impl LanguageAcc {
+    fn finish(self) -> LanguageSummary {
+        let avg_cognitive = if self.functions == 0 {
+            0.0
+        } else {
+            u64_to_f64(self.total_cognitive) / usize_to_f64(self.functions)
+        };
+        let duplication_pct = if self.lines == 0 {
+            0.0
+        } else {
+            usize_to_f64(self.duplicated_lines.min(self.lines)) * 100.0 / usize_to_f64(self.lines)
+        };
+        LanguageSummary {
+            language: self.language,
+            display_name: self.display_name,
+            files: self.files,
+            functions: self.functions,
+            lines: self.lines,
+            avg_cognitive,
+            max_cognitive: self.max_cognitive,
+            duplication_pct,
+        }
+    }
+}
+
+/// Nearest-rank percentile element from an ascending sorted slice (`percentile` in `1..=100`).
+pub(crate) fn nearest_rank<T>(sorted: &[T], percentile: usize) -> Option<&T> {
+    if sorted.is_empty() {
+        return None;
+    }
+    let rank = sorted.len().saturating_mul(percentile).div_ceil(100).max(1);
+    sorted.get(rank.min(sorted.len()) - 1)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ShowTotal {
     Yes,
@@ -1269,6 +1376,8 @@ where
         return MetricSummary {
             total: (show_total == ShowTotal::Yes).then_some(0),
             avg: 0.0,
+            p50: None,
+            p95: None,
             max: String::from("0"),
             worst: None,
         };
@@ -1276,9 +1385,11 @@ where
 
     let mut total = 0u64;
     let mut worst: Option<(&FunctionMetrics, u64)> = None;
+    let mut values = Vec::with_capacity(funcs.len());
 
     for &func in funcs {
         let val = extract(func);
+        values.push(val);
         total = total.saturating_add(val);
         let replace = match worst {
             None => true,
@@ -1294,15 +1405,16 @@ where
         }
     }
 
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "Display averages only need approximate floating-point precision."
-    )]
-    let avg = total as f64 / funcs.len() as f64;
+    values.sort_unstable();
+    let p50 = nearest_rank(&values, 50).map(ToString::to_string);
+    let p95 = nearest_rank(&values, 95).map(ToString::to_string);
+    let avg = u64_to_f64(total) / usize_to_f64(funcs.len());
 
     MetricSummary {
         total: (show_total == ShowTotal::Yes).then_some(total),
         avg,
+        p50,
+        p95,
         max: worst.map_or_else(|| String::from("0"), |(_, val)| val.to_string()),
         worst: worst.map(|(func, _)| WorstFunction::of(func)),
     }
@@ -1313,6 +1425,8 @@ fn summarize_npath(funcs: &[&FunctionMetrics]) -> MetricSummary {
         return MetricSummary {
             total: None,
             avg: 0.0,
+            p50: None,
+            p95: None,
             max: String::from("0"),
             worst: None,
         };
@@ -1320,14 +1434,17 @@ fn summarize_npath(funcs: &[&FunctionMetrics]) -> MetricSummary {
 
     let mut total = BigUint::from(0u8);
     let mut worst: Option<&FunctionMetrics> = None;
+    let mut values: Vec<&BigUint> = Vec::with_capacity(funcs.len());
 
     for &func in funcs {
-        total += func.npath();
+        let np = func.npath();
+        values.push(np);
+        total += np;
         let replace = match worst {
             None => true,
             Some(current) => {
-                func.npath() > current.npath()
-                    || (func.npath() == current.npath()
+                np > current.npath()
+                    || (np == current.npath()
                         && (func.file(), func.line(), func.name())
                             < (current.file(), current.line(), current.name()))
             }
@@ -1337,10 +1454,16 @@ fn summarize_npath(funcs: &[&FunctionMetrics]) -> MetricSummary {
         }
     }
 
+    values.sort_unstable();
+    let p50 = nearest_rank(&values, 50).map(ToString::to_string);
+    let p95 = nearest_rank(&values, 95).map(ToString::to_string);
+
     let avg = biguint_to_f64(&total) / usize_to_f64(funcs.len());
     MetricSummary {
         total: None,
         avg,
+        p50,
+        p95,
         max: worst.map_or_else(|| String::from("0"), |func| func.npath().to_string()),
         worst: worst.map(WorstFunction::of),
     }
@@ -1348,6 +1471,14 @@ fn summarize_npath(funcs: &[&FunctionMetrics]) -> MetricSummary {
 
 fn biguint_to_f64(value: &BigUint) -> f64 {
     value.to_string().parse::<f64>().unwrap_or(f64::INFINITY)
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "Display averages only need approximate floating-point precision."
+)]
+fn u64_to_f64(value: u64) -> f64 {
+    value as f64
 }
 
 #[expect(

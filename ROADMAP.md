@@ -9,7 +9,7 @@
 - [x] All-packs architecture (`pack.toml` + `.scm` + Tree-sitter shared library with lazy loading & ABI validation): zero baked-in grammars in the `bp` binary, first-party packs in `langs/` (`rust`, `typescript`, `javascript`, `python`, `go`, `swift`, `c`, `cpp`, `ruby`, `zig`, `java`, `csharp`, `php`, `elixir`, `kotlin`, `bash`, `scala`, `haskell`, `julia`, `ocaml`, `lua`, `dart`, `baml`, `exact`), `bp lang add|list|remove|update|init|cache`, and scan-and-suggest first-run UX.
 - [x] Resilient pack storage & caching: per-pack/per-repo advisory locks, atomic installs with content-keyed `lib/<hash>/` paths, versioned `installed.toml` receipts, sanitized `git` invocations, and two-tier `git-v0` grammar cache (`bp lang cache clean|prune`).
 - [x] Parallel file discovery (`ignore` + `ThreadBatch`) with glob and exclude overrides, raw byte parsing (`bstr`), and colored `tabwriter` / `--json` output.
-- [x] Progressive-disclosure CLI: a compact `bp report` overview that drills down to files, functions, or duplicate clusters, with help that explains every view and its output.
+- [x] Progressive-disclosure CLI: a compact `bp report` overview that drills down to directories, files, functions, one metric's distribution, or duplicate clusters, with help that explains every view and its output.
 
 ### Workflow & Extensibility
 - [x] Git diff mode (`bp diff`) reporting per-function before/after deltas for added, changed, and removed functions plus newly introduced duplicate clusters.

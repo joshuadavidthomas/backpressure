@@ -14,7 +14,7 @@ Tests and type checkers tell a coding agent whether its code works, so it keeps 
 
 ## What you get
 
-- **A map of where complexity lives.** `bp report` scores every function on cognitive complexity, cyclomatic complexity, nesting depth, NPath complexity, and exit count, and points at the worst ones by `file:line`.
+- **A map of where complexity lives.** `bp report` scores every function on cognitive complexity, cyclomatic complexity, nesting depth, NPath complexity, and exit count, points at the worst ones by `file:line`, and rolls the scores up by directory or file.
 - **Feedback on every edit.** `bp diff` compares your changes against git and shows which of the functions you touched became more complex, so an agent catches a tangled change before you have to.
 - **Copy-paste detection.** `bp` finds code blocks repeated across files, ignoring comments and whitespace, and flags duplicates a change introduces, including code copied from files the change did not touch.
 - **Any Tree-sitter language.** 24 official [language packs](#language-packs) cover languages from Rust and Python to Swift and Zig, and a pack for a new language is a manifest plus a `.scm` query over its Tree-sitter grammar.
@@ -66,22 +66,22 @@ Overview
   lines       10,699
   duplicates  21 clusters (330 lines, 3.1%)
 
-  language    files  fns  lines
-  Go          2      138  2,216
-  Python      2      81   2,104
-  Rust        3      117  2,147
-  Swift       3      68   2,195
-  TypeScript  4      64   2,037
+  language    files  fns  lines  avg cog  max cog  dup%
+  Go          2      138  2,216  3.4      60       2.5%
+  Python      2      81   2,104  4.3      40       0.9%
+  Rust        3      117  2,147  1.6      13       3.5%
+  Swift       3      68   2,195  4.4      33       8.2%
+  TypeScript  4      64   2,037  4.5      124      0.0%
 
 Complexity
-              total  avg      max         worst
-  cognitive   1,592  3.4      124         search   typescript/hono/trie-router-node.ts:84
-  cyclomatic  1,546  3.3      37          execute  go/cobra/command.go:905
-  nesting     -      1.0      7           search   typescript/hono/trie-router-node.ts:84
-  npath       -      141,448  66,060,288  execute  go/cobra/command.go:905
-  exits       746    1.6      16          execute  go/cobra/command.go:905
+              total  avg      p50  p95  max         worst
+  cognitive   1,592  3.4      1    14   124         search   typescript/hono/trie-router-node.ts:84
+  cyclomatic  1,546  3.3      2    10   37          execute  go/cobra/command.go:905
+  nesting     -      1.0      1    3    7           search   typescript/hono/trie-router-node.ts:84
+  npath       -      141,448  2    36   66,060,288  execute  go/cobra/command.go:905
+  exits       746    1.6      1    4    16          execute  go/cobra/command.go:905
 
-More detail: --files, --functions, --duplicates [PATHS...], --json, or bp diff [REF]
+More detail: --dirs, --files, --functions, --metric <METRIC>, --duplicates [PATHS...], --json, or bp diff [REF]
 ```
 <!-- [[[end]]] -->
 

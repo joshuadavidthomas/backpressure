@@ -19,6 +19,8 @@ expression: "render_to_string(&empty, ViewMode::Overview, OutputFormat::Json)"
     "cognitive": {
       "total": 0,
       "avg": 0.0,
+      "p50": null,
+      "p95": null,
       "max": "0",
       "worst_function": null,
       "worst_file": null,
@@ -27,6 +29,8 @@ expression: "render_to_string(&empty, ViewMode::Overview, OutputFormat::Json)"
     "cyclomatic": {
       "total": 0,
       "avg": 0.0,
+      "p50": null,
+      "p95": null,
       "max": "0",
       "worst_function": null,
       "worst_file": null,
@@ -35,6 +39,8 @@ expression: "render_to_string(&empty, ViewMode::Overview, OutputFormat::Json)"
     "nesting": {
       "total": null,
       "avg": 0.0,
+      "p50": null,
+      "p95": null,
       "max": "0",
       "worst_function": null,
       "worst_file": null,
@@ -43,6 +49,8 @@ expression: "render_to_string(&empty, ViewMode::Overview, OutputFormat::Json)"
     "npath": {
       "total": null,
       "avg": 0.0,
+      "p50": null,
+      "p95": null,
       "max": "0",
       "worst_function": null,
       "worst_file": null,
@@ -51,6 +59,8 @@ expression: "render_to_string(&empty, ViewMode::Overview, OutputFormat::Json)"
     "exits": {
       "total": 0,
       "avg": 0.0,
+      "p50": null,
+      "p95": null,
       "max": "0",
       "worst_function": null,
       "worst_file": null,

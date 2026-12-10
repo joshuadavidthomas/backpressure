@@ -278,6 +278,12 @@ impl DuplicationReport {
     pub fn clusters(&self) -> &[DuplicateCluster] {
         &self.clusters
     }
+
+    /// Count of unique duplicated lines per file path across all duplicate clusters.
+    #[must_use]
+    pub fn duplicated_lines_by_file(&self) -> FxHashMap<&Utf8Path, usize> {
+        unique_duplicated_lines_by_file(&self.clusters)
+    }
 }
 
 /// Extract non-whitespace, non-comment leaf tokens from `tree` in source order.
@@ -413,22 +419,25 @@ pub fn detect_duplicates(
     }
 }
 
-fn count_unique_duplicated_lines(clusters: &[DuplicateCluster]) -> usize {
-    let mut by_file: FxHashMap<&str, Vec<(usize, usize)>> = FxHashMap::default();
+fn unique_duplicated_lines_by_file(clusters: &[DuplicateCluster]) -> FxHashMap<&Utf8Path, usize> {
+    let mut by_file: FxHashMap<&Utf8Path, Vec<(usize, usize)>> = FxHashMap::default();
     for cluster in clusters {
         for occ in &cluster.occurrences {
             by_file
-                .entry(occ.file.as_str())
+                .entry(occ.file.as_ref())
                 .or_default()
                 .push((occ.start_line, occ.end_line));
         }
     }
 
-    let mut total = 0usize;
-    for spans in by_file.values_mut() {
-        total += count_merged_rows(spans);
-    }
-    total
+    by_file
+        .into_iter()
+        .map(|(file, mut spans)| (file, count_merged_rows(&mut spans)))
+        .collect()
+}
+
+fn count_unique_duplicated_lines(clusters: &[DuplicateCluster]) -> usize {
+    unique_duplicated_lines_by_file(clusters).values().sum()
 }
 
 #[derive(Debug, Clone, Copy)]

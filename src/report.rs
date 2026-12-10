@@ -1,8 +1,11 @@
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::IsTerminal;
 use std::io::Write;
+use std::num::NonZeroUsize;
 
+use camino::Utf8Component;
 use camino::Utf8Path;
 use num_bigint::BigUint;
 use serde::Serialize;
@@ -26,8 +29,14 @@ use crate::metrics::MetricKind;
 use crate::metrics::MetricSummary;
 use crate::metrics::RepoReport;
 use crate::metrics::UninstalledPackHint;
+use crate::metrics::nearest_rank;
 use crate::pack::Catalog;
 use crate::pack::PackEntryStatus;
+
+/// Default directory component depth for `bp report --dirs`.
+pub const DEFAULT_DIR_DEPTH: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1);
+
+const DEFAULT_METRIC_TOP: usize = 20;
 
 /// Which report view to render.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,7 +44,125 @@ pub enum ViewMode {
     Overview,
     Files,
     Functions,
+    Dirs,
     Duplicates,
+    Metric(MetricKind),
+}
+
+/// Minimum-threshold filters applied to `--functions`, `--files`, and `--metric` views.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MetricFilters {
+    cognitive: Option<u64>,
+    cyclomatic: Option<u64>,
+    nesting: Option<u64>,
+    exits: Option<u64>,
+    lines: Option<usize>,
+}
+
+impl MetricFilters {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            cognitive: None,
+            cyclomatic: None,
+            nesting: None,
+            exits: None,
+            lines: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn with_min_cognitive(mut self, min: u64) -> Self {
+        self.cognitive = Some(min);
+        self
+    }
+
+    #[must_use]
+    pub const fn with_min_cyclomatic(mut self, min: u64) -> Self {
+        self.cyclomatic = Some(min);
+        self
+    }
+
+    #[must_use]
+    pub const fn with_min_nesting(mut self, min: u64) -> Self {
+        self.nesting = Some(min);
+        self
+    }
+
+    #[must_use]
+    pub const fn with_min_exits(mut self, min: u64) -> Self {
+        self.exits = Some(min);
+        self
+    }
+
+    #[must_use]
+    pub const fn with_min_lines(mut self, min: usize) -> Self {
+        self.lines = Some(min);
+        self
+    }
+
+    /// True when no threshold filter is active.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.cognitive.is_none()
+            && self.cyclomatic.is_none()
+            && self.nesting.is_none()
+            && self.exits.is_none()
+            && self.lines.is_none()
+    }
+
+    /// True when `func` satisfies every configured minimum threshold (inclusive `>=`).
+    #[must_use]
+    pub const fn matches_function(&self, func: &FunctionMetrics) -> bool {
+        if let Some(min) = self.cognitive
+            && func.cognitive() < min
+        {
+            return false;
+        }
+        if let Some(min) = self.cyclomatic
+            && func.cyclomatic() < min
+        {
+            return false;
+        }
+        if let Some(min) = self.nesting
+            && func.nesting() < min
+        {
+            return false;
+        }
+        if let Some(min) = self.exits
+            && func.exits() < min
+        {
+            return false;
+        }
+        if let Some(min) = self.lines
+            && func.lines() < min
+        {
+            return false;
+        }
+        true
+    }
+
+    /// True when `file` matches these filters in `--files` view.
+    ///
+    /// When only `--min-lines` is set, compares against the file's total line count.
+    /// When any complexity threshold is set, keeps files containing at least one function
+    /// matching all configured thresholds.
+    #[must_use]
+    pub fn matches_file(&self, file: &FileMetrics) -> bool {
+        if self.is_empty() {
+            return true;
+        }
+        let has_complexity_filter = self.cognitive.is_some()
+            || self.cyclomatic.is_some()
+            || self.nesting.is_some()
+            || self.exits.is_some();
+        if !has_complexity_filter {
+            return self.lines.is_none_or(|min| file.lines() >= min);
+        }
+        file.functions()
+            .iter()
+            .any(|func| self.matches_function(func))
+    }
 }
 
 /// Output encoding format.
@@ -86,6 +213,8 @@ pub struct RenderOptions {
     sort: MetricKind,
     top: Option<usize>,
     color: ColorPreference,
+    dir_depth: NonZeroUsize,
+    filters: MetricFilters,
 }
 
 impl RenderOptions {
@@ -102,12 +231,26 @@ impl RenderOptions {
             sort,
             top,
             color: ColorPreference::Never,
+            dir_depth: DEFAULT_DIR_DEPTH,
+            filters: MetricFilters::new(),
         }
     }
 
     #[must_use]
     pub const fn with_color(mut self, color: ColorPreference) -> Self {
         self.color = color;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_dir_depth(mut self, depth: NonZeroUsize) -> Self {
+        self.dir_depth = depth;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_filters(mut self, filters: MetricFilters) -> Self {
+        self.filters = filters;
         self
     }
 }
@@ -126,7 +269,9 @@ pub fn render<W: Write>(
                 ViewMode::Overview => render_overview(report, color, writer),
                 ViewMode::Files => render_files(report, options, color, writer),
                 ViewMode::Functions => render_functions(report, options, color, writer),
+                ViewMode::Dirs => render_dirs(report, options, color, writer),
                 ViewMode::Duplicates => render_duplicates(report, options, color, writer),
+                ViewMode::Metric(metric) => render_metric(report, metric, options, color, writer),
             }
         }
     }
@@ -306,7 +451,11 @@ struct JsonEnvelope<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     functions: Option<Vec<&'a FunctionMetrics>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    dirs: Option<Vec<DirRow>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     duplicates: Option<Vec<&'a DuplicateCluster>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    metric: Option<JsonMetricView<'a>>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     uninstalled_packs: &'a [UninstalledPackHint],
 }
@@ -353,6 +502,42 @@ struct FileRow<'a> {
     max_exits: u64,
 }
 
+#[derive(Serialize)]
+struct DirRow {
+    dir: String,
+    files: usize,
+    functions: usize,
+    lines: usize,
+    total_cognitive: u64,
+    max_cognitive: u64,
+    total_cyclomatic: u64,
+    max_cyclomatic: u64,
+    max_nesting: u64,
+    duplicated_lines: usize,
+    duplication_pct: f64,
+}
+
+#[derive(Serialize)]
+struct MetricBand {
+    label: &'static str,
+    count: usize,
+    pct: f64,
+}
+
+#[derive(Serialize)]
+struct JsonMetricView<'a> {
+    metric: &'static str,
+    count: usize,
+    p50: Option<String>,
+    p75: Option<String>,
+    p90: Option<String>,
+    p95: Option<String>,
+    p99: Option<String>,
+    max: Option<String>,
+    bands: Vec<MetricBand>,
+    functions: Vec<&'a FunctionMetrics>,
+}
+
 fn render_json<W: Write>(
     report: &RepoReport,
     options: RenderOptions,
@@ -360,18 +545,29 @@ fn render_json<W: Write>(
 ) -> Result<(), Error> {
     let files = match options.view {
         ViewMode::Files => Some(build_file_rows(report, options)),
-        ViewMode::Overview | ViewMode::Functions | ViewMode::Duplicates => None,
+        ViewMode::Overview
+        | ViewMode::Functions
+        | ViewMode::Dirs
+        | ViewMode::Duplicates
+        | ViewMode::Metric(_) => None,
     };
 
     let functions = match options.view {
-        ViewMode::Functions => {
-            let mut list = report.sorted_functions(options.sort);
-            if let Some(limit) = options.top {
-                list.truncate(limit);
-            }
-            Some(list)
-        }
-        ViewMode::Overview | ViewMode::Files | ViewMode::Duplicates => None,
+        ViewMode::Functions => Some(filtered_sorted_functions(report, options.sort, options)),
+        ViewMode::Overview
+        | ViewMode::Files
+        | ViewMode::Dirs
+        | ViewMode::Duplicates
+        | ViewMode::Metric(_) => None,
+    };
+
+    let dirs = match options.view {
+        ViewMode::Dirs => Some(build_dir_rows(report, options)),
+        ViewMode::Overview
+        | ViewMode::Files
+        | ViewMode::Functions
+        | ViewMode::Duplicates
+        | ViewMode::Metric(_) => None,
     };
 
     let duplicates = match options.view {
@@ -382,7 +578,20 @@ fn render_json<W: Write>(
             }
             Some(list)
         }
-        ViewMode::Overview | ViewMode::Files | ViewMode::Functions => None,
+        ViewMode::Overview
+        | ViewMode::Files
+        | ViewMode::Functions
+        | ViewMode::Dirs
+        | ViewMode::Metric(_) => None,
+    };
+
+    let metric = match options.view {
+        ViewMode::Metric(kind) => Some(build_metric_view(report, kind, options)),
+        ViewMode::Overview
+        | ViewMode::Files
+        | ViewMode::Functions
+        | ViewMode::Dirs
+        | ViewMode::Duplicates => None,
     };
 
     let dup = report.duplication();
@@ -408,7 +617,9 @@ fn render_json<W: Write>(
         },
         files,
         functions,
+        dirs,
         duplicates,
+        metric,
         uninstalled_packs: report.uninstalled_packs(),
     };
 
@@ -434,7 +645,7 @@ fn render_overview<W: Write>(
     let mut hint = new_buffer(color);
     write_dim(
         &mut hint,
-        "More detail: --files, --functions, --duplicates [PATHS...], --json, or bp diff [REF]\n",
+        "More detail: --dirs, --files, --functions, --metric <METRIC>, --duplicates [PATHS...], --json, or bp diff [REF]\n",
     )?;
     writer.write_all(hint.as_slice()).map_err(Error::Write)?;
 
@@ -562,7 +773,10 @@ fn render_language_breakdown<W: Write>(
     writeln!(writer).map_err(Error::Write)?;
 
     let mut table = new_buffer(color);
-    write_dim(&mut table, "  language\tfiles\tfns\tlines\n")?;
+    write_dim(
+        &mut table,
+        "  language\tfiles\tfns\tlines\tavg cog\tmax cog\tdup%\n",
+    )?;
     for lang in report.languages() {
         write!(table, "  {}\t", lang.display_name()).map_err(Error::Write)?;
         write_commas_usize(&mut table, lang.files())?;
@@ -570,7 +784,11 @@ fn render_language_breakdown<W: Write>(
         write_commas_usize(&mut table, lang.functions())?;
         write!(table, "\t").map_err(Error::Write)?;
         write_commas_usize(&mut table, lang.lines())?;
-        writeln!(table).map_err(Error::Write)?;
+        write!(table, "\t").map_err(Error::Write)?;
+        write_avg(&mut table, lang.avg_cognitive())?;
+        write!(table, "\t").map_err(Error::Write)?;
+        write_commas_u64(&mut table, lang.max_cognitive())?;
+        writeln!(table, "\t{:.1}%", lang.duplication_pct()).map_err(Error::Write)?;
     }
     flush_aligned_table(&table, writer)
 }
@@ -594,7 +812,7 @@ fn render_complexity_table<W: Write>(
     ];
 
     let mut table = new_buffer(color);
-    write_dim(&mut table, "  \ttotal\tavg\tmax\tworst\t\n")?;
+    write_dim(&mut table, "  \ttotal\tavg\tp50\tp95\tmax\tworst\t\n")?;
 
     for (label, summary) in rows {
         write!(table, "  {label}\t").map_err(Error::Write)?;
@@ -604,6 +822,10 @@ fn render_complexity_table<W: Write>(
         }
         write!(table, "\t").map_err(Error::Write)?;
         write_avg(&mut table, summary.avg())?;
+        write!(table, "\t").map_err(Error::Write)?;
+        write_optional_big_decimal(&mut table, summary.p50())?;
+        write!(table, "\t").map_err(Error::Write)?;
+        write_optional_big_decimal(&mut table, summary.p95())?;
         write!(table, "\t").map_err(Error::Write)?;
         write_big_decimal(&mut table, summary.max())?;
         write!(table, "\t").map_err(Error::Write)?;
@@ -663,18 +885,22 @@ fn render_functions<W: Write>(
     color: ResolvedColor,
     writer: &mut W,
 ) -> Result<(), Error> {
-    let mut funcs = report.sorted_functions(options.sort);
-    if let Some(limit) = options.top {
-        funcs.truncate(limit);
-    }
+    let funcs = filtered_sorted_functions(report, options.sort, options);
+    render_function_table(&funcs, color, writer)
+}
 
+fn render_function_table<W: Write>(
+    funcs: &[&FunctionMetrics],
+    color: ResolvedColor,
+    writer: &mut W,
+) -> Result<(), Error> {
     let mut table = new_buffer(color);
     write_dim(
         &mut table,
         "  cog\tcyc\tnest\tnpath\texits\tlines\tfunction\tlocation\n",
     )?;
 
-    for func in funcs {
+    for &func in funcs {
         write!(table, "  ").map_err(Error::Write)?;
         write_commas_u64(&mut table, func.cognitive())?;
         write!(table, "\t").map_err(Error::Write)?;
@@ -694,6 +920,119 @@ fn render_functions<W: Write>(
     }
 
     flush_aligned_table(&table, writer)
+}
+
+fn render_dirs<W: Write>(
+    report: &RepoReport,
+    options: RenderOptions,
+    color: ResolvedColor,
+    writer: &mut W,
+) -> Result<(), Error> {
+    let rows = build_dir_rows(report, options);
+    let mut table = new_buffer(color);
+    write_dim(
+        &mut table,
+        "  cog\tmax cog\tcyc\tmax cyc\tnest\tdup\tdup%\tfiles\tfns\tlines\tdir\n",
+    )?;
+
+    for row in rows {
+        write!(table, "  ").map_err(Error::Write)?;
+        write_commas_u64(&mut table, row.total_cognitive)?;
+        write!(table, "\t").map_err(Error::Write)?;
+        write_commas_u64(&mut table, row.max_cognitive)?;
+        write!(table, "\t").map_err(Error::Write)?;
+        write_commas_u64(&mut table, row.total_cyclomatic)?;
+        write!(table, "\t").map_err(Error::Write)?;
+        write_commas_u64(&mut table, row.max_cyclomatic)?;
+        write!(table, "\t").map_err(Error::Write)?;
+        write_commas_u64(&mut table, row.max_nesting)?;
+        write!(table, "\t").map_err(Error::Write)?;
+        write_commas_usize(&mut table, row.duplicated_lines)?;
+        write!(table, "\t{:.1}%\t", row.duplication_pct).map_err(Error::Write)?;
+        write_commas_usize(&mut table, row.files)?;
+        write!(table, "\t").map_err(Error::Write)?;
+        write_commas_usize(&mut table, row.functions)?;
+        write!(table, "\t").map_err(Error::Write)?;
+        write_commas_usize(&mut table, row.lines)?;
+        writeln!(table, "\t{}", row.dir).map_err(Error::Write)?;
+    }
+
+    flush_aligned_table(&table, writer)
+}
+
+fn render_metric<W: Write>(
+    report: &RepoReport,
+    metric: MetricKind,
+    options: RenderOptions,
+    color: ResolvedColor,
+    writer: &mut W,
+) -> Result<(), Error> {
+    let view = build_metric_view(report, metric, options);
+
+    let mut header = new_buffer(color);
+    let fn_noun = if view.count == 1 {
+        "function"
+    } else {
+        "functions"
+    };
+    write_heading_fmt(
+        &mut header,
+        format_args!("Metric: {} ({} {fn_noun})\n", view.metric, view.count),
+    )?;
+    writer.write_all(header.as_slice()).map_err(Error::Write)?;
+
+    let mut dist = new_buffer(color);
+    write_dim(&mut dist, "  p50\tp75\tp90\tp95\tp99\tmax\n")?;
+    write!(dist, "  ").map_err(Error::Write)?;
+    write_optional_big_decimal(&mut dist, view.p50.as_deref())?;
+    write!(dist, "\t").map_err(Error::Write)?;
+    write_optional_big_decimal(&mut dist, view.p75.as_deref())?;
+    write!(dist, "\t").map_err(Error::Write)?;
+    write_optional_big_decimal(&mut dist, view.p90.as_deref())?;
+    write!(dist, "\t").map_err(Error::Write)?;
+    write_optional_big_decimal(&mut dist, view.p95.as_deref())?;
+    write!(dist, "\t").map_err(Error::Write)?;
+    write_optional_big_decimal(&mut dist, view.p99.as_deref())?;
+    write!(dist, "\t").map_err(Error::Write)?;
+    write_optional_big_decimal(&mut dist, view.max.as_deref())?;
+    writeln!(dist).map_err(Error::Write)?;
+    flush_aligned_table(&dist, writer)?;
+
+    writeln!(writer).map_err(Error::Write)?;
+    let mut bands_heading = new_buffer(color);
+    write_heading(&mut bands_heading, "Bands\n")?;
+    writer
+        .write_all(bands_heading.as_slice())
+        .map_err(Error::Write)?;
+
+    let mut bands_table = new_buffer(color);
+    for band in &view.bands {
+        write!(bands_table, "  {}\t", band.label).map_err(Error::Write)?;
+        write_commas_usize(&mut bands_table, band.count)?;
+        writeln!(bands_table, "\t{:.1}%", band.pct).map_err(Error::Write)?;
+    }
+    flush_aligned_table(&bands_table, writer)?;
+
+    writeln!(writer).map_err(Error::Write)?;
+    if view.functions.is_empty() {
+        writeln!(writer, "No matching functions.").map_err(Error::Write)?;
+        return Ok(());
+    }
+
+    let mut worst_heading = new_buffer(color);
+    if view.functions.len() < view.count {
+        write_heading_fmt(
+            &mut worst_heading,
+            format_args!("Worst (top {})\n", view.functions.len()),
+        )?;
+    } else {
+        write_heading_fmt(&mut worst_heading, format_args!("Worst ({})\n", view.count))?;
+    }
+    writer
+        .write_all(worst_heading.as_slice())
+        .map_err(Error::Write)?;
+
+    render_function_table(&view.functions, color, writer)
 }
 
 fn render_duplicates<W: Write>(
@@ -749,10 +1088,27 @@ fn render_duplicate_clusters<W: Write>(
     writer.write_all(buf.as_slice()).map_err(Error::Write)
 }
 
+fn filtered_sorted_functions(
+    report: &RepoReport,
+    sort: MetricKind,
+    options: RenderOptions,
+) -> Vec<&FunctionMetrics> {
+    let mut funcs: Vec<&FunctionMetrics> = report
+        .sorted_functions(sort)
+        .into_iter()
+        .filter(|func| options.filters.matches_function(func))
+        .collect();
+    if let Some(limit) = options.top {
+        funcs.truncate(limit);
+    }
+    funcs
+}
+
 fn build_file_rows(report: &RepoReport, options: RenderOptions) -> Vec<FileRow<'_>> {
     let mut rows: Vec<(FileRow<'_>, BigUint)> = report
         .file_metrics()
         .iter()
+        .filter(|file| options.filters.matches_file(file))
         .map(summarize_file_row)
         .collect();
 
@@ -775,6 +1131,280 @@ fn build_file_rows(report: &RepoReport, options: RenderOptions) -> Vec<FileRow<'
     }
 
     rows.into_iter().map(|(row, _)| row).collect()
+}
+
+struct DirAcc {
+    files: usize,
+    functions: usize,
+    lines: usize,
+    total_cognitive: u64,
+    max_cognitive: u64,
+    total_cyclomatic: u64,
+    max_cyclomatic: u64,
+    max_nesting: u64,
+    max_npath: BigUint,
+    total_exits: u64,
+    duplicated_lines: usize,
+}
+
+impl DirAcc {
+    fn new() -> Self {
+        Self {
+            files: 0,
+            functions: 0,
+            lines: 0,
+            total_cognitive: 0,
+            max_cognitive: 0,
+            total_cyclomatic: 0,
+            max_cyclomatic: 0,
+            max_nesting: 0,
+            max_npath: BigUint::from(0u8),
+            total_exits: 0,
+            duplicated_lines: 0,
+        }
+    }
+
+    fn absorb(&mut self, file: &FileMetrics, file_duplicated_lines: usize) {
+        self.files += 1;
+        self.functions += file.functions().len();
+        self.lines += file.lines();
+        self.duplicated_lines += file_duplicated_lines.min(file.lines());
+        for func in file.functions() {
+            self.total_cognitive = self.total_cognitive.saturating_add(func.cognitive());
+            self.max_cognitive = self.max_cognitive.max(func.cognitive());
+            self.total_cyclomatic = self.total_cyclomatic.saturating_add(func.cyclomatic());
+            self.max_cyclomatic = self.max_cyclomatic.max(func.cyclomatic());
+            self.max_nesting = self.max_nesting.max(func.nesting());
+            if func.npath() > &self.max_npath {
+                self.max_npath.clone_from(func.npath());
+            }
+            self.total_exits = self.total_exits.saturating_add(func.exits());
+        }
+    }
+
+    fn into_row(self, dir: String) -> (DirRow, BigUint, u64) {
+        let duplicated_lines = self.duplicated_lines.min(self.lines);
+        let duplication_pct = pct_of(duplicated_lines, self.lines);
+        let row = DirRow {
+            dir,
+            files: self.files,
+            functions: self.functions,
+            lines: self.lines,
+            total_cognitive: self.total_cognitive,
+            max_cognitive: self.max_cognitive,
+            total_cyclomatic: self.total_cyclomatic,
+            max_cyclomatic: self.max_cyclomatic,
+            max_nesting: self.max_nesting,
+            duplicated_lines,
+            duplication_pct,
+        };
+        (row, self.max_npath, self.total_exits)
+    }
+}
+
+fn dir_bucket(path: &Utf8Path, depth: usize) -> String {
+    let Some(parent) = path.parent() else {
+        return String::from(".");
+    };
+    let mut out = String::new();
+    let mut taken = 0usize;
+    for comp in parent.components() {
+        match comp {
+            Utf8Component::CurDir => {}
+            Utf8Component::Prefix(prefix) => out.push_str(prefix.as_str()),
+            Utf8Component::RootDir => out.push('/'),
+            Utf8Component::ParentDir | Utf8Component::Normal(_) => {
+                if taken >= depth {
+                    break;
+                }
+                if !out.is_empty() && !out.ends_with('/') {
+                    out.push('/');
+                }
+                out.push_str(comp.as_str());
+                taken += 1;
+            }
+        }
+    }
+    if out.is_empty() {
+        String::from(".")
+    } else {
+        out
+    }
+}
+
+fn build_dir_rows(report: &RepoReport, options: RenderOptions) -> Vec<DirRow> {
+    let dup_by_file = report.duplication().duplicated_lines_by_file();
+    let depth = options.dir_depth.get();
+    let mut buckets: BTreeMap<String, DirAcc> = BTreeMap::new();
+
+    for file in report.file_metrics() {
+        let key = dir_bucket(file.path(), depth);
+        let file_dup = dup_by_file.get(file.path()).copied().unwrap_or(0);
+        buckets
+            .entry(key)
+            .or_insert_with(DirAcc::new)
+            .absorb(file, file_dup);
+    }
+
+    let mut rows: Vec<(DirRow, BigUint, u64)> = buckets
+        .into_iter()
+        .map(|(dir, acc)| acc.into_row(dir))
+        .collect();
+
+    rows.sort_by(|(a, a_npath, a_exits), (b, b_npath, b_exits)| {
+        let primary = match options.sort {
+            MetricKind::Cognitive => b
+                .total_cognitive
+                .cmp(&a.total_cognitive)
+                .then_with(|| b.max_cognitive.cmp(&a.max_cognitive)),
+            MetricKind::Cyclomatic => b
+                .total_cyclomatic
+                .cmp(&a.total_cyclomatic)
+                .then_with(|| b.max_cyclomatic.cmp(&a.max_cyclomatic)),
+            MetricKind::Nesting => b.max_nesting.cmp(&a.max_nesting),
+            MetricKind::NPath => b_npath.cmp(a_npath),
+            MetricKind::Exits => b_exits.cmp(a_exits),
+            MetricKind::Lines => b.lines.cmp(&a.lines),
+        };
+        primary
+            .then_with(|| b.total_cognitive.cmp(&a.total_cognitive))
+            .then_with(|| a.dir.cmp(&b.dir))
+    });
+
+    if let Some(limit) = options.top {
+        rows.truncate(limit);
+    }
+
+    rows.into_iter().map(|(row, _, _)| row).collect()
+}
+
+struct MetricDistribution {
+    p50: Option<String>,
+    p75: Option<String>,
+    p90: Option<String>,
+    p95: Option<String>,
+    p99: Option<String>,
+    max: Option<String>,
+}
+
+fn build_metric_view(
+    report: &RepoReport,
+    metric: MetricKind,
+    options: RenderOptions,
+) -> JsonMetricView<'_> {
+    let mut funcs: Vec<&FunctionMetrics> = report
+        .sorted_functions(metric)
+        .into_iter()
+        .filter(|func| options.filters.matches_function(func))
+        .collect();
+    let count = funcs.len();
+    let dist = compute_metric_distribution(&funcs, metric);
+    let bands = compute_metric_bands(&funcs, metric);
+    let limit = options.top.unwrap_or(DEFAULT_METRIC_TOP);
+    funcs.truncate(limit);
+
+    JsonMetricView {
+        metric: metric.name(),
+        count,
+        p50: dist.p50,
+        p75: dist.p75,
+        p90: dist.p90,
+        p95: dist.p95,
+        p99: dist.p99,
+        max: dist.max,
+        bands,
+        functions: funcs,
+    }
+}
+
+fn distribution_from_sorted<T: ToString>(sorted: &[T]) -> MetricDistribution {
+    MetricDistribution {
+        p50: nearest_rank(sorted, 50).map(ToString::to_string),
+        p75: nearest_rank(sorted, 75).map(ToString::to_string),
+        p90: nearest_rank(sorted, 90).map(ToString::to_string),
+        p95: nearest_rank(sorted, 95).map(ToString::to_string),
+        p99: nearest_rank(sorted, 99).map(ToString::to_string),
+        max: sorted.last().map(ToString::to_string),
+    }
+}
+
+fn compute_metric_distribution(
+    funcs: &[&FunctionMetrics],
+    metric: MetricKind,
+) -> MetricDistribution {
+    if metric == MetricKind::NPath {
+        let mut values: Vec<&BigUint> = funcs.iter().map(|func| func.npath()).collect();
+        values.sort_unstable();
+        return distribution_from_sorted(&values);
+    }
+
+    let mut values: Vec<u64> = funcs
+        .iter()
+        .map(|func| extract_u64_metric(func, metric))
+        .collect();
+    values.sort_unstable();
+    distribution_from_sorted(&values)
+}
+
+fn extract_u64_metric(func: &FunctionMetrics, metric: MetricKind) -> u64 {
+    match metric {
+        MetricKind::Cognitive => func.cognitive(),
+        MetricKind::Cyclomatic => func.cyclomatic(),
+        MetricKind::Nesting => func.nesting(),
+        MetricKind::NPath => u64::try_from(func.npath()).unwrap_or(u64::MAX),
+        MetricKind::Exits => func.exits(),
+        MetricKind::Lines => u64::try_from(func.lines()).unwrap_or(u64::MAX),
+    }
+}
+
+const fn metric_band_spec(metric: MetricKind) -> ([&'static str; 5], [u64; 4]) {
+    match metric {
+        MetricKind::Cognitive => (["0", "1-5", "6-15", "16-30", "31+"], [0, 5, 15, 30]),
+        MetricKind::Cyclomatic => (["1", "2-5", "6-10", "11-20", "21+"], [1, 5, 10, 20]),
+        MetricKind::Nesting => (["0", "1", "2", "3", "4+"], [0, 1, 2, 3]),
+        MetricKind::NPath => (
+            ["1", "2-10", "11-100", "101-1,000", "1,001+"],
+            [1, 10, 100, 1_000],
+        ),
+        MetricKind::Exits => (["1", "2", "3-5", "6-10", "11+"], [1, 2, 5, 10]),
+        MetricKind::Lines => (
+            ["1-10", "11-30", "31-60", "61-100", "101+"],
+            [10, 30, 60, 100],
+        ),
+    }
+}
+
+fn compute_metric_bands(funcs: &[&FunctionMetrics], metric: MetricKind) -> Vec<MetricBand> {
+    let (labels, cutoffs) = metric_band_spec(metric);
+    let mut counts = [0usize; 5];
+    for &func in funcs {
+        let value = extract_u64_metric(func, metric);
+        let bucket = cutoffs.iter().position(|&hi| value <= hi).unwrap_or(4);
+        counts[bucket] += 1;
+    }
+
+    let total = funcs.len();
+    labels
+        .into_iter()
+        .zip(counts)
+        .map(|(label, count)| MetricBand {
+            label,
+            count,
+            pct: pct_of(count, total),
+        })
+        .collect()
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "Display percentages only need approximate floating-point precision."
+)]
+fn pct_of(part: usize, total: usize) -> f64 {
+    if total == 0 {
+        0.0
+    } else {
+        (part as f64) * 100.0 / (total as f64)
+    }
 }
 
 fn summarize_file_row(file: &FileMetrics) -> (FileRow<'_>, BigUint) {
@@ -1218,6 +1848,13 @@ fn write_big_npath(buf: &mut Buffer, value: &BigUint) -> Result<(), Error> {
     }
     let digits = value.to_string();
     write_big_decimal(buf, &digits)
+}
+
+fn write_optional_big_decimal(buf: &mut Buffer, digits: Option<&str>) -> Result<(), Error> {
+    match digits {
+        Some(value) => write_big_decimal(buf, value),
+        None => write!(buf, "-").map_err(Error::Write),
+    }
 }
 
 fn write_big_decimal(buf: &mut Buffer, digits: &str) -> Result<(), Error> {
