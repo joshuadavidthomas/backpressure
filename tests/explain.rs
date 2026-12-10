@@ -325,6 +325,30 @@ def only_lambda_logic(items):
 }
 
 #[test]
+fn logical_sequence_ends_at_an_intervening_call() {
+    // The `.get("b")` call separates two `or` sequences, so each one scores +1.
+    let source = "def lookup(x):\n    return (x.get(\"a\") or {}).get(\"b\") or {}\n";
+
+    let file = explain_sample("lookup.py", "python", source);
+    let lookup = &file.functions()[0];
+    assert_eq!(lookup.metrics().cognitive(), 2);
+
+    let kinds: Vec<ContributorKind> = lookup
+        .contributors()
+        .iter()
+        .map(Contributor::kind)
+        .filter(|kind| *kind != ContributorKind::Exit)
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ContributorKind::LogicalSwitch,
+            ContributorKind::LogicalSwitch
+        ]
+    );
+}
+
+#[test]
 fn invariants_hold_across_typescript_constructs() {
     let source = r"
 function route(items: number[], a: boolean, b: boolean): number {
