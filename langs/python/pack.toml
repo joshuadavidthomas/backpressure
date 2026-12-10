@@ -7,13 +7,6 @@ description = "Python complexity metrics"
 name = "Python"
 extensions = ["py", "pyi"]
 aliases = ["py"]
-test_files = [
-  "tests/**",
-  "**/tests/**",
-  "test_*.py",
-  "*_test.py",
-  "conftest.py",
-]
 query = "python.scm"
 symbol = "tree_sitter_python"
 

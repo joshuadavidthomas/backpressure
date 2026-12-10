@@ -7,14 +7,6 @@ description = "OCaml complexity metrics"
 name = "OCaml"
 extensions = ["ml"]
 aliases = ["ml"]
-test_files = [
-  "test/**",
-  "**/test/**",
-  "tests/**",
-  "**/tests/**",
-  "*_test.ml",
-  "test_*.ml",
-]
 query = "ocaml.scm"
 symbol = "tree_sitter_ocaml"
 

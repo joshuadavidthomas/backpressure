@@ -43,16 +43,6 @@
 ((control_transfer_statement) @exit
   (#match? @exit "^(return|throw)\\b"))
 
-; Tests (XCTest naming and Swift Testing @Test attribute)
-(function_declaration
-  name: (simple_identifier) @_test_name
-  (#match? @_test_name "^test")) @test
-
-(function_declaration
-  (modifiers
-    (attribute) @_attr)
-  (#match? @_attr "@Test\\b")) @test
-
 ; Comments
 (comment) @comment
 (multiline_comment) @comment

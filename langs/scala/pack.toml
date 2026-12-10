@@ -7,13 +7,6 @@ description = "Scala complexity metrics"
 name = "Scala"
 extensions = ["scala", "sc"]
 aliases = []
-test_files = [
-  "**/src/test/**",
-  "*Spec.scala",
-  "*Suite.scala",
-  "*Test.scala",
-  "*Tests.scala",
-]
 query = "scala.scm"
 symbol = "tree_sitter_scala"
 

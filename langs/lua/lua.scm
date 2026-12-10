@@ -30,14 +30,5 @@
 (return_statement) @exit
 (goto_statement) @jump.labeled
 
-; Tests (Busted / plenary.nvim & LuaUnit)
-((function_call
-  name: (identifier) @_test_fn) @test
-  (#match? @_test_fn "^(it|test)$"))
-
-((function_declaration
-  name: (identifier) @_test_name) @test
-  (#match? @_test_name "^test_"))
-
 ; Comments
 (comment) @comment

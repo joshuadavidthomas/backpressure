@@ -7,13 +7,6 @@ description = "C# complexity metrics"
 name = "C#"
 extensions = ["cs"]
 aliases = ["cs", "c#"]
-test_files = [
-  "Tests/**",
-  "**/Tests/**",
-  "**/*.Tests/**",
-  "*Tests.cs",
-  "*Test.cs",
-]
 query = "csharp.scm"
 symbol = "tree_sitter_c_sharp"
 

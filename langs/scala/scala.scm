@@ -48,16 +48,6 @@
 (return_expression) @exit
 (throw_expression) @exit
 
-; Tests (JUnit/MUnit @Test & ScalaTest/MUnit test/it/property blocks)
-((function_definition
-  (annotation
-    name: (type_identifier) @_ann)) @test
-  (#eq? @_ann "Test"))
-
-((call_expression
-  function: (identifier) @_test_fn) @test
-  (#match? @_test_fn "^(test|it|property)$"))
-
 ; Comments
 (comment) @comment
 (block_comment) @comment

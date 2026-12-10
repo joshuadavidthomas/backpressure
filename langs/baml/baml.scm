@@ -41,10 +41,6 @@
 (return_expression) @exit
 (throw_expression) @exit
 
-; Tests
-(test_declaration) @test
-(testset_declaration) @test.scope
-
 ; Comments
 (comment) @comment
 (block_comment) @comment

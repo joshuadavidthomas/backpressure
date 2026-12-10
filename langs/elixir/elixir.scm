@@ -141,16 +141,5 @@
   target: (identifier) @_exit_kw) @exit
   (#match? @_exit_kw "^(raise|reraise|throw)$"))
 
-; Tests (ExUnit)
-((call
-  target: (identifier) @_test_kw
-  (do_block)) @test
-  (#eq? @_test_kw "test"))
-
-((call
-  target: (identifier) @_scope_kw
-  (do_block)) @test.scope
-  (#eq? @_scope_kw "describe"))
-
 ; Comments
 (comment) @comment

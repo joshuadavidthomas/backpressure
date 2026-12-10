@@ -63,10 +63,5 @@
 (continue_statement
   (statement_identifier)) @jump.labeled
 
-; Test blocks (Vitest / Jest / Bun test)
-(call_expression
-  function: (identifier) @_test_fn
-  (#match? @_test_fn "^(test|it)$")) @test
-
 ; Comments
 (comment) @comment

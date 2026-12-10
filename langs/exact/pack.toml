@@ -7,7 +7,6 @@ description = "Exact (.contract and .forma) complexity metrics"
 name = "Contract"
 extensions = ["contract"]
 aliases = ["exact"]
-test_files = ["*.test.contract"]
 query = "contract.scm"
 symbol = "tree_sitter_contract"
 
@@ -19,7 +18,6 @@ rev = "4fa1acc69ea4f6223ba0b0faaac9497d438b45de"
 name = "Forma"
 extensions = ["forma"]
 aliases = []
-test_files = []
 query = "forma.scm"
 symbol = "tree_sitter_forma"
 

@@ -43,13 +43,6 @@
 (continue_statement
   (identifier)) @jump.labeled
 
-; Tests (JUnit @Test)
-((method_declaration
-  (modifiers
-    (marker_annotation
-      name: (identifier) @_ann))) @test
-  (#eq? @_ann "Test"))
-
 ; Comments
 (line_comment) @comment
 (block_comment) @comment

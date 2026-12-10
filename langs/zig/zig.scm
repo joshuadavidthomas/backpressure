@@ -2,8 +2,6 @@
 (function_declaration
   name: (identifier) @function.name) @function
 
-(test_declaration) @test
-
 ; Conditionals
 (if_expression) @branch.if
 (if_statement) @branch.if

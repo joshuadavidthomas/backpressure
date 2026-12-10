@@ -7,14 +7,6 @@ description = "JavaScript and JSX complexity metrics"
 name = "JavaScript"
 extensions = ["js", "jsx", "mjs", "cjs"]
 aliases = ["js", "jsx"]
-test_files = [
-  "tests/**",
-  "**/tests/**",
-  "**/__tests__/**",
-  "*.test.*",
-  "*.spec.*",
-  "*_test.js",
-]
 query = "javascript.scm"
 symbol = "tree_sitter_javascript"
 

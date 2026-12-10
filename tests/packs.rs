@@ -9,7 +9,6 @@ use backpressure::fs::rm_rf;
 use backpressure::lang::LanguageRegistry;
 use backpressure::lang::LanguageSlug;
 use backpressure::metrics::MetricKind;
-use backpressure::metrics::TestInclusion;
 use backpressure::pack::Catalog;
 use backpressure::pack::INSTALL_META_FILE;
 use backpressure::pack::InstallMetadata;
@@ -145,7 +144,7 @@ fn scan_and_suggest_reports_missing_packs_on_empty_registry() {
     std::fs::write(root.join("README.md"), "# notes\n").expect("write md");
 
     let empty = LanguageRegistry::new();
-    let options = WalkOptions::new(HashSet::new(), TestInclusion::Exclude);
+    let options = WalkOptions::new(HashSet::new());
     let report = analyze_paths(&[root], &empty, &options).expect("walk should succeed");
 
     assert_eq!(report.files(), 0);
@@ -161,7 +160,6 @@ fn scan_and_suggest_reports_missing_packs_on_empty_registry() {
         OutputFormat::Text,
         MetricKind::Cognitive,
         None,
-        TestInclusion::Exclude,
     );
     render(&report, render_opts, &mut out).expect("render text");
     let text = String::from_utf8(out).expect("utf8");
@@ -174,7 +172,6 @@ fn scan_and_suggest_reports_missing_packs_on_empty_registry() {
         OutputFormat::Json,
         MetricKind::Cognitive,
         None,
-        TestInclusion::Exclude,
     );
     render(&report, json_opts, &mut json_out).expect("render json");
     let json: serde_json::Value = serde_json::from_slice(&json_out).expect("valid json");
@@ -193,7 +190,7 @@ fn partial_pack_coverage_renders_normal_metrics_plus_skipped_hint() {
     // Register only Rust, leaving Python uninstalled.
     let rust_only = support::pack_registry(&["rust"]).expect("rust pack");
 
-    let options = WalkOptions::new(HashSet::new(), TestInclusion::Exclude);
+    let options = WalkOptions::new(HashSet::new());
     let report = analyze_paths(&[root], &rust_only, &options).expect("walk");
 
     assert_eq!(report.files(), 1);
@@ -206,7 +203,6 @@ fn partial_pack_coverage_renders_normal_metrics_plus_skipped_hint() {
         OutputFormat::Text,
         MetricKind::Cognitive,
         None,
-        TestInclusion::Exclude,
     );
     render(&report, render_opts, &mut out).expect("render");
     let text = String::from_utf8(out).expect("utf8");

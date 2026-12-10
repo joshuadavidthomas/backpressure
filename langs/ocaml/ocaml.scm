@@ -59,11 +59,5 @@
     (value_name) @_fn)) @exit
   (#match? @_fn "^(raise|raise_notrace|failwith|invalid_arg)$"))
 
-; Tests (Alcotest / OUnit naming conventions)
-((let_binding
-  pattern: (value_name) @_test_name
-  (parameter)) @test
-  (#match? @_test_name "^test_"))
-
 ; Comments
 (comment) @comment

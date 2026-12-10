@@ -8,17 +8,13 @@ expression: "render_to_string(&report, ViewMode::Functions, OutputFormat::Json)"
     "functions": 1,
     "files": 1,
     "lines": 9,
-    "tests": 0,
-    "test_lines": 0,
     "languages": [
       {
         "language": "rust",
         "display_name": "Rust",
         "files": 1,
         "functions": 1,
-        "lines": 9,
-        "tests": 0,
-        "test_lines": 0
+        "lines": 9
       }
     ]
   },
@@ -72,7 +68,6 @@ expression: "render_to_string(&report, ViewMode::Functions, OutputFormat::Json)"
       "line": 2,
       "end_line": 9,
       "lines": 8,
-      "kind": "production",
       "cognitive": 3,
       "cyclomatic": 3,
       "nesting": 2,

@@ -34,7 +34,6 @@ struct LanguageConfigEntry {
     name: Option<String>,
     extensions: Option<Vec<String>>,
     aliases: Option<Vec<String>>,
-    test_files: Option<Vec<String>>,
     grammar: Option<String>,
     symbol: Option<String>,
     query: Option<String>,
@@ -197,8 +196,6 @@ fn register_config_language(
         .or_else(|| existing.map(|spec| spec.aliases().to_vec()))
         .unwrap_or_default();
 
-    let test_patterns = entry.test_files.unwrap_or_default();
-
     let grammar = match entry.grammar {
         Some(grammar_raw) => {
             let grammar_path = resolve_config_path(base_dir, &grammar_raw);
@@ -240,8 +237,7 @@ fn register_config_language(
         query_source,
     )
     .with_extensions(extensions)
-    .with_aliases(aliases)
-    .with_test_patterns(test_patterns);
+    .with_aliases(aliases);
 
     registry.register(LanguageSpec::from_definition(def)?);
     Ok(())

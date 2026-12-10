@@ -109,13 +109,6 @@
 (continue_statement
   (identifier)) @jump.labeled
 
-; Tests (package:test / flutter_test: test, testWidgets, group)
-((expression_statement
-  (identifier) @_test_fn
-  (selector
-    (argument_part))) @test
-  (#match? @_test_fn "^(test|testWidgets)$"))
-
 ; Comments
 (comment) @comment
 (documentation_comment) @comment

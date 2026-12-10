@@ -3,7 +3,6 @@ use std::process::Command;
 
 use backpressure::diff::analyze_diff;
 use backpressure::metrics::MetricKind;
-use backpressure::metrics::TestInclusion;
 use backpressure::report::OutputFormat;
 use backpressure::report::RenderOptions;
 use backpressure::report::ViewMode;
@@ -106,7 +105,7 @@ fn diff_reports_added_changed_and_removed_functions() {
 
     let registry = support::pack_registry(&["rust"]).expect("rust pack");
     let root_utf8 = Utf8PathBuf::from_path_buf(root.to_path_buf()).expect("utf8 path");
-    let options = WalkOptions::new(HashSet::new(), TestInclusion::Exclude);
+    let options = WalkOptions::new(HashSet::new());
 
     let report = analyze_diff(&[root_utf8], "HEAD", &registry, &options).expect("diff should work");
 
@@ -137,13 +136,7 @@ fn diff_reports_added_changed_and_removed_functions() {
         let mut out = Vec::new();
         render_diff(
             &report,
-            RenderOptions::new(
-                ViewMode::Overview,
-                format,
-                MetricKind::Cognitive,
-                None,
-                TestInclusion::Exclude,
-            ),
+            RenderOptions::new(ViewMode::Overview, format, MetricKind::Cognitive, None),
             &mut out,
         )
         .expect("render diff");

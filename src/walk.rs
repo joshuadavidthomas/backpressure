@@ -19,7 +19,6 @@ use crate::lang::LanguageSpec;
 use crate::lang::is_ignored_bundle;
 use crate::metrics::FileMetrics;
 use crate::metrics::RepoReport;
-use crate::metrics::TestInclusion;
 use crate::metrics::UninstalledPackHint;
 use crate::metrics::analyze_bytes;
 use crate::pack::Catalog;
@@ -31,24 +30,22 @@ pub enum PathKind {
     Directory,
 }
 
-/// Options controlling file discovery, glob overrides, and test filtering.
+/// Options controlling file discovery and glob overrides.
 #[derive(Debug, Clone)]
 pub struct WalkOptions {
     languages: HashSet<LanguageSlug>,
     globs: Vec<String>,
     excludes: Vec<Gitignore>,
-    tests: TestInclusion,
     threads: Option<NonZeroUsize>,
 }
 
 impl WalkOptions {
     #[must_use]
-    pub const fn new(languages: HashSet<LanguageSlug>, tests: TestInclusion) -> Self {
+    pub const fn new(languages: HashSet<LanguageSlug>) -> Self {
         Self {
             languages,
             globs: Vec::new(),
             excludes: Vec::new(),
-            tests,
             threads: None,
         }
     }
@@ -84,11 +81,6 @@ impl WalkOptions {
     #[must_use]
     pub const fn threads(&self) -> Option<NonZeroUsize> {
         self.threads
-    }
-
-    #[must_use]
-    pub const fn tests(&self) -> TestInclusion {
-        self.tests
     }
 
     #[must_use]
@@ -220,7 +212,7 @@ pub fn analyze_paths(
     }
 
     let hints = accumulator.skipped.into_hints();
-    Ok(RepoReport::from_files(files, options.tests()).with_uninstalled_packs(hints))
+    Ok(RepoReport::from_files(files).with_uninstalled_packs(hints))
 }
 
 struct ThreadBatch<'a> {

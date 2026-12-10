@@ -55,23 +55,5 @@
 (continue_statement
   (_)) @jump.labeled
 
-; Tests (PHPUnit naming, #[Test] attribute & Pest)
-((method_declaration
-  name: (name) @_test_name
-  body: (compound_statement)) @test
-  (#match? @_test_name "^test"))
-
-((method_declaration
-  attributes: (attribute_list
-    (attribute_group
-      (attribute
-        (name) @_attr)))
-  body: (compound_statement)) @test
-  (#eq? @_attr "Test"))
-
-((function_call_expression
-  function: (name) @_test_fn) @test
-  (#match? @_test_fn "^(test|it)$"))
-
 ; Comments
 (comment) @comment

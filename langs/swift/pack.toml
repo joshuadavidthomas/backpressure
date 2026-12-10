@@ -7,12 +7,6 @@ description = "Swift complexity metrics"
 name = "Swift"
 extensions = ["swift"]
 aliases = []
-test_files = [
-  "Tests/**",
-  "**/Tests/**",
-  "*Tests.swift",
-  "*Test.swift",
-]
 query = "swift.scm"
 symbol = "tree_sitter_swift"
 

@@ -58,13 +58,5 @@
 (throw_expression) @exit
 (goto_statement) @jump.labeled
 
-; Tests (xUnit, NUnit, MSTest)
-((method_declaration
-  (attribute_list
-    (attribute
-      name: (_) @_attr))
-  body: (_)) @test
-  (#match? @_attr "(^|\\.)(Fact|Theory|Test|TestCase|TestMethod|DataTestMethod)(Attribute)?$"))
-
 ; Comments
 (comment) @comment

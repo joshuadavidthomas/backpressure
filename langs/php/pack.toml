@@ -7,11 +7,6 @@ description = "PHP complexity metrics"
 name = "PHP"
 extensions = ["php"]
 aliases = []
-test_files = [
-  "tests/**",
-  "**/tests/**",
-  "*Test.php",
-]
 query = "php.scm"
 symbol = "tree_sitter_php"
 

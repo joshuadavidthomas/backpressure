@@ -20,12 +20,10 @@ use crate::error::Error;
 use crate::lang::LanguageOrigin;
 use crate::lang::LanguageRegistry;
 use crate::metrics::FileMetrics;
-use crate::metrics::FunctionKind;
 use crate::metrics::FunctionMetrics;
 use crate::metrics::MetricKind;
 use crate::metrics::MetricSummary;
 use crate::metrics::RepoReport;
-use crate::metrics::TestInclusion;
 use crate::metrics::UninstalledPackHint;
 use crate::pack::Catalog;
 use crate::pack::PackEntryStatus;
@@ -85,7 +83,6 @@ pub struct RenderOptions {
     format: OutputFormat,
     sort: MetricKind,
     top: Option<usize>,
-    tests: TestInclusion,
     color: ColorPreference,
 }
 
@@ -96,14 +93,12 @@ impl RenderOptions {
         format: OutputFormat,
         sort: MetricKind,
         top: Option<usize>,
-        tests: TestInclusion,
     ) -> Self {
         Self {
             view,
             format,
             sort,
             top,
-            tests,
             color: ColorPreference::Never,
         }
     }
@@ -316,8 +311,6 @@ struct JsonOverview<'a> {
     functions: usize,
     files: usize,
     lines: usize,
-    tests: usize,
-    test_lines: usize,
     languages: &'a [crate::metrics::LanguageSummary],
 }
 
@@ -359,7 +352,7 @@ fn render_json<W: Write>(
 
     let functions = match options.view {
         ViewMode::Functions => {
-            let mut list = report.sorted_functions(options.tests, options.sort);
+            let mut list = report.sorted_functions(options.sort);
             if let Some(limit) = options.top {
                 list.truncate(limit);
             }
@@ -374,8 +367,6 @@ fn render_json<W: Write>(
             functions: report.functions(),
             files: report.files(),
             lines: report.lines(),
-            tests: report.tests(),
-            test_lines: report.test_lines(),
             languages: report.languages(),
         },
         complexity: JsonComplexity {
@@ -499,8 +490,6 @@ fn render_overview_counts<W: Write>(
         ("functions", report.functions()),
         ("files", report.files()),
         ("lines", report.lines()),
-        ("tests", report.tests()),
-        ("test lines", report.test_lines()),
     ];
     for (label, value) in counts {
         write!(table, "  {label}\t").map_err(Error::Write)?;
@@ -521,7 +510,7 @@ fn render_language_breakdown<W: Write>(
     writeln!(writer).map_err(Error::Write)?;
 
     let mut table = new_buffer(color);
-    write_dim(&mut table, "  language\tfiles\tfns\tlines\ttests\n")?;
+    write_dim(&mut table, "  language\tfiles\tfns\tlines\n")?;
     for lang in report.languages() {
         write!(table, "  {}\t", lang.display_name()).map_err(Error::Write)?;
         write_commas_usize(&mut table, lang.files())?;
@@ -529,8 +518,6 @@ fn render_language_breakdown<W: Write>(
         write_commas_usize(&mut table, lang.functions())?;
         write!(table, "\t").map_err(Error::Write)?;
         write_commas_usize(&mut table, lang.lines())?;
-        write!(table, "\t").map_err(Error::Write)?;
-        write_commas_usize(&mut table, lang.tests())?;
         writeln!(table).map_err(Error::Write)?;
     }
     flush_aligned_table(&table, writer)
@@ -624,7 +611,7 @@ fn render_functions<W: Write>(
     color: ResolvedColor,
     writer: &mut W,
 ) -> Result<(), Error> {
-    let mut funcs = report.sorted_functions(options.tests, options.sort);
+    let mut funcs = report.sorted_functions(options.sort);
     if let Some(limit) = options.top {
         funcs.truncate(limit);
     }
@@ -661,7 +648,7 @@ fn build_file_rows(report: &RepoReport, options: RenderOptions) -> Vec<FileRow<'
     let mut rows: Vec<(FileRow<'_>, BigUint)> = report
         .file_metrics()
         .iter()
-        .map(|file| summarize_file_row(file, options.tests))
+        .map(summarize_file_row)
         .collect();
 
     rows.sort_by(|(a, a_npath), (b, b_npath)| {
@@ -685,7 +672,7 @@ fn build_file_rows(report: &RepoReport, options: RenderOptions) -> Vec<FileRow<'
     rows.into_iter().map(|(row, _)| row).collect()
 }
 
-fn summarize_file_row(file: &FileMetrics, tests: TestInclusion) -> (FileRow<'_>, BigUint) {
+fn summarize_file_row(file: &FileMetrics) -> (FileRow<'_>, BigUint) {
     let mut fn_count = 0usize;
     let mut total_cog = 0u64;
     let mut max_cog = 0u64;
@@ -695,13 +682,6 @@ fn summarize_file_row(file: &FileMetrics, tests: TestInclusion) -> (FileRow<'_>,
     let mut max_exits = 0u64;
 
     for func in file.functions() {
-        let include = match (func.kind(), tests) {
-            (FunctionKind::Production, _) | (FunctionKind::Test, TestInclusion::Include) => true,
-            (FunctionKind::Test, TestInclusion::Exclude) => false,
-        };
-        if !include {
-            continue;
-        }
         fn_count += 1;
         total_cog = total_cog.saturating_add(func.cognitive());
         max_cog = max_cog.max(func.cognitive());

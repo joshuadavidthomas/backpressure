@@ -130,14 +130,6 @@ pub enum Error {
         max: usize,
     },
 
-    #[error("invalid test file glob `{pattern}` for `{language}`: {source}")]
-    InvalidGlob {
-        language: String,
-        pattern: String,
-        #[source]
-        source: globset::Error,
-    },
-
     #[error("invalid path glob override `{pattern}`: {source}")]
     InvalidOverride {
         pattern: String,

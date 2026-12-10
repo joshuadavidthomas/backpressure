@@ -44,18 +44,6 @@
   operator: (operator) @_op) @logical.or
   (#eq? @_op "||"))
 
-; Tests (HUnit / QuickCheck naming conventions)
-((function
-  name: (variable) @_test_name
-  match: (match)) @test
-  (#match? @_test_name "^(test_|prop_)"))
-
-((declarations
-  (bind
-    name: (variable) @_test_name
-    match: (match)) @test)
-  (#match? @_test_name "^(test_|prop_|spec$)"))
-
 ; Comments
 (comment) @comment
 (haddock) @comment

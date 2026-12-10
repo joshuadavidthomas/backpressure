@@ -7,14 +7,6 @@ description = "Haskell complexity metrics"
 name = "Haskell"
 extensions = ["hs"]
 aliases = ["hs"]
-test_files = [
-  "test/**",
-  "**/test/**",
-  "tests/**",
-  "**/tests/**",
-  "*Spec.hs",
-  "*Test.hs",
-]
 query = "haskell.scm"
 symbol = "tree_sitter_haskell"
 

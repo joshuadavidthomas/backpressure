@@ -30,7 +30,7 @@ Run `just` to list all recipes:
 ## Code Conventions
 
 - **Rust Edition 2024** with strict `[lints.clippy]` (`pedantic` + restriction lints in `Cargo.toml` and `clippy.toml`) and `ast-grep-rules` (`rust`, `clippy`).
-- **Prefer enums over booleans** in struct fields, function parameters, and call-site arguments (`TestInclusion::Include` instead of `true`).
+- **Prefer enums over booleans** in struct fields, function parameters, and call-site arguments (`OutputFormat::Json` instead of `true`).
 - **Keep struct fields private** with explicit accessors, and use `thiserror` error enums in `src/error.rs`.
 - **No `mod.rs` files** (`clippy::mod_module_files = "warn"`): use `src/foo.rs` alongside `src/foo/bar.rs`.
 - **No `unwrap` / `expect` in production code** (allowed in tests via `clippy.toml`).

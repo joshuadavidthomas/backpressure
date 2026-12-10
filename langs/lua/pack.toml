@@ -7,16 +7,6 @@ description = "Lua complexity metrics"
 name = "Lua"
 extensions = ["lua"]
 aliases = []
-test_files = [
-  "spec/**",
-  "**/spec/**",
-  "test/**",
-  "**/test/**",
-  "tests/**",
-  "**/tests/**",
-  "*_spec.lua",
-  "*_test.lua",
-]
 query = "lua.scm"
 symbol = "tree_sitter_lua"
 

@@ -7,7 +7,6 @@ description = "Zig complexity metrics"
 name = "Zig"
 extensions = ["zig"]
 aliases = []
-test_files = ["tests/**", "**/tests/**", "*_test.zig"]
 query = "zig.scm"
 symbol = "tree_sitter_zig"
 

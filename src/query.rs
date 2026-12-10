@@ -1,7 +1,6 @@
 use std::cell::RefCell;
 
 use rustc_hash::FxHashMap;
-use rustc_hash::FxHashSet;
 use tree_sitter::Node;
 use tree_sitter::Query;
 use tree_sitter::QueryCursor;
@@ -20,8 +19,6 @@ pub enum CaptureKind {
     Function,
     FunctionName,
     Role(ControlRole),
-    Test,
-    TestScope,
     Comment,
     Ignored,
 }
@@ -55,8 +52,6 @@ impl CaptureKind {
             "logical.or" => Self::Role(ControlRole::Logical(LogicalOp::Or)),
             "exit" => Self::Role(ControlRole::Exit),
             "jump.labeled" => Self::Role(ControlRole::LabeledJump),
-            "test" => Self::Test,
-            "test.scope" => Self::TestScope,
             "comment" => Self::Comment,
             _ => Self::Ignored,
         }
@@ -93,8 +88,6 @@ pub enum ControlRole {
 pub struct QueryIndex {
     functions: FxHashMap<usize, String>,
     roles: FxHashMap<usize, ControlRole>,
-    test_nodes: FxHashSet<usize>,
-    test_scopes: FxHashSet<usize>,
     decl_offsets: Vec<usize>,
     flow_offsets: Vec<usize>,
     comment_line_count: usize,
@@ -140,17 +133,7 @@ impl QueryIndex {
         self.roles.get(&node.id()).copied()
     }
 
-    #[must_use]
-    pub fn is_test_node(&self, node: Node<'_>) -> bool {
-        !self.test_nodes.is_empty() && self.test_nodes.contains(&node.id())
-    }
-
-    #[must_use]
-    pub fn is_test_scope(&self, node: Node<'_>) -> bool {
-        !self.test_scopes.is_empty() && self.test_scopes.contains(&node.id())
-    }
-
-    /// Return true if `[start_byte, end_byte)` contains any `@function`, `@test`, or `@test.scope`.
+    /// Return true if `[start_byte, end_byte)` contains any `@function`.
     #[must_use]
     pub fn has_decl_in(&self, start_byte: usize, end_byte: usize) -> bool {
         has_offset_in(&self.decl_offsets, start_byte, end_byte)
@@ -180,8 +163,6 @@ fn has_offset_in(offsets: &[usize], start_byte: usize, end_byte: usize) -> bool 
 struct IndexBuilder {
     functions: FxHashMap<usize, String>,
     roles: FxHashMap<usize, ControlRole>,
-    test_nodes: FxHashSet<usize>,
-    test_scopes: FxHashSet<usize>,
     decl_offsets: Vec<usize>,
     flow_offsets: Vec<usize>,
     comment_spans: Vec<(usize, usize)>,
@@ -207,16 +188,6 @@ impl IndexBuilder {
                 CaptureKind::FunctionName => {
                     if let Ok(text) = node.utf8_text(source) {
                         matched_fn_name = Some(text.to_owned());
-                    }
-                }
-                CaptureKind::Test => {
-                    if self.test_nodes.insert(node.id()) {
-                        self.decl_offsets.push(node.start_byte());
-                    }
-                }
-                CaptureKind::TestScope => {
-                    if self.test_scopes.insert(node.id()) {
-                        self.decl_offsets.push(node.start_byte());
                     }
                 }
                 CaptureKind::Comment => {
@@ -279,8 +250,6 @@ impl IndexBuilder {
         QueryIndex {
             functions: self.functions,
             roles: self.roles,
-            test_nodes: self.test_nodes,
-            test_scopes: self.test_scopes,
             decl_offsets: self.decl_offsets,
             flow_offsets: self.flow_offsets,
             comment_line_count,

@@ -74,17 +74,6 @@
   (identifier) @_fn) @exit
   (#match? @_fn "^(throw|rethrow)$"))
 
-; Tests (stdlib Test.@testset / @test)
-((macrocall_expression
-  (macro_identifier
-    (identifier) @_macro)) @test.scope
-  (#eq? @_macro "testset"))
-
-((macrocall_expression
-  (macro_identifier
-    (identifier) @_macro)) @test
-  (#match? @_macro "^(test|test_throws|test_broken)$"))
-
 ; Comments
 (line_comment) @comment
 (block_comment) @comment

@@ -7,7 +7,6 @@ description = "C complexity metrics"
 name = "C"
 extensions = ["c", "h"]
 aliases = []
-test_files = ["tests/**", "**/tests/**", "*_test.c", "test_*.c"]
 query = "c.scm"
 symbol = "tree_sitter_c"
 
