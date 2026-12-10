@@ -5,14 +5,14 @@
 ## Shipped
 
 ### Core Engine & Language Packs
-- [x] Single-pass, grammar-agnostic CST metric engine (`cognitive`, `cyclomatic`, `nesting`, `BigUint` `npath`, `exits`, `lines`) and Tree-sitter leaf-token duplication detection (`--duplicates`, `[duplicates]`, diff-aware `Duplicates introduced`).
+- [x] Single-pass, grammar-agnostic CST metric engine (`cognitive`, `cyclomatic`, `nesting`, `BigUint` `npath`, `exits`, `lines`) and Tree-sitter leaf-token duplication detection, both repository-wide and for the duplicates a change introduces.
 - [x] All-packs architecture (`pack.toml` + `.scm` + Tree-sitter shared library with lazy loading & ABI validation): zero baked-in grammars in the `bp` binary, first-party packs in `langs/` (`rust`, `typescript`, `javascript`, `python`, `go`, `swift`, `c`, `cpp`, `ruby`, `zig`, `java`, `csharp`, `php`, `elixir`, `kotlin`, `bash`, `scala`, `haskell`, `julia`, `ocaml`, `lua`, `dart`, `baml`, `exact`), `bp lang add|list|remove|update|init|cache`, and scan-and-suggest first-run UX.
 - [x] Resilient pack storage & caching: per-pack/per-repo advisory locks, atomic installs with content-keyed `lib/<hash>/` paths, versioned `installed.toml` receipts, sanitized `git` invocations, and two-tier `git-v0` grammar cache (`bp lang cache clean|prune`).
-- [x] Parallel file discovery (`ignore` + `ThreadBatch`) with `-g`/`--glob` and `--exclude` overrides, raw byte parsing (`bstr`), and colored `tabwriter` / `--json` output.
-- [x] Progressive-disclosure CLI: `bp report` compact overview, `--files`, `--functions`, `--duplicates`, `--sort`, `--top`, `--lang`, `--min-tokens`, `--min-lines`, and `bp lang list --active`.
+- [x] Parallel file discovery (`ignore` + `ThreadBatch`) with glob and exclude overrides, raw byte parsing (`bstr`), and colored `tabwriter` / `--json` output.
+- [x] Progressive-disclosure CLI: a compact `bp report` overview that drills down to files, functions, or duplicate clusters, with help that explains every view and its output.
 
 ### Workflow & Extensibility
-- [x] Git diff mode (`bp diff [REF] [-- PATH...]`) reporting per-function before/after deltas for added, modified, and removed functions plus newly introduced or expanded duplicate clusters.
+- [x] Git diff mode (`bp diff`) reporting per-function before/after deltas for added, changed, and removed functions plus newly introduced duplicate clusters.
 - [x] Dynamic language plugins via layered `.bp.toml` / `~/.config/backpressure/config.toml` (`libloading` shared library + `.scm` query), verified on external grammars (`langs/exact/`).
 - [x] Companion coding-agent skill in `skills/backpressure/SKILL.md`.
 

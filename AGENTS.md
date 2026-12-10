@@ -19,3 +19,14 @@ Rust Edition 2024 CLI providing Tree-sitter-backed, language-agnostic code quali
 - `src/metrics.rs`: 100% grammar-agnostic single-pass CST metric engine (`cognitive`, `cyclomatic`, `nesting`, `BigUint` `npath`, `exits`).
 - `src/dupes.rs` + `src/dupes/sais.rs`: language-agnostic Tree-sitter leaf-token duplication engine (rolling-hash Bloom pre-filter + SA-IS suffix array + Kasai LCP maximal repeats, diff-aware filtering against changed and untouched repo files).
 - Follow strict Clippy (`clippy.toml` + `[lints.clippy]`) and `ast-grep-rules` (prefer enums over `bool` fields/params, `thiserror` error enums, private struct fields, no `mod.rs` files).
+
+## Documentation
+
+Each surface has one job. A change documents itself only where that job lives.
+
+- CLI help (`src/cli.rs`) is the manual. A command or flag is not done until `bp <command> --help` alone explains its behavior, defaults, value meanings, and how to read its output; use the subcommand's `after_long_help` for views, output, and examples. Help on a shared option must make sense on every command that shows it.
+- Top-level `bp --help` names commands, not flags: the workflow and the command each step uses, refactoring moves, and exit status.
+- `README.md` is for people deciding what `bp` is and why to use it: the pitch, "What you get" (one bullet per capability, no flags), quickstart, install, language packs, and configuration. It does not document flags or usage; that is `bp --help`.
+- `skills/backpressure/SKILL.md` points agents at `bp --help` and says when the work is done. It never lists commands or flags, so adding one does not touch it.
+- `ROADMAP.md` entries describe capabilities, not flag lists.
+- A PR documents only what it changes. `tests/docs.rs` parses every `bp` command shown in the docs and in CLI help, and `just cog --check` keeps README sample output current.
