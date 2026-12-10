@@ -8,10 +8,10 @@ use backpressure::cli::CommandMode;
 use backpressure::cli::DiffArgs;
 use backpressure::cli::LangCommand;
 use backpressure::cli::ReportArgs;
-use backpressure::config::load_registry;
+use backpressure::config::Config;
+use backpressure::config::load_config;
 use backpressure::diff::analyze_diff;
 use backpressure::error::Error;
-use backpressure::lang::LanguageRegistry;
 use backpressure::pack::PackName;
 use backpressure::pack::cache_dir;
 use backpressure::pack::inspect_installed_packs;
@@ -72,8 +72,8 @@ fn execute_lang_command<W: Write>(
             render_pack_list(&entries, *scope, color, writer)
         }
         LangCommand::ListActive { config } => {
-            let registry = load_registry(Utf8Path::new("."), config.as_deref())?;
-            render_languages(&registry, color, writer)
+            let loaded = load_config(Utf8Path::new("."), config.as_deref())?;
+            render_languages(loaded.registry(), color, writer)
         }
         LangCommand::Remove { names } => {
             let root = packs_dir()?;
@@ -163,14 +163,11 @@ fn write_pack_outcomes<W: Write>(
     Ok(())
 }
 
-fn load_active_registry(
-    analysis: &AnalysisArgs,
-    paths: &[Utf8PathBuf],
-) -> Result<LanguageRegistry, ExitCode> {
+fn load_active_config(analysis: &AnalysisArgs, paths: &[Utf8PathBuf]) -> Result<Config, ExitCode> {
     let search_start = paths
         .first()
         .map_or_else(|| Utf8Path::new("."), |p| p.as_path());
-    load_registry(search_start, analysis.config_path()).map_err(|err| {
+    load_config(search_start, analysis.config_path()).map_err(|err| {
         eprintln!("error: {err}");
         ExitCode::FAILURE
     })
@@ -179,17 +176,18 @@ fn load_active_registry(
 fn run_diff<W: Write>(args: &DiffArgs, color: ColorPreference, writer: &mut W) -> ExitCode {
     let paths = args.resolved_paths();
     let analysis = args.analysis();
-    let Ok(registry) = load_active_registry(analysis, &paths) else {
+    let Ok(config) = load_active_config(analysis, &paths) else {
         return ExitCode::FAILURE;
     };
-    let walk_options = match analysis.walk_options(&registry) {
+    let walk_options = match analysis.walk_options(&config) {
         Ok(opts) => opts,
         Err(err) => {
             eprintln!("error: {err}");
             return ExitCode::from(2);
         }
     };
-    let diff_report = match analyze_diff(&paths, args.base_ref(), &registry, &walk_options) {
+    let diff_report = match analyze_diff(&paths, args.base_ref(), config.registry(), &walk_options)
+    {
         Ok(report) => report,
         Err(err) => {
             eprintln!("error: {err}");
@@ -207,17 +205,17 @@ fn run_diff<W: Write>(args: &DiffArgs, color: ColorPreference, writer: &mut W) -
 fn run_report<W: Write>(args: &ReportArgs, color: ColorPreference, writer: &mut W) -> ExitCode {
     let paths = args.resolved_paths();
     let analysis = args.analysis();
-    let Ok(registry) = load_active_registry(analysis, &paths) else {
+    let Ok(config) = load_active_config(analysis, &paths) else {
         return ExitCode::FAILURE;
     };
-    let walk_options = match analysis.walk_options(&registry) {
+    let walk_options = match analysis.walk_options(&config) {
         Ok(opts) => opts,
         Err(err) => {
             eprintln!("error: {err}");
             return ExitCode::from(2);
         }
     };
-    let report = match analyze_paths(&paths, &registry, &walk_options) {
+    let report = match analyze_paths(&paths, config.registry(), &walk_options) {
         Ok(report) => report,
         Err(err) => {
             eprintln!("error: {err}");

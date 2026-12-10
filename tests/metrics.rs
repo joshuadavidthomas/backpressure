@@ -3,6 +3,7 @@ use std::fmt::Write as _;
 use std::sync::LazyLock;
 
 use backpressure::config::apply_config_file;
+use backpressure::config::load_config;
 use backpressure::error::Error;
 use backpressure::lang::LanguageRegistry;
 use backpressure::lang::LanguageSlug;
@@ -571,6 +572,40 @@ fn parallel_walk_respects_exclude_glob_overrides() {
         report.cognitive().worst().map(WorstFunction::name),
         Some("kept")
     );
+}
+
+#[test]
+fn config_exclude_is_rooted_at_config_dir_and_yields_to_explicit_paths() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 path");
+    std::fs::create_dir_all(root.join("lib/vendor")).expect("mkdir lib/vendor");
+    std::fs::create_dir_all(root.join("vendor")).expect("mkdir vendor");
+    std::fs::write(root.join("lib/keep.rs"), "fn kept() {}\n").expect("write");
+    std::fs::write(root.join("lib/vendor/skip.rs"), "fn skipped() {}\n").expect("write");
+    // Not under `lib/`, so the anchored pattern must leave it alone.
+    std::fs::write(root.join("vendor/other.rs"), "fn other() {}\n").expect("write");
+    std::fs::write(root.join(".bp.toml"), "exclude = [\"lib/vendor/\"]\n").expect("write");
+
+    // Walk from a subdirectory: the pattern is relative to `.bp.toml`, not the walk root.
+    let lib = root.join("lib");
+    let config = load_config(&lib, None).expect("load config");
+    let options = WalkOptions::new(HashSet::new(), TestInclusion::Exclude)
+        .with_excludes(config.excludes().to_vec());
+    let names = |paths: &[Utf8PathBuf]| -> Vec<String> {
+        let report = analyze_paths(paths, registry(), &options).expect("walk");
+        let mut names: Vec<String> = report
+            .file_metrics()
+            .iter()
+            .flat_map(FileMetrics::functions)
+            .map(|f| f.name().to_owned())
+            .collect();
+        names.sort();
+        names
+    };
+
+    assert_eq!(names(std::slice::from_ref(&lib)), ["kept"]);
+    assert_eq!(names(std::slice::from_ref(&root)), ["kept", "other"]);
+    assert_eq!(names(&[root.join("lib/vendor")]), ["skipped"]);
 }
 
 #[test]

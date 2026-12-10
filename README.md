@@ -191,9 +191,15 @@ bp lang list --active
 bp lang list --active --config .bp.toml
 ```
 
+To keep code that is not yours out of `bp report` and `bp diff`, such as vendored, generated, or fixture files, list it under `exclude`. Patterns use `.gitignore` syntax relative to the config file's directory, and every config layer's patterns apply. A path you pass on the command line is analyzed even when a pattern excludes it:
+
+```toml
+exclude = ["vendor/", "src/generated/**"]
+```
+
 ### Precedence
 
-Later sources override earlier ones:
+Later sources override earlier language definitions:
 
 1. Installed language packs (`$XDG_DATA_HOME/backpressure/langs`, or `BP_LANGS_DIR`)
 2. User config (`$XDG_CONFIG_HOME/backpressure/config.toml`, or `~/.config/backpressure/config.toml`)

@@ -83,6 +83,14 @@ pub enum Error {
         source: ignore::Error,
     },
 
+    #[error("invalid `exclude` pattern `{pattern}` in {config}: {source}")]
+    InvalidExclude {
+        pattern: String,
+        config: Utf8PathBuf,
+        #[source]
+        source: ignore::Error,
+    },
+
     #[error("failed to configure parser for `{language}`: {source}")]
     LanguageSetup {
         language: String,

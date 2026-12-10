@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 
 use camino::Utf8Path;
 use camino::Utf8PathBuf;
+use ignore::gitignore::Gitignore;
+use ignore::gitignore::GitignoreBuilder;
 use serde::Deserialize;
 
 use crate::error::Error;
@@ -19,8 +21,10 @@ use crate::pack::packs_dir;
 pub const PROJECT_CONFIG_FILE: &str = ".bp.toml";
 
 #[derive(Debug, Deserialize)]
-// ast-grep-ignore: rust-no-single-field-struct
 struct ConfigFile {
+    /// Gitignore-style patterns, relative to the config file's directory, that analysis skips.
+    #[serde(default)]
+    exclude: Vec<String>,
     #[serde(default)]
     languages: BTreeMap<LanguageSlug, LanguageConfigEntry>,
 }
@@ -36,61 +40,131 @@ struct LanguageConfigEntry {
     query: Option<String>,
 }
 
-/// Build a [`LanguageRegistry`] from installed language packs plus configured overrides.
+/// Languages and file excludes merged from installed packs and config files.
+#[derive(Debug)]
+pub struct Config {
+    registry: LanguageRegistry,
+    excludes: Vec<Gitignore>,
+}
+
+impl Config {
+    /// Active languages.
+    #[must_use]
+    pub const fn registry(&self) -> &LanguageRegistry {
+        &self.registry
+    }
+
+    /// One matcher per config file with an `exclude` list, rooted at that file's directory.
+    #[must_use]
+    pub fn excludes(&self) -> &[Gitignore] {
+        &self.excludes
+    }
+
+    fn apply_file(&mut self, config_path: &Utf8Path) -> Result<(), Error> {
+        let parsed = read_config_file(config_path)?;
+        register_config_languages(&mut self.registry, config_path, parsed.languages)?;
+        if !parsed.exclude.is_empty() {
+            self.excludes
+                .push(build_excludes(config_path, &parsed.exclude)?);
+        }
+        Ok(())
+    }
+}
+
+/// Load active languages and excludes from installed packs and configured overrides.
 ///
 /// Layers are loaded in ascending precedence:
 /// 1. Installed language packs (`BP_LANGS_DIR` or `$XDG_DATA_HOME/backpressure/langs`)
 /// 2. User config (`$XDG_CONFIG_HOME/backpressure/config.toml` or `~/.config/backpressure/config.toml`)
 /// 3. Nearest `.bp.toml` walking upward from `search_start`
 /// 4. Explicit `--config <path>` file (if provided)
-pub fn load_registry(
+///
+/// Every layer's `exclude` patterns apply.
+pub fn load_config(
     search_start: &Utf8Path,
     explicit_config: Option<&Utf8Path>,
-) -> Result<LanguageRegistry, Error> {
-    let mut registry = LanguageRegistry::new();
+) -> Result<Config, Error> {
+    let mut config = Config {
+        registry: LanguageRegistry::new(),
+        excludes: Vec::new(),
+    };
 
     if let Ok(packs_root) = packs_dir() {
-        load_installed_packs(&mut registry, &packs_root)?;
+        load_installed_packs(&mut config.registry, &packs_root)?;
     }
 
     if let Some(user_cfg) = discover_user_config() {
-        apply_config_file(&mut registry, &user_cfg)?;
+        config.apply_file(&user_cfg)?;
     }
 
     if let Some(project_cfg) = discover_project_config(search_start)
         && explicit_config != Some(project_cfg.as_path())
     {
-        apply_config_file(&mut registry, &project_cfg)?;
+        config.apply_file(&project_cfg)?;
     }
 
     if let Some(explicit) = explicit_config {
-        apply_config_file(&mut registry, explicit)?;
+        config.apply_file(explicit)?;
     }
 
-    Ok(registry)
+    Ok(config)
 }
 
-/// Apply a single TOML configuration file onto an existing registry.
+/// Apply the languages from a single TOML configuration file onto an existing registry.
 pub fn apply_config_file(
     registry: &mut LanguageRegistry,
     config_path: &Utf8Path,
 ) -> Result<(), Error> {
+    let parsed = read_config_file(config_path)?;
+    register_config_languages(registry, config_path, parsed.languages)
+}
+
+fn read_config_file(config_path: &Utf8Path) -> Result<ConfigFile, Error> {
     let raw = std::fs::read_to_string(config_path).map_err(|err| Error::ReadFile {
         path: config_path.to_owned(),
         source: err,
     })?;
-    let parsed: ConfigFile = toml::from_str(&raw).map_err(|err| Error::ParseConfig {
+    toml::from_str(&raw).map_err(|err| Error::ParseConfig {
+        path: config_path.to_owned(),
+        source: err,
+    })
+}
+
+fn register_config_languages(
+    registry: &mut LanguageRegistry,
+    config_path: &Utf8Path,
+    languages: BTreeMap<LanguageSlug, LanguageConfigEntry>,
+) -> Result<(), Error> {
+    let base_dir = config_path.parent().unwrap_or_else(|| Utf8Path::new("."));
+    for (slug, entry) in languages {
+        register_config_language(registry, base_dir, config_path, slug, entry)?;
+    }
+    Ok(())
+}
+
+/// Compile `patterns` as gitignore lines rooted at the config file's canonical directory,
+/// so they match the canonical absolute paths that file discovery and `bp diff` check.
+fn build_excludes(config_path: &Utf8Path, patterns: &[String]) -> Result<Gitignore, Error> {
+    let canonical = std::fs::canonicalize(config_path).map_err(|err| Error::ReadFile {
         path: config_path.to_owned(),
         source: err,
     })?;
-
-    let base_dir = config_path.parent().unwrap_or_else(|| Utf8Path::new("."));
-
-    for (slug, entry) in parsed.languages {
-        register_config_language(registry, base_dir, config_path, slug, entry)?;
+    let root = canonical.parent().unwrap_or(&canonical);
+    let mut builder = GitignoreBuilder::new(root);
+    for pattern in patterns {
+        builder
+            .add_line(None, pattern)
+            .map_err(|source| Error::InvalidExclude {
+                pattern: pattern.clone(),
+                config: config_path.to_owned(),
+                source,
+            })?;
     }
-
-    Ok(())
+    builder.build().map_err(|source| Error::InvalidExclude {
+        pattern: patterns.join(", "),
+        config: config_path.to_owned(),
+        source,
+    })
 }
 
 fn register_config_language(

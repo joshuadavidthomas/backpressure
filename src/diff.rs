@@ -20,6 +20,7 @@ use crate::metrics::MetricKind;
 use crate::metrics::TestInclusion;
 use crate::metrics::analyze_bytes;
 use crate::metrics::serialize_npath;
+use crate::walk::PathKind;
 use crate::walk::WalkOptions;
 
 /// Snapshot of a single function's metrics on one side of a diff.
@@ -483,28 +484,62 @@ fn collect_changed_files<'a>(
         }
     }
 
+    select_changed_files(repo_root, pathspecs, by_path, registry, options)
+}
+
+/// Keep the changed files `bp diff` compares: those with an active language that no
+/// `--lang`, `--glob`/`--exclude`, or config `exclude` rule filters out.
+fn select_changed_files<'a>(
+    repo_root: &Utf8Path,
+    pathspecs: &[String],
+    by_path: BTreeMap<Utf8PathBuf, FileChangeKind>,
+    registry: &'a LanguageRegistry,
+    options: &WalkOptions,
+) -> Result<Vec<ChangedFile<'a>>, Error> {
     let overrides = options.build_overrides(repo_root)?;
-    let mut files = Vec::new();
-    for (rel_path, kind) in by_path {
-        let Some(spec) = registry.for_path(&rel_path) else {
-            continue;
-        };
-        if !options.allows_slug(spec.slug()) {
-            continue;
-        }
-        let is_dir = false;
-        if overrides
-            .matched(rel_path.as_std_path(), is_dir)
-            .is_ignore()
-        {
-            continue;
-        }
-        files.push(ChangedFile {
-            rel_path,
-            kind,
-            spec,
-        });
-    }
+    let canonical_root = std::fs::canonicalize(repo_root.as_std_path())
+        .ok()
+        .and_then(|p| Utf8PathBuf::from_path_buf(p).ok())
+        .unwrap_or_else(|| repo_root.to_owned());
+    // A path given on the command line is compared even when config excludes it.
+    let explicit_excluded: Vec<Utf8PathBuf> = pathspecs
+        .iter()
+        .map(|spec| canonical_root.join(spec))
+        .filter(|path| {
+            let kind = if path.is_dir() {
+                PathKind::Directory
+            } else {
+                PathKind::File
+            };
+            options.is_excluded(path, kind)
+        })
+        .collect();
+    let config_excluded = |rel_path: &Utf8Path| {
+        let abs_path = canonical_root.join(rel_path);
+        options.is_excluded(&abs_path, PathKind::File)
+            && !explicit_excluded
+                .iter()
+                .any(|explicit| abs_path.starts_with(explicit))
+    };
+
+    let files = by_path
+        .into_iter()
+        .filter(|(rel_path, _)| {
+            let is_dir = false;
+            !overrides
+                .matched(rel_path.as_std_path(), is_dir)
+                .is_ignore()
+                && !config_excluded(rel_path)
+        })
+        .filter_map(|(rel_path, kind)| {
+            let spec = registry.for_path(&rel_path)?;
+            options.allows_slug(spec.slug()).then_some(ChangedFile {
+                rel_path,
+                kind,
+                spec,
+            })
+        })
+        .collect();
     Ok(files)
 }
 

@@ -11,8 +11,8 @@ use clap::ValueEnum;
 use clap::builder::BoolishValueParser;
 use clap::builder::TypedValueParser;
 
+use crate::config::Config;
 use crate::error::Error;
-use crate::lang::LanguageRegistry;
 use crate::metrics::MetricKind;
 use crate::metrics::TestInclusion;
 use crate::pack::PackName;
@@ -473,8 +473,9 @@ impl AnalysisArgs {
         self.config.as_deref()
     }
 
-    /// Build file-discovery options, validating `--lang` names against `registry`.
-    pub fn walk_options(&self, registry: &LanguageRegistry) -> Result<WalkOptions, Error> {
+    /// Build file-discovery options from these flags and `config`'s excludes, validating `--lang` names.
+    pub fn walk_options(&self, config: &Config) -> Result<WalkOptions, Error> {
+        let registry = config.registry();
         let mut selected = HashSet::new();
         for name in &self.languages {
             let Some(spec) = registry.resolve_cli_name(name) else {
@@ -498,7 +499,9 @@ impl AnalysisArgs {
             }
         }
 
-        let options = WalkOptions::new(selected, self.include_tests).with_globs(globs);
+        let options = WalkOptions::new(selected, self.include_tests)
+            .with_globs(globs)
+            .with_excludes(config.excludes().to_vec());
         Ok(match self.threads {
             Some(threads) => options.with_threads(threads),
             None => options,

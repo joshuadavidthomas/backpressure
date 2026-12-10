@@ -1,0 +1,2 @@
+# Frozen benchmark inputs are copies of this crate, not project code.
+exclude = ["benches/fixtures/"]

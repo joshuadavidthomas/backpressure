@@ -7,6 +7,7 @@ use camino::Utf8Path;
 use camino::Utf8PathBuf;
 use ignore::WalkBuilder;
 use ignore::WalkState;
+use ignore::gitignore::Gitignore;
 use ignore::overrides::Override;
 use ignore::overrides::OverrideBuilder;
 use rustc_hash::FxHashMap;
@@ -23,11 +24,19 @@ use crate::metrics::UninstalledPackHint;
 use crate::metrics::analyze_bytes;
 use crate::pack::Catalog;
 
+/// Whether a path names a file or a directory, for excludes that match only directories.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathKind {
+    File,
+    Directory,
+}
+
 /// Options controlling file discovery, glob overrides, and test filtering.
 #[derive(Debug, Clone)]
 pub struct WalkOptions {
     languages: HashSet<LanguageSlug>,
     globs: Vec<String>,
+    excludes: Vec<Gitignore>,
     tests: TestInclusion,
     threads: Option<NonZeroUsize>,
 }
@@ -38,6 +47,7 @@ impl WalkOptions {
         Self {
             languages,
             globs: Vec::new(),
+            excludes: Vec::new(),
             tests,
             threads: None,
         }
@@ -48,6 +58,19 @@ impl WalkOptions {
     pub fn with_globs(mut self, globs: Vec<String>) -> Self {
         self.globs = globs;
         self
+    }
+
+    /// Skip paths matched by config `exclude` rules (see [`crate::config::Config::excludes`]).
+    #[must_use]
+    pub fn with_excludes(mut self, excludes: Vec<Gitignore>) -> Self {
+        self.excludes = excludes;
+        self
+    }
+
+    /// Whether a config `exclude` rule matches `path`, which must be absolute and canonical.
+    #[must_use]
+    pub fn is_excluded(&self, path: &Utf8Path, kind: PathKind) -> bool {
+        is_excluded(&self.excludes, path.as_std_path(), kind)
     }
 
     /// Walk directories with exactly `threads` workers instead of one per available core.
@@ -96,6 +119,15 @@ impl WalkOptions {
     fn allows_language(&self, spec: &LanguageSpec) -> bool {
         self.allows_slug(spec.slug())
     }
+}
+
+fn is_excluded(excludes: &[Gitignore], path: &std::path::Path, kind: PathKind) -> bool {
+    let is_dir = kind == PathKind::Directory;
+    // `matched_path_or_any_parents` panics on paths outside the matcher's root.
+    excludes.iter().any(|rules| {
+        path.starts_with(rules.path())
+            && rules.matched_path_or_any_parents(path, is_dir).is_ignore()
+    })
 }
 
 #[derive(Default)]
@@ -218,11 +250,33 @@ fn analyze_directory_parallel(
     collected: &Mutex<WalkAccumulator>,
 ) -> Result<(), Error> {
     let overrides = options.build_overrides(root)?;
-    let walker = WalkBuilder::new(root)
+    let mut builder = WalkBuilder::new(root);
+    builder
         .standard_filters(true)
         .overrides(overrides)
-        .threads(options.threads().map_or(0, NonZeroUsize::get))
-        .build_parallel();
+        .threads(options.threads().map_or(0, NonZeroUsize::get));
+    let canonical_root = std::fs::canonicalize(root).map_err(|err| Error::ReadFile {
+        path: root.to_owned(),
+        source: err,
+    })?;
+    // A path given on the command line is analyzed even when config excludes it.
+    if !is_excluded(&options.excludes, &canonical_root, PathKind::Directory) {
+        let walk_root = root.as_std_path().to_owned();
+        let excludes = options.excludes.clone();
+        builder.filter_entry(move |entry| {
+            let rel = entry
+                .path()
+                .strip_prefix(&walk_root)
+                .unwrap_or(entry.path());
+            let kind = if entry.file_type().is_some_and(|kind| kind.is_dir()) {
+                PathKind::Directory
+            } else {
+                PathKind::File
+            };
+            !is_excluded(&excludes, &canonical_root.join(rel), kind)
+        });
+    }
+    let walker = builder.build_parallel();
 
     walker.run(|| {
         let mut batch = ThreadBatch {
