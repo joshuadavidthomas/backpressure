@@ -62,22 +62,29 @@ fn main() -> ExitCode {
     }
 }
 
-fn run_lang<W: Write>(command: &LangCommand, color: ColorPreference, writer: &mut W) -> ExitCode {
-    if let Err(err) = execute_lang_command(command, color, writer) {
-        eprintln!("error: {err}");
-        return ExitCode::FAILURE;
+/// Report a failed command, staying quiet when the reader closed the pipe early: that is how
+/// `bp report --json | head` ends, not a failure.
+fn output_failed(err: &Error) -> ExitCode {
+    if err.is_broken_pipe() {
+        return ExitCode::SUCCESS;
     }
-    ExitCode::SUCCESS
+    eprintln!("error: {err}");
+    ExitCode::FAILURE
+}
+
+fn run_lang<W: Write>(command: &LangCommand, color: ColorPreference, writer: &mut W) -> ExitCode {
+    match execute_lang_command(command, color, writer) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => output_failed(&err),
+    }
 }
 
 fn run_skill<W: Write>(command: SkillCommand, writer: &mut W) -> ExitCode {
-    if let Err(err) =
-        execute_skill_command(command, writer).and_then(|()| writer.flush().map_err(Error::Write))
+    match execute_skill_command(command, writer).and_then(|()| writer.flush().map_err(Error::Write))
     {
-        eprintln!("error: {err}");
-        return ExitCode::FAILURE;
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => output_failed(&err),
     }
-    ExitCode::SUCCESS
 }
 
 fn execute_skill_command<W: Write>(command: SkillCommand, writer: &mut W) -> Result<(), Error> {
@@ -263,11 +270,10 @@ fn run_diff<W: Write>(args: &DiffArgs, color: ColorPreference, writer: &mut W) -
             }
         };
     let options = analysis.render_options(ViewMode::Overview, color);
-    if let Err(err) = render_diff(&diff_report, options, writer) {
-        eprintln!("error: {err}");
-        return ExitCode::FAILURE;
+    match render_diff(&diff_report, options, writer) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => output_failed(&err),
     }
-    ExitCode::SUCCESS
 }
 
 fn run_hotspots<W: Write>(args: &HotspotsArgs, color: ColorPreference, writer: &mut W) -> ExitCode {
@@ -290,11 +296,10 @@ fn run_hotspots<W: Write>(args: &HotspotsArgs, color: ColorPreference, writer: &
             return ExitCode::FAILURE;
         }
     };
-    if let Err(err) = render_hotspots(&report, args.render_options(color), writer) {
-        eprintln!("error: {err}");
-        return ExitCode::FAILURE;
+    match render_hotspots(&report, args.render_options(color), writer) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => output_failed(&err),
     }
-    ExitCode::SUCCESS
 }
 
 fn run_explain<W: Write>(args: &ExplainArgs, color: ColorPreference, writer: &mut W) -> ExitCode {
@@ -324,11 +329,10 @@ fn run_explain<W: Write>(args: &ExplainArgs, color: ColorPreference, writer: &mu
             return ExitCode::FAILURE;
         }
     };
-    if let Err(err) = render_explain(&explanation, args.render_options(color), writer) {
-        eprintln!("error: {err}");
-        return ExitCode::FAILURE;
+    match render_explain(&explanation, args.render_options(color), writer) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => output_failed(&err),
     }
-    ExitCode::SUCCESS
 }
 
 fn run_report<W: Write>(args: &ReportArgs, color: ColorPreference, writer: &mut W) -> ExitCode {
@@ -351,9 +355,8 @@ fn run_report<W: Write>(args: &ReportArgs, color: ColorPreference, writer: &mut 
             return ExitCode::FAILURE;
         }
     };
-    if let Err(err) = render(&report, args.render_options(color), writer) {
-        eprintln!("error: {err}");
-        return ExitCode::FAILURE;
+    match render(&report, args.render_options(color), writer) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => output_failed(&err),
     }
-    ExitCode::SUCCESS
 }

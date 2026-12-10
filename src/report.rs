@@ -946,7 +946,10 @@ fn render_complexity_table<W: Write>(
             None => write!(table, "-").map_err(Error::Write)?,
         }
         write!(table, "\t").map_err(Error::Write)?;
-        write_avg(&mut table, summary.avg())?;
+        match summary.avg() {
+            Some(avg) => write_avg(&mut table, avg)?,
+            None => write!(table, "-").map_err(Error::Write)?,
+        }
         write!(table, "\t").map_err(Error::Write)?;
         write_optional_big_decimal(&mut table, summary.p50())?;
         write!(table, "\t").map_err(Error::Write)?;
@@ -1102,7 +1105,11 @@ fn render_metric<W: Write>(
     };
     write_heading_fmt(
         &mut header,
-        format_args!("Metric: {} ({} {fn_noun})\n", view.metric, view.count),
+        format_args!(
+            "Metric: {} ({} {fn_noun})\n",
+            view.metric,
+            Commas::usize(view.count)
+        ),
     )?;
     writer.write_all(header.as_slice()).map_err(Error::Write)?;
 
@@ -1148,10 +1155,13 @@ fn render_metric<W: Write>(
     if view.functions.len() < view.count {
         write_heading_fmt(
             &mut worst_heading,
-            format_args!("Worst (top {})\n", view.functions.len()),
+            format_args!("Worst (top {})\n", Commas::usize(view.functions.len())),
         )?;
     } else {
-        write_heading_fmt(&mut worst_heading, format_args!("Worst ({})\n", view.count))?;
+        write_heading_fmt(
+            &mut worst_heading,
+            format_args!("Worst ({})\n", Commas::usize(view.count)),
+        )?;
     }
     writer
         .write_all(worst_heading.as_slice())
@@ -1876,8 +1886,8 @@ fn render_diff_functions<W: Write>(
         &mut header,
         format_args!(
             "Diff {target_label} ({} files, {} functions)\n",
-            summary.files_changed(),
-            total_fns,
+            Commas::usize(summary.files_changed()),
+            Commas::usize(total_fns),
         ),
     )?;
     writeln!(
@@ -2020,7 +2030,7 @@ fn render_hotspots_text<W: Write>(
         format_args!(
             "Hotspots (since {}, {} {file_noun}, score = {HOTSPOT_SCORE_FORMULA})\n",
             report.since(),
-            report.files(),
+            Commas::usize(report.files()),
         ),
     )?;
     writer.write_all(header.as_slice()).map_err(Error::Write)?;
@@ -2260,7 +2270,17 @@ fn flush_aligned_table<W: Write>(buffer: &Buffer, writer: &mut W) -> Result<(), 
     let aligned = tw
         .into_inner()
         .map_err(|err| Error::Write(std::io::Error::new(err.error().kind(), err.to_string())))?;
-    writer.write_all(&aligned).map_err(Error::Write)?;
+    // Padding an empty last cell, such as the location half of the `worst` heading, would
+    // otherwise leave trailing spaces.
+    for line in aligned.split_inclusive(|&byte| byte == b'\n') {
+        let (content, newline) = line
+            .strip_suffix(b"\n")
+            .map_or((line, &b""[..]), |content| (content, &b"\n"[..]));
+        writer
+            .write_all(content.trim_ascii_end())
+            .map_err(Error::Write)?;
+        writer.write_all(newline).map_err(Error::Write)?;
+    }
     Ok(())
 }
 
@@ -2404,38 +2424,49 @@ fn write_avg(buf: &mut Buffer, value: f64) -> Result<(), Error> {
     Ok(())
 }
 
-/// Format a `u64` with thousands commas using a stack buffer (zero heap allocations).
-fn write_commas_u64(buf: &mut Buffer, mut value: u64) -> Result<(), Error> {
-    // Max `u64` with commas is `18,446,744,073,709,551,615` (26 bytes).
-    let mut scratch = [0u8; 26];
-    let mut pos = scratch.len();
-    let mut group = 0u8;
+/// A count displayed with thousands commas, such as `3,080`, using a stack buffer.
+struct Commas(u64);
 
-    loop {
-        if group == 3 {
-            pos -= 1;
-            scratch[pos] = b',';
-            group = 0;
-        }
-        pos -= 1;
-        scratch[pos] = b'0' + u8::try_from(value % 10).unwrap_or(0);
-        value /= 10;
-        group += 1;
-        if value == 0 {
-            break;
-        }
+impl Commas {
+    fn usize(value: usize) -> Self {
+        Self(u64::try_from(value).unwrap_or(u64::MAX))
     }
+}
 
-    buf.write_all(&scratch[pos..]).map_err(Error::Write)?;
-    Ok(())
+impl fmt::Display for Commas {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Max `u64` with commas is `18,446,744,073,709,551,615` (26 bytes).
+        let mut scratch = [0u8; 26];
+        let mut pos = scratch.len();
+        let mut group = 0u8;
+        let mut value = self.0;
+
+        loop {
+            if group == 3 {
+                pos -= 1;
+                scratch[pos] = b',';
+                group = 0;
+            }
+            pos -= 1;
+            scratch[pos] = b'0' + u8::try_from(value % 10).unwrap_or(0);
+            value /= 10;
+            group += 1;
+            if value == 0 {
+                break;
+            }
+        }
+
+        // Every byte written above is an ASCII digit or comma.
+        f.write_str(std::str::from_utf8(&scratch[pos..]).unwrap_or_default())
+    }
+}
+
+fn write_commas_u64(buf: &mut Buffer, value: u64) -> Result<(), Error> {
+    write!(buf, "{}", Commas(value)).map_err(Error::Write)
 }
 
 fn write_commas_usize(buf: &mut Buffer, value: usize) -> Result<(), Error> {
-    if let Ok(small) = u64::try_from(value) {
-        write_commas_u64(buf, small)
-    } else {
-        write!(buf, "{value}").map_err(Error::Write)
-    }
+    write!(buf, "{}", Commas::usize(value)).map_err(Error::Write)
 }
 
 fn write_big_npath(buf: &mut Buffer, value: &BigUint) -> Result<(), Error> {
