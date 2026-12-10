@@ -9,11 +9,11 @@ Overview
   duplicates  0
 
 Complexity
-              total  avg  max  worst  
-  cognitive   0      0.0  0    -      
-  cyclomatic  0      0.0  0    -      
-  nesting     -      0.0  0    -      
-  npath       -      0.0  0    -      
-  exits       0      0.0  0    -      
+              total  avg  p50  p95  max  worst  
+  cognitive   0      0.0  -    -    0    -      
+  cyclomatic  0      0.0  -    -    0    -      
+  nesting     -      0.0  -    -    0    -      
+  npath       -      0.0  -    -    0    -      
+  exits       0      0.0  -    -    0    -      
 
-More detail: --files, --functions, --duplicates [PATHS...], --json, or bp diff [REF]
+More detail: --dirs, --files, --functions, --metric <METRIC>, --duplicates [PATHS...], --json, or bp diff [REF]

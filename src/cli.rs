@@ -20,6 +20,7 @@ use crate::pack::PackSource;
 use crate::pack::install::CacheMaintenance;
 use crate::pack::install::ReinstallMode;
 use crate::report::ColorPreference;
+use crate::report::MetricFilters;
 use crate::report::OutputFormat;
 use crate::report::PackListScope;
 use crate::report::RenderOptions;
@@ -85,7 +86,7 @@ bp is triage, not a score to chase: judge clarity from the code itself. Inherent
 
 const AFTER_LONG_HELP: &str = "\
 Workflow:
-  1. Triage (when auditing or refactoring): `bp report` shows where complexity and duplication concentrate, and its views narrow that to files, functions, or duplicate clusters. Read the flagged code to separate accidental complexity or duplication from inherent structure.
+  1. Triage (when auditing or refactoring): `bp report` shows where complexity and duplication concentrate, and its views narrow that to directories, files, functions, one metric's distribution, or duplicate clusters. Read the flagged code to separate accidental complexity or duplication from inherent structure.
   2. Simplify accidental complexity and consolidate repeated blocks using the moves below.
   3. Verify as you go (after each refactor, feature, or optimization): `bp diff` shows how the functions you touched changed and which duplicates you introduced. Every touched function with a sharp complexity jump or newly introduced duplicate cluster is either simplified or surfaced to the user with the tradeoff.
 
@@ -155,7 +156,7 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Report complexity and duplication metrics: overview, per-file, per-function, or duplicate clusters.
+    /// Report complexity and duplication metrics: overview, per-directory, per-file, per-function, per-metric, or duplicate clusters.
     #[command(after_long_help = REPORT_AFTER_LONG_HELP)]
     Report(ReportArgs),
     /// Compare the working tree against a git ref, showing per-function complexity deltas and new duplicates.
@@ -185,7 +186,7 @@ pub struct ReportArgs {
         long,
         action = ArgAction::SetTrue,
         overrides_with = "files",
-        conflicts_with_all = ["functions", "duplicates"],
+        conflicts_with_all = ["functions", "dirs", "duplicates", "metric"],
         value_parser = flag(ViewMode::Files, ViewMode::Overview)
     )]
     files: ViewMode,
@@ -195,10 +196,24 @@ pub struct ReportArgs {
         long,
         action = ArgAction::SetTrue,
         overrides_with = "functions",
-        conflicts_with_all = ["files", "duplicates"],
+        conflicts_with_all = ["files", "dirs", "duplicates", "metric"],
         value_parser = flag(ViewMode::Functions, ViewMode::Overview)
     )]
     functions: ViewMode,
+
+    /// Show per-directory complexity and duplication rollup.
+    #[arg(
+        long,
+        action = ArgAction::SetTrue,
+        overrides_with = "dirs",
+        conflicts_with_all = ["files", "functions", "duplicates", "metric"],
+        value_parser = flag(ViewMode::Dirs, ViewMode::Overview)
+    )]
+    dirs: ViewMode,
+
+    /// Directory component depth for `--dirs` grouping (default: 2).
+    #[arg(long, value_name = "N", requires = "dirs")]
+    depth: Option<NonZeroUsize>,
 
     /// Show duplicate code clusters across analyzed files.
     #[arg(
@@ -206,10 +221,35 @@ pub struct ReportArgs {
         alias = "dupes",
         action = ArgAction::SetTrue,
         overrides_with = "duplicates",
-        conflicts_with_all = ["files", "functions"],
+        conflicts_with_all = ["files", "functions", "dirs", "metric"],
         value_parser = flag(ViewMode::Duplicates, ViewMode::Overview)
     )]
     duplicates: ViewMode,
+
+    /// Show distribution, bands, and worst functions for a single metric.
+    #[arg(
+        long,
+        value_enum,
+        value_name = "METRIC",
+        conflicts_with_all = ["files", "functions", "dirs", "duplicates"]
+    )]
+    metric: Option<SortKey>,
+
+    /// Only include functions (or files with a matching function) with cognitive complexity >= N.
+    #[arg(long, value_name = "N")]
+    min_cognitive: Option<u64>,
+
+    /// Only include functions (or files with a matching function) with cyclomatic complexity >= N.
+    #[arg(long, value_name = "N")]
+    min_cyclomatic: Option<u64>,
+
+    /// Only include functions (or files with a matching function) with nesting depth >= N.
+    #[arg(long, value_name = "N")]
+    min_nesting: Option<u64>,
+
+    /// Only include functions (or files with a matching function) with exit count >= N.
+    #[arg(long, value_name = "N")]
+    min_exits: Option<u64>,
 
     #[command(flatten)]
     analysis: AnalysisArgs,
@@ -261,7 +301,7 @@ pub struct AnalysisArgs {
     #[arg(long, value_name = "N")]
     min_tokens: Option<usize>,
 
-    /// Minimum line span for duplicate detection (default: 4, or `[duplicates].min_lines`).
+    /// Minimum line span (duplicate blocks in overview/`--duplicates`/`bp diff`; function or file lines in `--functions`/`--files`/`--metric`).
     #[arg(long, value_name = "N")]
     min_lines: Option<usize>,
 
@@ -540,17 +580,85 @@ impl ReportArgs {
         &self.analysis
     }
 
-    /// Requested view: overview, `--files`, `--functions`, or `--duplicates`.
+    /// Requested view: overview, `--dirs`, `--files`, `--functions`, `--metric`, or `--duplicates`.
     #[must_use]
     pub fn view(&self) -> ViewMode {
-        // `--files`, `--functions`, and `--duplicates` conflict, so at most one is not `Overview`.
-        if self.duplicates == ViewMode::Duplicates {
+        // `--files`, `--functions`, `--dirs`, `--duplicates`, and `--metric` conflict.
+        if let Some(metric) = self.metric {
+            ViewMode::Metric(metric.into())
+        } else if self.duplicates == ViewMode::Duplicates {
             self.duplicates
+        } else if self.dirs == ViewMode::Dirs {
+            self.dirs
         } else if self.functions == ViewMode::Functions {
             self.functions
         } else {
             self.files
         }
+    }
+
+    /// Configured minimum-threshold filters for `--functions`, `--files`, and `--metric`.
+    #[must_use]
+    pub fn metric_filters(&self) -> MetricFilters {
+        let mut filters = MetricFilters::new();
+        if let Some(min) = self.min_cognitive {
+            filters = filters.with_min_cognitive(min);
+        }
+        if let Some(min) = self.min_cyclomatic {
+            filters = filters.with_min_cyclomatic(min);
+        }
+        if let Some(min) = self.min_nesting {
+            filters = filters.with_min_nesting(min);
+        }
+        if let Some(min) = self.min_exits {
+            filters = filters.with_min_exits(min);
+        }
+        if let Some(min) = self.analysis.min_lines {
+            filters = filters.with_min_lines(min);
+        }
+        filters
+    }
+
+    /// Build file-discovery options for this report view (skipping duplication when unused).
+    pub fn walk_options(&self, config: &Config) -> Result<WalkOptions, Error> {
+        let view = self.view();
+        let min_lines_target = match view {
+            ViewMode::Overview | ViewMode::Dirs | ViewMode::Duplicates => {
+                MinLinesTarget::Duplication
+            }
+            ViewMode::Files | ViewMode::Functions | ViewMode::Metric(_) => {
+                MinLinesTarget::MetricFilter
+            }
+        };
+        let opts = self.analysis.walk_options_for(config, min_lines_target)?;
+        Ok(match (view, self.analysis.output_format()) {
+            (ViewMode::Files | ViewMode::Functions | ViewMode::Metric(_), OutputFormat::Text) => {
+                opts.without_duplication()
+            }
+            (ViewMode::Overview | ViewMode::Dirs | ViewMode::Duplicates, OutputFormat::Text)
+            | (
+                ViewMode::Overview
+                | ViewMode::Files
+                | ViewMode::Functions
+                | ViewMode::Dirs
+                | ViewMode::Duplicates
+                | ViewMode::Metric(_),
+                OutputFormat::Json,
+            ) => opts,
+        })
+    }
+
+    /// Build output rendering options for this report invocation.
+    #[must_use]
+    pub fn render_options(&self, color: ColorPreference) -> RenderOptions {
+        let mut options = self
+            .analysis
+            .render_options(self.view(), color)
+            .with_filters(self.metric_filters());
+        if let Some(depth) = self.depth {
+            options = options.with_dir_depth(depth);
+        }
+        options
     }
 }
 
@@ -582,6 +690,12 @@ fn resolve_paths(paths: &[Utf8PathBuf]) -> Vec<Utf8PathBuf> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MinLinesTarget {
+    Duplication,
+    MetricFilter,
+}
+
 impl AnalysisArgs {
     /// Optional explicit `--config` path.
     #[must_use]
@@ -591,6 +705,14 @@ impl AnalysisArgs {
 
     /// Build file-discovery options from these flags and `config`'s excludes, validating `--lang` names.
     pub fn walk_options(&self, config: &Config) -> Result<WalkOptions, Error> {
+        self.walk_options_for(config, MinLinesTarget::Duplication)
+    }
+
+    fn walk_options_for(
+        &self,
+        config: &Config,
+        min_lines_target: MinLinesTarget,
+    ) -> Result<WalkOptions, Error> {
         let registry = config.registry();
         let mut selected = HashSet::new();
         for name in &self.languages {
@@ -619,7 +741,9 @@ impl AnalysisArgs {
         if let Some(min_tokens) = self.min_tokens {
             duplication = duplication.with_min_tokens(min_tokens);
         }
-        if let Some(min_lines) = self.min_lines {
+        if min_lines_target == MinLinesTarget::Duplication
+            && let Some(min_lines) = self.min_lines
+        {
             duplication = duplication.with_min_lines(min_lines);
         }
 

@@ -26,7 +26,6 @@ use backpressure::pack::install::remove_pack;
 use backpressure::pack::install::update_packs;
 use backpressure::pack::packs_dir;
 use backpressure::report::ColorPreference;
-use backpressure::report::OutputFormat;
 use backpressure::report::ViewMode;
 use backpressure::report::render;
 use backpressure::report::render_diff;
@@ -266,18 +265,8 @@ fn run_report<W: Write>(args: &ReportArgs, color: ColorPreference, writer: &mut 
     let Ok(config) = load_active_config(analysis, &paths) else {
         return ExitCode::FAILURE;
     };
-    let view = args.view();
-    let walk_options = match analysis.walk_options(&config) {
-        Ok(opts) => match (view, analysis.output_format()) {
-            (ViewMode::Files | ViewMode::Functions, OutputFormat::Text) => {
-                opts.without_duplication()
-            }
-            (ViewMode::Overview | ViewMode::Duplicates, OutputFormat::Text)
-            | (
-                ViewMode::Overview | ViewMode::Files | ViewMode::Functions | ViewMode::Duplicates,
-                OutputFormat::Json,
-            ) => opts,
-        },
+    let walk_options = match args.walk_options(&config) {
+        Ok(opts) => opts,
         Err(err) => {
             eprintln!("error: {err}");
             return ExitCode::from(2);
@@ -290,7 +279,7 @@ fn run_report<W: Write>(args: &ReportArgs, color: ColorPreference, writer: &mut 
             return ExitCode::FAILURE;
         }
     };
-    if let Err(err) = render(&report, analysis.render_options(view, color), writer) {
+    if let Err(err) = render(&report, args.render_options(color), writer) {
         eprintln!("error: {err}");
         return ExitCode::FAILURE;
     }

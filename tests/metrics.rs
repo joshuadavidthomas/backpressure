@@ -549,7 +549,16 @@ fn overview_groups_large_npath_average_like_max() {
         .collect();
     assert_eq!(
         npath_row,
-        ["npath", "-", "1,024", "1,024", "f", "src/a.rs:1"]
+        [
+            "npath",
+            "-",
+            "1,024",
+            "1,024",
+            "1,024",
+            "1,024",
+            "f",
+            "src/a.rs:1"
+        ]
     );
 }
 

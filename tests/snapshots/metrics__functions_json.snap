@@ -19,7 +19,10 @@ expression: "render_to_string(&report, ViewMode::Functions, OutputFormat::Json)"
         "display_name": "Rust",
         "files": 1,
         "functions": 1,
-        "lines": 9
+        "lines": 9,
+        "avg_cognitive": 3.0,
+        "max_cognitive": 3,
+        "duplication_pct": 0.0
       }
     ]
   },
@@ -27,6 +30,8 @@ expression: "render_to_string(&report, ViewMode::Functions, OutputFormat::Json)"
     "cognitive": {
       "total": 3,
       "avg": 3.0,
+      "p50": "3",
+      "p95": "3",
       "max": "3",
       "worst_function": "alpha",
       "worst_file": "src/alpha.rs",
@@ -35,6 +40,8 @@ expression: "render_to_string(&report, ViewMode::Functions, OutputFormat::Json)"
     "cyclomatic": {
       "total": 3,
       "avg": 3.0,
+      "p50": "3",
+      "p95": "3",
       "max": "3",
       "worst_function": "alpha",
       "worst_file": "src/alpha.rs",
@@ -43,6 +50,8 @@ expression: "render_to_string(&report, ViewMode::Functions, OutputFormat::Json)"
     "nesting": {
       "total": null,
       "avg": 2.0,
+      "p50": "2",
+      "p95": "2",
       "max": "2",
       "worst_function": "alpha",
       "worst_file": "src/alpha.rs",
@@ -51,6 +60,8 @@ expression: "render_to_string(&report, ViewMode::Functions, OutputFormat::Json)"
     "npath": {
       "total": null,
       "avg": 3.0,
+      "p50": "3",
+      "p95": "3",
       "max": "3",
       "worst_function": "alpha",
       "worst_file": "src/alpha.rs",
@@ -59,6 +70,8 @@ expression: "render_to_string(&report, ViewMode::Functions, OutputFormat::Json)"
     "exits": {
       "total": 2,
       "avg": 2.0,
+      "p50": "2",
+      "p95": "2",
       "max": "2",
       "worst_function": "alpha",
       "worst_file": "src/alpha.rs",
