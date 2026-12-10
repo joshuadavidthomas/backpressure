@@ -104,12 +104,16 @@ Run `bp help <COMMAND>` for a command's views, options, output, and examples.";
 
 const REPORT_AFTER_LONG_HELP: &str = "\
 Views (default: the overview):
-  (none)        Overview: file, function, and line counts per language, duplication share, and for each metric its total, average, maximum, and worst function.
+  (none)        Overview: file, function, and line counts per language, with each language's average and maximum cognitive complexity and duplication share; then for each metric its total, average, median (p50), 95th percentile (p95), maximum, and worst function.
+  --dirs        One row per directory, grouping files by their first --depth path components (default: 2; top-level files group under `.`): total and maximum cognitive and cyclomatic complexity, maximum nesting, duplicated lines and their share, and file, function, and line counts.
   --files       One row per file: the highest value of each metric among its functions, plus function and line counts.
   --functions   One row per function: every metric and its `file:line`.
+  --metric M    One metric across all functions: percentiles from p50 to p99 and the maximum, how many functions fall in each of five bands (for cognitive: 0, 1-5, 6-15, 16-30, 31+), and the worst functions (default: 20).
   --duplicates  Duplicate clusters: each repeated block's copy count, token count, and line span, followed by every location.
 
 Rows sort by --sort, highest first, and --top N keeps the first N rows or clusters.
+
+Thresholds apply to --functions, --files, and --metric: --min-cognitive, --min-cyclomatic, --min-nesting, --min-exits, and --min-lines keep only functions at or above every threshold given, with --min-lines comparing function length. --files keeps files with at least one such function or, when --min-lines is the only threshold, files at least that many lines long. In the other views --min-lines sets the minimum line span of duplicate blocks.
 
 Duplicates are maximal runs of Tree-sitter leaf tokens, ignoring comments and whitespace, that occur at least twice and meet --min-tokens and --min-lines. A `[duplicates]` table in `.bp.toml` sets the defaults.
 
@@ -119,6 +123,9 @@ Examples:
   bp report
   bp report --functions --top 20
   bp report --functions src --sort nesting --top 10
+  bp report --functions --min-nesting 4
+  bp report --dirs --depth 1
+  bp report --metric cognitive
   bp report --files --lang rust
   bp report --duplicates --top 10
   bp report -g 'src/**' --exclude 'src/generated/**'";
@@ -301,7 +308,7 @@ pub struct AnalysisArgs {
     #[arg(long, value_name = "N")]
     min_tokens: Option<usize>,
 
-    /// Minimum line span (duplicate blocks in overview/`--duplicates`/`bp diff`; function or file lines in `--functions`/`--files`/`--metric`).
+    /// Minimum line span for duplicate detection (default: 4, or `[duplicates].min_lines`).
     #[arg(long, value_name = "N")]
     min_lines: Option<usize>,
 
