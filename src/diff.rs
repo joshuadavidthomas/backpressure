@@ -1222,7 +1222,7 @@ fn build_untouched_walker(
     builder
         .standard_filters(true)
         .overrides(overrides)
-        .threads(options.threads().map_or(0, NonZeroUsize::get));
+        .threads(options.walker_threads());
 
     let excludes = options.excludes().to_vec();
     if !excludes.is_empty() {
