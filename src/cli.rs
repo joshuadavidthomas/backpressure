@@ -15,7 +15,9 @@ use crate::config::Config;
 use crate::error::Error;
 use crate::metrics::MetricKind;
 use crate::metrics::TestInclusion;
+use crate::pack::Catalog;
 use crate::pack::PackName;
+use crate::pack::PackSource;
 use crate::pack::install::CacheMaintenance;
 use crate::pack::install::ReinstallMode;
 use crate::report::ColorPreference;
@@ -37,7 +39,7 @@ pub enum CommandMode<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LangCommand {
     Add {
-        targets: Vec<String>,
+        sources: Vec<PackSource>,
         reinstall: ReinstallMode,
     },
     List {
@@ -209,10 +211,21 @@ pub struct AnalysisArgs {
 
 #[derive(Debug, Subcommand)]
 enum LangSubcommand {
-    /// Install one or more language packs by catalog name, local path, or git URL.
+    /// Install official language packs by name, or a pack from a local directory or git repository.
     Add {
-        #[arg(required = true, value_name = "PACK")]
-        targets: Vec<String>,
+        /// Official pack names or aliases (see `bp lang list --available`).
+        #[arg(
+            value_name = "NAME",
+            value_parser = parse_catalog_pack,
+            required_unless_present_any = ["paths", "git"]
+        )]
+        names: Vec<PackName>,
+        /// Install a pack from a local directory containing `pack.toml`; repeatable.
+        #[arg(long = "path", value_name = "DIR")]
+        paths: Vec<Utf8PathBuf>,
+        /// Install a pack from a git repository URL; repeatable.
+        #[arg(long, value_name = "URL")]
+        git: Vec<String>,
         /// Rebuild and reinstall even if the pack is already up to date.
         #[arg(
             long,
@@ -351,6 +364,25 @@ where
     BoolishValueParser::new().map(move |passed| if passed { set.clone() } else { unset.clone() })
 }
 
+/// Value parser for an official pack name or alias, resolved to the pack's canonical name.
+fn parse_catalog_pack(name: &str) -> Result<PackName, Error> {
+    if let Some(pack) = Catalog::embedded().find(name) {
+        return PackName::new(pack.name());
+    }
+    let flag = if name.contains("://") || name.starts_with("git@") {
+        Some("--git")
+    } else if name.contains(['/', '\\']) || name.starts_with('.') {
+        Some("--path")
+    } else {
+        None
+    };
+    let name = name.to_owned();
+    Err(match flag {
+        Some(flag) => Error::PackNameIsSource { name, flag },
+        None => Error::UnknownPack { name },
+    })
+}
+
 impl Cli {
     /// Determine which top-level command was requested.
     #[must_use]
@@ -372,8 +404,19 @@ impl Cli {
 impl LangSubcommand {
     fn resolve(&self) -> LangCommand {
         match self {
-            Self::Add { targets, reinstall } => LangCommand::Add {
-                targets: targets.clone(),
+            Self::Add {
+                names,
+                paths,
+                git,
+                reinstall,
+            } => LangCommand::Add {
+                sources: names
+                    .iter()
+                    .cloned()
+                    .map(PackSource::Catalog)
+                    .chain(paths.iter().cloned().map(PackSource::Path))
+                    .chain(git.iter().cloned().map(PackSource::Git))
+                    .collect(),
                 reinstall: *reinstall,
             },
             // `--available` conflicts with `--active`, so at most one of them is not `Installed`.

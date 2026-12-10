@@ -174,6 +174,9 @@ pub enum Error {
     // ast-grep-ignore: rust-no-string-error-variant — raw CLI pack target or alias at external boundary
     UnknownPack { name: String },
 
+    #[error("`{name}` is not a pack name; to install from it, pass `{flag} {name}`")]
+    PackNameIsSource { name: String, flag: &'static str },
+
     #[error("language pack `{name}` is not installed")]
     PackNotInstalled { name: PackName },
 

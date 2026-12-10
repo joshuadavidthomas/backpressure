@@ -117,17 +117,8 @@ impl CacheMaintenanceReport {
 }
 
 /// Install a single language pack idempotently (skipping rebuild if already up to date).
-pub fn install_pack(packs_root: &Utf8Path, target: &str) -> Result<InstalledPack, Error> {
-    install_pack_with_mode(packs_root, target, ReinstallMode::IfNeeded)
-}
-
-/// Install a single language pack with an explicit [`ReinstallMode`].
-pub fn install_pack_with_mode(
-    packs_root: &Utf8Path,
-    target: &str,
-    reinstall: ReinstallMode,
-) -> Result<InstalledPack, Error> {
-    install_from_source(packs_root, resolve_target(target)?, reinstall)
+pub fn install_pack(packs_root: &Utf8Path, source: PackSource) -> Result<InstalledPack, Error> {
+    install_from_source(packs_root, source, ReinstallMode::IfNeeded)
 }
 
 fn install_from_source(
@@ -141,6 +132,11 @@ fn install_from_source(
     })?;
     let fetch_root = utf8_temp_path(&fetch_tmp)?;
 
+    // Receipts record the canonical directory so `bp lang update` works from any directory.
+    let source = match source {
+        PackSource::Path(dir) => PackSource::Path(canonicalize_dir(&dir)?),
+        source @ (PackSource::Catalog(_) | PackSource::Git(_)) => source,
+    };
     let source_dir = match &source {
         PackSource::Path(dir) => dir.clone(),
         PackSource::Git(url) => {
@@ -161,22 +157,27 @@ fn install_from_source(
 /// Install multiple language packs concurrently, collecting and sorting any per-target failures.
 pub fn install_packs_parallel(
     packs_root: &Utf8Path,
-    targets: &[String],
+    sources: &[PackSource],
     reinstall: ReinstallMode,
 ) -> Result<Vec<InstalledPack>, Error> {
-    let mut unique: Vec<String> = Vec::with_capacity(targets.len());
-    for target in targets {
-        if !unique.contains(target) {
-            unique.push(target.clone());
+    let mut unique: Vec<&PackSource> = Vec::with_capacity(sources.len());
+    for source in sources {
+        if !unique.contains(&source) {
+            unique.push(source);
         }
     }
 
     let outcomes: Vec<(String, Result<InstalledPack, Error>)> = unique
         .par_iter()
-        .map(|target| {
+        .map(|source| {
+            let label = match source {
+                PackSource::Catalog(name) => name.to_string(),
+                PackSource::Path(dir) => dir.to_string(),
+                PackSource::Git(url) => url.clone(),
+            };
             (
-                target.clone(),
-                install_pack_with_mode(packs_root, target, reinstall),
+                label,
+                install_from_source(packs_root, (*source).clone(), reinstall),
             )
         })
         .collect();
@@ -431,37 +432,12 @@ fn installed_matches_manifest(
     true
 }
 
-fn resolve_target(target: &str) -> Result<PackSource, Error> {
-    if is_git_url(target) {
-        return Ok(PackSource::Git(target.to_owned()));
-    }
-
-    let candidate = Utf8Path::new(target);
-    if candidate.exists() {
-        let canonical = std::fs::canonicalize(candidate).map_err(|err| Error::Fs {
-            path: candidate.to_owned(),
-            source: err,
-        })?;
-        let utf8 =
-            Utf8PathBuf::from_path_buf(canonical).map_err(|path| Error::NonUtf8Path { path })?;
-        return Ok(PackSource::Path(utf8));
-    }
-
-    if let Some(pack) = Catalog::embedded().find(target) {
-        return Ok(PackSource::Catalog(PackName::new(pack.name())?));
-    }
-
-    Err(Error::UnknownPack {
-        name: target.to_owned(),
-    })
-}
-
-fn is_git_url(target: &str) -> bool {
-    target.starts_with("https://")
-        || target.starts_with("http://")
-        || target.starts_with("ssh://")
-        || target.starts_with("git@")
-        || target.starts_with("file://")
+fn canonicalize_dir(dir: &Utf8Path) -> Result<Utf8PathBuf, Error> {
+    let canonical = std::fs::canonicalize(dir).map_err(|err| Error::Fs {
+        path: dir.to_owned(),
+        source: err,
+    })?;
+    Utf8PathBuf::from_path_buf(canonical).map_err(|path| Error::NonUtf8Path { path })
 }
 
 fn fetch_catalog_pack(name: &str, scratch: &Utf8Path) -> Result<Utf8PathBuf, Error> {

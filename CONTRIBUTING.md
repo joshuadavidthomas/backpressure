@@ -44,7 +44,7 @@ Every language in `bp` is a first-class pack (`pack.toml` + `.scm` query + Tree-
 Run `bp lang init ./my-lang` to scaffold a starter `pack.toml` and `my-lang.scm` (see `src/query.rs` for the full capture vocabulary and `langs/` for examples), then test it locally with:
 
 ```bash
-bp lang add ./my-lang
+bp lang add --path ./my-lang
 ```
 
 You can also point `.bp.toml` directly at a prebuilt `.dylib`/`.so` and `.scm` file without installing a pack (see `README.md`).

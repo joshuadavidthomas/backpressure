@@ -62,9 +62,9 @@ fn execute_lang_command<W: Write>(
     writer: &mut W,
 ) -> Result<(), Error> {
     match command {
-        LangCommand::Add { targets, reinstall } => {
+        LangCommand::Add { sources, reinstall } => {
             let root = packs_dir()?;
-            let installed = install_packs_parallel(&root, targets, *reinstall)?;
+            let installed = install_packs_parallel(&root, sources, *reinstall)?;
             write_pack_outcomes(writer, &installed, "Installed")
         }
         LangCommand::List { scope } => {

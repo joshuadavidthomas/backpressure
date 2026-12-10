@@ -76,7 +76,7 @@ jobs:
         env:
           BP_CACHE_DIR: ${{ runner.temp }}/bp-cache
           BP_LANGS_DIR: ${{ runner.temp }}/bp-langs
-        run: cargo run --bin bp -- lang add langs/rust langs/typescript langs/python langs/go langs/swift
+        run: cargo run --bin bp -- lang add --path langs/rust --path langs/typescript --path langs/python --path langs/go --path langs/swift
 
       - name: Install cargo-codspeed
         run: cargo install cargo-codspeed --locked

@@ -352,7 +352,7 @@ fn write_prebuilt_lua_pack(dir: &Utf8Path, name: &str, version: &str, library: &
 }
 
 #[test]
-fn update_reinstalls_catalog_pack_from_catalog_even_when_cwd_has_same_named_dir() {
+fn pack_names_ignore_same_named_cwd_dir_and_path_flag_installs_it() {
     let library = compiled_lua_library();
     let dir = tempfile::tempdir().expect("tempdir");
     let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
@@ -377,18 +377,29 @@ fn update_reinstalls_catalog_pack_from_catalog_even_when_cwd_has_same_named_dir(
             String::from_utf8_lossy(&output.stderr)
         );
     };
-    bp(&root, &["lang", "add", "lua"]);
-    bp(&work, &["lang", "update", "lua", "--reinstall"]);
-
-    let installed = list_installed_packs(&packs).expect("list packs");
-    assert_eq!(installed.len(), 1);
-    assert_eq!(installed[0].version(), "0.1.0");
-    assert_eq!(
-        installed[0].source(),
-        Some(&PackSource::Catalog(
-            PackName::new("lua").expect("pack name")
-        ))
+    let installed_lua = || {
+        let installed = list_installed_packs(&packs).expect("list packs");
+        assert_eq!(installed.len(), 1);
+        (
+            installed[0].version().to_owned(),
+            installed[0].source().cloned(),
+        )
+    };
+    let catalog_lua = (
+        "0.1.0".to_owned(),
+        Some(PackSource::Catalog(
+            PackName::new("lua").expect("pack name"),
+        )),
     );
+
+    bp(&work, &["lang", "add", "lua"]);
+    assert_eq!(installed_lua(), catalog_lua);
+    bp(&work, &["lang", "update", "lua", "--reinstall"]);
+    assert_eq!(installed_lua(), catalog_lua);
+
+    // `--path` installs the directory.
+    bp(&work, &["lang", "add", "--path", "./lua"]);
+    assert_eq!(installed_lua().0, "9.9.9-shadow");
 }
 
 #[test]
@@ -400,7 +411,7 @@ fn mixed_case_manifest_name_installs_and_updates_under_lowercase_name() {
     write_prebuilt_lua_pack(&source, "Lua", "0.1.0", &library);
     let packs = root.join("packs");
 
-    install_pack(&packs, source.as_str()).expect("install mixed-case pack");
+    install_pack(&packs, PackSource::Path(source)).expect("install mixed-case pack");
     let lua = PackName::new("lua").expect("pack name");
     let updated = update_packs(&packs, std::slice::from_ref(&lua), ReinstallMode::IfNeeded)
         .expect("update by lowercase name");

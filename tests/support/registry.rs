@@ -8,6 +8,7 @@ use backpressure::lang::LanguageRegistry;
 use backpressure::pack::Catalog;
 use backpressure::pack::CatalogPack;
 use backpressure::pack::PACKS_DIR_ENV;
+use backpressure::pack::PackSource;
 use backpressure::pack::install::ReinstallMode;
 use backpressure::pack::install::install_packs_parallel;
 use backpressure::pack::load_pack_dir;
@@ -33,12 +34,12 @@ pub fn test_packs_root() -> Utf8PathBuf {
 pub fn pack_registry(pack_names: &[&str]) -> Result<LanguageRegistry, Error> {
     let packs_root = test_packs_root();
     let repo_langs = Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("langs");
-    let targets: Vec<String> = pack_names
+    let sources: Vec<PackSource> = pack_names
         .iter()
-        .map(|name| repo_langs.join(name).into_string())
+        .map(|name| PackSource::Path(repo_langs.join(name)))
         .collect();
 
-    let installed = install_packs_parallel(&packs_root, &targets, ReinstallMode::IfNeeded)?;
+    let installed = install_packs_parallel(&packs_root, &sources, ReinstallMode::IfNeeded)?;
 
     let mut registry = LanguageRegistry::new();
     for pack in &installed {

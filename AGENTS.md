@@ -6,7 +6,7 @@ Rust Edition 2024 CLI providing Tree-sitter-backed, language-agnostic code quali
 
 - `just check` — format check, strict Clippy (`-D warnings`), and tests.
 - `just lint` — run all `prek` repository hooks.
-- `just bp [args]` — run `bp` on this repo itself (`bp lang add ./langs/rust` installs the Rust pack locally).
+- `just bp [args]` — run `bp` on this repo itself (`bp lang add --path langs/rust` installs the Rust pack from this checkout).
 
 ## Architecture
 

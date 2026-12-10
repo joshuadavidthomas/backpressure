@@ -34,7 +34,7 @@ check:
 # Regenerate README sample output with cog (`just cog --check` verifies it)
 cog *ARGS:
     cargo build -q
-    BP_LANGS_DIR="${BP_LANGS_DIR:-target/test-langs}" cargo run -q -- lang add langs/go langs/python langs/rust langs/swift langs/typescript > /dev/null
+    BP_LANGS_DIR="${BP_LANGS_DIR:-target/test-langs}" cargo run -q -- lang add --path langs/go --path langs/python --path langs/rust --path langs/swift --path langs/typescript > /dev/null
     uvx --from cogapp==3.6.1 cog {{ if ARGS == "" { "-r" } else { ARGS } }} README.md
 
 # Run the bp CLI

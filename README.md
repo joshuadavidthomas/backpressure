@@ -206,14 +206,14 @@ All 24 official packs live under [langs/](langs/) and are indexed in [langs/cata
 
 ### Managing packs
 
-Install official packs by name, local pack directories by path, or third-party packs by git URL. Multiple targets install in parallel and skip rebuilding when the installed receipt already matches the manifest:
+Install official packs by name, a local pack directory with `--path`, or a third-party pack from a git repository with `--git`. Multiple packs install in parallel and skip rebuilding when the installed receipt already matches the manifest:
 
 ```sh
 bp lang list --available
 bp lang add rust typescript python
-bp lang add ./langs/rust
+bp lang add --path ./langs/rust
 bp lang add --reinstall rust
-bp lang add https://github.com/user/bp-pack-example
+bp lang add --git https://github.com/user/bp-pack-example
 
 bp lang list
 bp lang update
@@ -228,10 +228,10 @@ To create your own pack, scaffold a starter `pack.toml` and `.scm` query, edit t
 
 ```sh
 bp lang init ./my-lang
-bp lang add ./my-lang
+bp lang add --path ./my-lang
 ```
 
-See [src/query.rs](src/query.rs) for the capture vocabulary (`@function`, `@branch`, `@branch.elif`, `@loop`, `@switch`, `@logical`, `@exit`, and more) and [langs/exact/](langs/exact/) for a pack containing two languages (`contract.scm` and `forma.scm`). You can share a custom pack from any git repository and install it with `bp lang add <git-url>` without adding it to the official catalog.
+See [src/query.rs](src/query.rs) for the capture vocabulary (`@function`, `@branch`, `@branch.elif`, `@loop`, `@switch`, `@logical`, `@exit`, and more) and [langs/exact/](langs/exact/) for a pack containing two languages (`contract.scm` and `forma.scm`). You can share a custom pack from any git repository and install it with `bp lang add --git <url>` without adding it to the official catalog.
 
 To submit a pack to the official catalog, open a pull request adding `langs/<name>/pack.toml` (pinned to a tag or commit SHA with committed `src/parser.c`), `langs/<name>/<name>.scm`, and an entry in [langs/catalog.toml](langs/catalog.toml), then run `just check` to compile and validate all catalog packs. See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup and conventions.
 
