@@ -25,12 +25,37 @@ pub const DEFAULT_MIN_LINES: usize = 4;
 /// Default minimum number of occurrences required to form a duplicate cluster.
 pub const DEFAULT_MIN_OCCURRENCES: usize = 2;
 
+/// How Tree-sitter leaf tokens are hashed during duplication extraction.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TokenNormalization {
+    /// Type-1 clones: exact leaf text + Tree-sitter node kind (ignoring comments and whitespace).
+    #[default]
+    Exact,
+    /// Type-2 clones: normalize identifiers (`$IDENT`) and literals (`$STR`, `$NUM`, `$CHAR`).
+    Normalized,
+}
+
+/// Sort key for duplicate clusters in `bp report --duplicates`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DuplicateSort {
+    /// Highest total duplicated tokens `(occurrences - 1) * tokens` first.
+    #[default]
+    Impact,
+    /// Largest token sequence per occurrence first.
+    Tokens,
+    /// Longest line span per occurrence first.
+    Lines,
+    /// Most occurrences in the cluster first.
+    Count,
+}
+
 /// Tuning knobs for token-stream duplication detection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DuplicationConfig {
     tokens: usize,
     lines: usize,
     occurrences: usize,
+    normalization: TokenNormalization,
 }
 
 /// Whether per-file token extraction and cross-file duplication detection run during a scan.
@@ -52,6 +77,7 @@ impl Default for DuplicationConfig {
             tokens: DEFAULT_MIN_TOKENS,
             lines: DEFAULT_MIN_LINES,
             occurrences: DEFAULT_MIN_OCCURRENCES,
+            normalization: TokenNormalization::Exact,
         }
     }
 }
@@ -63,6 +89,7 @@ impl DuplicationConfig {
             tokens: min_tokens,
             lines: min_lines,
             occurrences: DEFAULT_MIN_OCCURRENCES,
+            normalization: TokenNormalization::Exact,
         }
     }
 
@@ -85,6 +112,12 @@ impl DuplicationConfig {
     }
 
     #[must_use]
+    pub const fn with_normalization(mut self, normalization: TokenNormalization) -> Self {
+        self.normalization = normalization;
+        self
+    }
+
+    #[must_use]
     pub const fn min_tokens(&self) -> usize {
         self.tokens
     }
@@ -97,6 +130,11 @@ impl DuplicationConfig {
     #[must_use]
     pub const fn min_occurrences(&self) -> usize {
         self.occurrences
+    }
+
+    #[must_use]
+    pub const fn normalization(&self) -> TokenNormalization {
+        self.normalization
     }
 }
 
@@ -157,6 +195,8 @@ pub struct DuplicateOccurrence {
     file: Arc<Utf8Path>,
     start_line: usize,
     end_line: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    function: Option<String>,
 }
 
 impl DuplicateOccurrence {
@@ -178,6 +218,15 @@ impl DuplicateOccurrence {
     #[must_use]
     pub const fn lines(&self) -> usize {
         self.end_line.saturating_sub(self.start_line) + 1
+    }
+
+    #[must_use]
+    pub fn function(&self) -> Option<&str> {
+        self.function.as_deref()
+    }
+
+    pub(crate) fn set_function(&mut self, function: Option<String>) {
+        self.function = function;
     }
 }
 
@@ -234,12 +283,34 @@ impl DuplicateCluster {
     /// Compare two clusters descending by impact (`duplicated_tokens`), breaking ties deterministically.
     #[must_use]
     pub fn cmp_by_impact_desc(&self, other: &Self) -> Ordering {
-        other
-            .duplicated_tokens
-            .cmp(&self.duplicated_tokens)
+        self.cmp_by_desc(other, DuplicateSort::Impact)
+    }
+
+    /// Compare two clusters descending by `sort`, breaking ties deterministically.
+    #[must_use]
+    pub fn cmp_by_desc(&self, other: &Self, sort: DuplicateSort) -> Ordering {
+        let primary = match sort {
+            DuplicateSort::Impact => other.duplicated_tokens.cmp(&self.duplicated_tokens),
+            DuplicateSort::Tokens => other.tokens.cmp(&self.tokens),
+            DuplicateSort::Lines => other.lines.cmp(&self.lines),
+            DuplicateSort::Count => other.occurrences.len().cmp(&self.occurrences.len()),
+        };
+        primary
+            .then_with(|| other.duplicated_tokens.cmp(&self.duplicated_tokens))
             .then_with(|| other.tokens.cmp(&self.tokens))
             .then_with(|| other.occurrences.len().cmp(&self.occurrences.len()))
+            .then_with(|| other.lines.cmp(&self.lines))
             .then_with(|| first_site_key(self).cmp(&first_site_key(other)))
+    }
+
+    pub(crate) fn attach_functions(
+        &mut self,
+        resolve: &mut impl FnMut(&Utf8Path, usize) -> Option<String>,
+    ) {
+        for occ in &mut self.occurrences {
+            let func = resolve(occ.file(), occ.start_line());
+            occ.set_function(func);
+        }
     }
 }
 
@@ -284,6 +355,23 @@ impl DuplicationReport {
     pub fn duplicated_lines_by_file(&self) -> FxHashMap<&Utf8Path, usize> {
         unique_duplicated_lines_by_file(&self.clusters)
     }
+
+    /// Return clusters sorted descending by `sort`.
+    #[must_use]
+    pub fn sorted_clusters(&self, sort: DuplicateSort) -> Vec<&DuplicateCluster> {
+        let mut list: Vec<&DuplicateCluster> = self.clusters.iter().collect();
+        list.sort_by(|a, b| a.cmp_by_desc(b, sort));
+        list
+    }
+
+    pub(crate) fn attach_functions(
+        &mut self,
+        mut resolve: impl FnMut(&Utf8Path, usize) -> Option<String>,
+    ) {
+        for cluster in &mut self.clusters {
+            cluster.attach_functions(&mut resolve);
+        }
+    }
 }
 
 /// Extract non-whitespace, non-comment leaf tokens from `tree` in source order.
@@ -291,7 +379,29 @@ impl DuplicationReport {
 /// Uses an iterative `TreeCursor` walk so deeply nested or adversarial inputs never overflow
 /// the call stack.
 #[must_use]
-pub fn extract_tokens(tree: &Tree, source: &[u8], index: &QueryIndex) -> Vec<SourceToken> {
+pub fn extract_tokens(
+    tree: &Tree,
+    source: &[u8],
+    index: &QueryIndex,
+    normalization: TokenNormalization,
+) -> Vec<SourceToken> {
+    match normalization {
+        TokenNormalization::Exact => extract_tokens_with(tree, source, index, push_leaf_token),
+        TokenNormalization::Normalized => {
+            extract_tokens_with(tree, source, index, push_leaf_token_normalized)
+        }
+    }
+}
+
+fn extract_tokens_with<F>(
+    tree: &Tree,
+    source: &[u8],
+    index: &QueryIndex,
+    push_leaf: F,
+) -> Vec<SourceToken>
+where
+    F: Fn(&mut Vec<SourceToken>, tree_sitter::Node<'_>, &[u8]),
+{
     let mut tokens = Vec::with_capacity(source.len() / 4);
     let mut cursor = tree.walk();
 
@@ -304,7 +414,7 @@ pub fn extract_tokens(tree: &Tree, source: &[u8], index: &QueryIndex) -> Vec<Sou
         }
 
         if !skip {
-            push_leaf_token(&mut tokens, node, source);
+            push_leaf(&mut tokens, node, source);
         }
 
         while !cursor.goto_next_sibling() {
@@ -315,32 +425,142 @@ pub fn extract_tokens(tree: &Tree, source: &[u8], index: &QueryIndex) -> Vec<Sou
     }
 }
 
-fn push_leaf_token(tokens: &mut Vec<SourceToken>, node: tree_sitter::Node<'_>, source: &[u8]) {
-    let Some(bytes) = source.get(node.start_byte()..node.end_byte()) else {
-        return;
-    };
-    let Some(&first) = bytes.first() else {
-        return;
-    };
-    if first.is_ascii_whitespace() && bytes.iter().all(u8::is_ascii_whitespace) {
-        return;
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NormalizedTokenKind {
+    Verbatim,
+    Identifier,
+    StringLiteral,
+    NumberLiteral,
+    CharLiteral,
+}
 
+const NORMALIZED_IDENT_HASH: u64 = hash_canonical_tag(b"\0$IDENT");
+const NORMALIZED_STR_HASH: u64 = hash_canonical_tag(b"\0$STR");
+const NORMALIZED_NUM_HASH: u64 = hash_canonical_tag(b"\0$NUM");
+const NORMALIZED_CHAR_HASH: u64 = hash_canonical_tag(b"\0$CHAR");
+
+const fn hash_canonical_tag(tag: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut i = 0;
+    while i < tag.len() {
+        h ^= tag[i] as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+        i += 1;
+    }
+    fmix64(h)
+}
+
+fn classify_normalized_kind(kind: &str) -> NormalizedTokenKind {
+    if kind == "identifier"
+        || kind.ends_with("_identifier")
+        || matches!(kind, "variable_name" | "label" | "constant")
+    {
+        return NormalizedTokenKind::Identifier;
+    }
+    if kind.starts_with("string")
+        || kind.starts_with("raw_string")
+        || kind.starts_with("template_string")
+        || kind.starts_with("interpreted_string")
+        || matches!(
+            kind,
+            "byte_string_literal" | "c_string_literal" | "verbatim_string_literal"
+        )
+    {
+        return NormalizedTokenKind::StringLiteral;
+    }
+    if kind == "number"
+        || kind.starts_with("integer")
+        || kind.starts_with("float")
+        || kind.ends_with("_integer_literal")
+        || kind.ends_with("_floating_point_literal")
+        || matches!(
+            kind,
+            "number_literal"
+                | "int_literal"
+                | "numeric_literal"
+                | "real_literal"
+                | "imaginary_literal"
+        )
+    {
+        return NormalizedTokenKind::NumberLiteral;
+    }
+    if kind.starts_with("char") || kind.starts_with("rune") {
+        return NormalizedTokenKind::CharLiteral;
+    }
+    NormalizedTokenKind::Verbatim
+}
+
+#[inline]
+fn leaf_bytes<'a>(node: tree_sitter::Node<'_>, source: &'a [u8]) -> Option<&'a [u8]> {
+    let bytes = source.get(node.start_byte()..node.end_byte())?;
+    let &first = bytes.first()?;
+    if first.is_ascii_whitespace() && bytes.iter().all(u8::is_ascii_whitespace) {
+        return None;
+    }
+    Some(bytes)
+}
+
+#[inline]
+fn hash_verbatim_bytes(kind_id: u16, bytes: &[u8]) -> (u64, u32) {
     let mut newlines = 0u32;
-    let mut h: u64 =
-        (0xcbf2_9ce4_8422_2325 ^ u64::from(node.kind_id())).wrapping_mul(0x0100_0000_01b3);
+    let mut h: u64 = (0xcbf2_9ce4_8422_2325 ^ u64::from(kind_id)).wrapping_mul(0x0100_0000_01b3);
     for &byte in bytes {
         newlines += u32::from(byte == b'\n');
         h ^= u64::from(byte);
         h = h.wrapping_mul(0x0100_0000_01b3);
     }
+    (fmix64(h), newlines)
+}
+
+fn push_leaf_token_normalized(
+    tokens: &mut Vec<SourceToken>,
+    node: tree_sitter::Node<'_>,
+    source: &[u8],
+) {
+    let Some(bytes) = leaf_bytes(node, source) else {
+        return;
+    };
+
+    let kind = if node.is_named() {
+        classify_normalized_kind(node.kind())
+    } else {
+        NormalizedTokenKind::Verbatim
+    };
+
+    let (hash, newlines) = match kind {
+        NormalizedTokenKind::Identifier => (NORMALIZED_IDENT_HASH, count_newlines(bytes)),
+        NormalizedTokenKind::StringLiteral => (NORMALIZED_STR_HASH, count_newlines(bytes)),
+        NormalizedTokenKind::NumberLiteral => (NORMALIZED_NUM_HASH, count_newlines(bytes)),
+        NormalizedTokenKind::CharLiteral => (NORMALIZED_CHAR_HASH, count_newlines(bytes)),
+        NormalizedTokenKind::Verbatim => hash_verbatim_bytes(node.kind_id(), bytes),
+    };
 
     let start_line = clamp_line(node.start_position().row.saturating_add(1));
-    let end_line = start_line.saturating_add(newlines);
     tokens.push(SourceToken {
-        hash: fmix64(h),
+        hash,
         start_line,
-        end_line,
+        end_line: start_line.saturating_add(newlines),
+    });
+}
+
+fn count_newlines(bytes: &[u8]) -> u32 {
+    let mut newlines = 0u32;
+    for &byte in bytes {
+        newlines += u32::from(byte == b'\n');
+    }
+    newlines
+}
+
+fn push_leaf_token(tokens: &mut Vec<SourceToken>, node: tree_sitter::Node<'_>, source: &[u8]) {
+    let Some(bytes) = leaf_bytes(node, source) else {
+        return;
+    };
+    let (hash, newlines) = hash_verbatim_bytes(node.kind_id(), bytes);
+    let start_line = clamp_line(node.start_position().row.saturating_add(1));
+    tokens.push(SourceToken {
+        hash,
+        start_line,
+        end_line: start_line.saturating_add(newlines),
     });
 }
 
@@ -377,6 +597,7 @@ pub fn detect_duplicates(
         tokens: config.tokens.max(1),
         lines: config.lines.max(1),
         occurrences: config.occurrences.max(2),
+        normalization: config.normalization,
     };
 
     let mut by_language: BTreeMap<&str, Vec<FileTokenInput<'_>>> = BTreeMap::new();
@@ -853,21 +1074,37 @@ fn try_accept_candidate(
         return;
     }
 
+    let mut effective_len = len;
     scratch.positions.sort_unstable();
     filter_non_overlapping(
         &scratch.positions,
-        len,
+        effective_len,
         layout,
         config.lines,
         &mut scratch.kept,
     );
+    if scratch.kept.len() < config.occurrences
+        && let (Some(&first), Some(&last)) = (scratch.positions.first(), scratch.positions.last())
+    {
+        let max_disjoint = (last - first) / config.occurrences.saturating_sub(1).max(1);
+        if max_disjoint >= config.tokens && max_disjoint < effective_len {
+            effective_len = max_disjoint;
+            filter_non_overlapping(
+                &scratch.positions,
+                effective_len,
+                layout,
+                config.lines,
+                &mut scratch.kept,
+            );
+        }
+    }
     if scratch.kept.len() < config.occurrences {
         return;
     }
 
     if !select_cluster_occurrences(
         &mut scratch.kept,
-        len,
+        effective_len,
         &state.bit,
         config,
         &mut scratch.covered,
@@ -875,7 +1112,13 @@ fn try_accept_candidate(
         return;
     }
 
-    let cluster = accept_cluster(&scratch.kept, len, layout, state, &mut scratch.hashes);
+    let cluster = accept_cluster(
+        &scratch.kept,
+        effective_len,
+        layout,
+        state,
+        &mut scratch.hashes,
+    );
     out.push(cluster);
 }
 
@@ -1006,6 +1249,7 @@ fn accept_cluster(
             file: Arc::clone(file.path),
             start_line: first_tok.start_line as usize,
             end_line: last_tok.end_line as usize,
+            function: None,
         });
     }
 

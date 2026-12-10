@@ -4,18 +4,27 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::LazyLock;
 
+use backpressure::cli::Cli;
+use backpressure::cli::CommandMode;
 use backpressure::config::load_config;
 use backpressure::diff::analyze_diff;
+use backpressure::dupes::DuplicateSort;
 use backpressure::dupes::DuplicationConfig;
+use backpressure::dupes::DuplicationMode;
+use backpressure::dupes::TokenNormalization;
 use backpressure::error::Error;
 use backpressure::lang::LanguageRegistry;
 use backpressure::lang::LanguageSlug;
 use backpressure::metrics::MetricKind;
 use backpressure::metrics::RepoReport;
+use backpressure::metrics::TokenExtraction;
+use backpressure::metrics::analyze_bytes_with_tokens;
 use backpressure::metrics::analyze_source;
 use backpressure::report::ColorPreference;
+use backpressure::report::DuplicateLayout;
 use backpressure::report::OutputFormat;
 use backpressure::report::RenderOptions;
+use backpressure::report::SnippetMode;
 use backpressure::report::ViewMode;
 use backpressure::report::render;
 use backpressure::report::render_diff;
@@ -23,6 +32,7 @@ use backpressure::walk::WalkOptions;
 use backpressure::walk::analyze_paths;
 use camino::Utf8Path;
 use camino::Utf8PathBuf;
+use clap::Parser;
 
 #[path = "support/registry.rs"]
 mod support;
@@ -687,4 +697,706 @@ def shifted_b(other_b):
         report.duplication().clusters()
     );
     assert_eq!(report.duplication().clusters()[0].occurrences().len(), 8);
+}
+
+#[expect(clippy::expect_used, reason = "Integration test helper")]
+fn render_to_string(report: &RepoReport, options: RenderOptions) -> String {
+    let mut buf = Vec::new();
+    render(report, options, &mut buf).expect("render should succeed");
+    String::from_utf8(buf).expect("valid utf8")
+}
+
+#[test]
+fn enclosing_function_attribution_picks_innermost_and_omits_module_level() {
+    let spec = registry()
+        .get(&LanguageSlug::new("python"))
+        .expect("python");
+
+    let shared_body = "\
+    user_profile = getattr(request.user, 'profile', None)
+    client_id = getattr(user_profile, 'client_id', None)
+    with propmix_call_context(
+        source=PropMixCallSource.INTERACTIVE,
+        client_id=str(client_id) if client_id else None,
+    ):
+        dispatch_payload(client_id)";
+
+    let nested_source = format!(
+        "def outer_handler(request):\n\
+         \x20   def inner_helper(request):\n\
+         {}\n\
+         \x20   return inner_helper(request)\n\n\
+         def direct_post(request):\n\
+         {shared_body}\n",
+        shared_body
+            .lines()
+            .map(|line| format!("    {line}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+
+    let module_source = "\
+CONFIG_A = build_registry(
+    source=PropMixCallSource.INTERACTIVE,
+    timeout=30,
+    retries=3,
+    backoff=1.5,
+    strict=True,
+)
+
+CONFIG_B = build_registry(
+    source=PropMixCallSource.INTERACTIVE,
+    timeout=30,
+    retries=3,
+    backoff=1.5,
+    strict=True,
+)
+";
+
+    let fn_file = analyze_source(Utf8Path::new("views.py"), spec, &nested_source).expect("views");
+    let mod_file =
+        analyze_source(Utf8Path::new("settings.py"), spec, module_source).expect("settings");
+    let report = RepoReport::from_files_with_duplication(
+        vec![fn_file, mod_file],
+        DuplicationConfig::new(25, 4),
+    );
+
+    let fn_cluster = report
+        .duplication()
+        .clusters()
+        .iter()
+        .find(|c| c.occurrences().iter().all(|o| o.file() == "views.py"))
+        .expect("views.py cluster");
+    let attributed: Vec<Option<&str>> = fn_cluster
+        .occurrences()
+        .iter()
+        .map(|o| o.function())
+        .collect();
+    assert_eq!(attributed, vec![Some("inner_helper"), Some("direct_post")]);
+
+    let mod_cluster = report
+        .duplication()
+        .clusters()
+        .iter()
+        .find(|c| c.occurrences().iter().all(|o| o.file() == "settings.py"))
+        .expect("settings.py cluster");
+    assert!(
+        mod_cluster
+            .occurrences()
+            .iter()
+            .all(|o| o.function().is_none())
+    );
+
+    let dupes_opts =
+        |fmt| RenderOptions::new(ViewMode::Duplicates, fmt, MetricKind::Cognitive, None);
+    let text = render_to_string(&report, dupes_opts(OutputFormat::Text));
+    assert!(text.contains("  (inner_helper)"));
+    assert!(text.contains("  (direct_post)"));
+    for line in text.lines().filter(|l| l.contains("settings.py:")) {
+        assert!(!line.contains('('), "module-level line had parens: {line}");
+    }
+
+    let json: serde_json::Value =
+        serde_json::from_str(&render_to_string(&report, dupes_opts(OutputFormat::Json)))
+            .expect("valid json");
+    let clusters_json = json["duplicates"].as_array().expect("duplicates array");
+    let mod_json = clusters_json
+        .iter()
+        .find(|c| c["occurrences"][0]["file"] == "settings.py")
+        .expect("settings cluster json");
+    assert!(mod_json["occurrences"][0].get("function").is_none());
+    let fn_json = clusters_json
+        .iter()
+        .find(|c| c["occurrences"][0]["file"] == "views.py")
+        .expect("views cluster json");
+    assert_eq!(fn_json["occurrences"][0]["function"], "inner_helper");
+    assert_eq!(fn_json["occurrences"][1]["function"], "direct_post");
+}
+
+#[test]
+fn snippet_preview_caps_long_blocks_at_three_lines() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+    write_propmix_fixture_tree(&root);
+
+    let report =
+        analyze_paths(&[root], registry(), &WalkOptions::new(HashSet::new())).expect("analyze");
+
+    let base_opts = RenderOptions::new(
+        ViewMode::Duplicates,
+        OutputFormat::Text,
+        MetricKind::Cognitive,
+        None,
+    );
+    let hidden = render_to_string(&report, base_opts.with_snippet(SnippetMode::Hidden));
+    assert!(!hidden.contains("      | "));
+
+    let preview = render_to_string(&report, base_opts.with_snippet(SnippetMode::Preview));
+    let snippet_lines: Vec<&str> = preview
+        .lines()
+        .filter(|line| line.starts_with("      | "))
+        .collect();
+    assert_eq!(
+        snippet_lines,
+        vec![
+            "      | def api_fetch(request):",
+            "      | user_profile = getattr(request.user, 'profile', None)",
+            "      | client_id = getattr(user_profile, 'client_id', None)",
+            "      | ...",
+        ]
+    );
+}
+
+#[test]
+fn snippet_preview_omits_ellipsis_for_short_blocks_and_skips_missing_files() {
+    let short_dir = tempfile::tempdir().expect("short tempdir");
+    let short_root = Utf8PathBuf::from_path_buf(short_dir.path().to_path_buf()).expect("utf8");
+    let short_src = "\
+def one(req, cfg):
+    tag_one = 101
+    alpha = compute_primary(req.user, cfg.env, cfg.region, cfg.timeout)
+
+    beta = compute_secondary(alpha, req.headers, cfg.retries, cfg.strict)
+    gamma = finalize_response(alpha, beta, req.trace_id)
+    yield gamma
+
+def two(req, cfg):
+    tag_two = 202
+    alpha = compute_primary(req.user, cfg.env, cfg.region, cfg.timeout)
+
+    beta = compute_secondary(alpha, req.headers, cfg.retries, cfg.strict)
+    gamma = finalize_response(alpha, beta, req.trace_id)
+    return gamma
+";
+    std::fs::write(short_root.join("short.py"), short_src).expect("write short.py");
+    let short_report = analyze_paths(
+        &[short_root],
+        registry(),
+        &WalkOptions::new(HashSet::new()).with_duplication(DuplicationConfig::new(25, 4)),
+    )
+    .expect("analyze short");
+
+    let preview_opts = RenderOptions::new(
+        ViewMode::Duplicates,
+        OutputFormat::Text,
+        MetricKind::Cognitive,
+        None,
+    )
+    .with_snippet(SnippetMode::Preview);
+    let short_text = render_to_string(&short_report, preview_opts);
+    let short_snippet_lines: Vec<&str> = short_text
+        .lines()
+        .filter(|line| line.starts_with("      | "))
+        .collect();
+    assert_eq!(short_snippet_lines.len(), 3);
+    assert!(!short_text.contains("| ..."));
+
+    // In-memory report whose paths do not exist on disk must gracefully skip snippets.
+    let spec = registry()
+        .get(&LanguageSlug::new("python"))
+        .expect("python");
+    let mem_file =
+        analyze_source(Utf8Path::new("nonexistent/virtual.py"), spec, short_src).expect("parse");
+    let mem_report =
+        RepoReport::from_files_with_duplication(vec![mem_file], DuplicationConfig::new(25, 4));
+    let mem_text = render_to_string(&mem_report, preview_opts);
+    assert!(mem_text.contains("nonexistent/virtual.py:"));
+    assert!(!mem_text.contains("      | "));
+}
+
+#[test]
+fn diff_attaches_functions_for_untouched_files_and_renders_snippets() {
+    let dir = init_git_repo();
+    let root = dir.path();
+
+    let shared_block = r"    user_profile = getattr(request.user, 'profile', None)
+    client_id = getattr(user_profile, 'client_id', None)
+    with propmix_call_context(
+        source=PropMixCallSource.INTERACTIVE,
+        client_id=str(client_id) if client_id else None,
+    ):";
+
+    std::fs::write(
+        root.join("untouched.py"),
+        format!(
+            "def existing_view(request, existing_flag):\n    kind = 101\n{shared_block}\n        yield load_existing(existing_flag)\n"
+        ),
+    )
+    .expect("write untouched.py");
+    git(root, &["add", "untouched.py"]);
+    git(root, &["commit", "-m", "initial"]);
+
+    std::fs::write(
+        root.join("added.py"),
+        format!(
+            "def added_view(request, added_flag):\n    kind = 202\n{shared_block}\n        return load_added(added_flag)\n"
+        ),
+    )
+    .expect("write added.py");
+
+    let root_utf8 = Utf8PathBuf::from_path_buf(root.to_path_buf()).expect("utf8");
+    let diff = analyze_diff(
+        &[root_utf8],
+        "HEAD",
+        registry(),
+        &WalkOptions::new(HashSet::new()),
+    )
+    .expect("diff");
+    assert_eq!(diff.duplicates().len(), 1);
+    let funcs: Vec<Option<&str>> = diff.duplicates()[0]
+        .occurrences()
+        .iter()
+        .map(|o| o.function())
+        .collect();
+    assert_eq!(funcs, vec![Some("added_view"), Some("existing_view")]);
+
+    let mut out = Vec::new();
+    render_diff(
+        &diff,
+        RenderOptions::new(
+            ViewMode::Overview,
+            OutputFormat::Text,
+            MetricKind::Cognitive,
+            None,
+        )
+        .with_snippet(SnippetMode::Preview),
+        &mut out,
+    )
+    .expect("render diff preview");
+    let text = String::from_utf8(out).expect("utf8");
+    assert!(text.contains("      | user_profile = getattr(request.user, 'profile', None)"));
+    assert!(text.contains("      | ..."));
+    assert!(text.contains("added.py:3-8  (added_view)"));
+    assert!(text.contains("untouched.py:3-8  (existing_view)"));
+}
+
+#[test]
+fn duplicate_sort_orders_by_impact_tokens_lines_and_count() {
+    let spec = registry()
+        .get(&LanguageSlug::new("python"))
+        .expect("python");
+
+    // Four distinct clusters with different winners across all four sort modes:
+    // - tokens_win:  2x, ~74 tokens,  5 lines  (highest `tokens`)
+    // - impact_win:  4x, ~48 tokens,  6 lines  (highest `impact`)
+    // - lines_win:   2x, ~40 tokens, 12 lines  (highest `lines`)
+    // - count_win:   5x, ~30 tokens,  4 lines  (highest `count`)
+    let tokens_block = "\
+    tok_a = call_alpha(p1, p2, p3, p4, p5, p6, p7, p8)
+    tok_b = call_beta(tok_a, q1, q2, q3, q4, q5, q6, q7)
+    tok_c = call_gamma(tok_a, tok_b, r1, r2, r3, r4, r5)
+    tok_d = call_delta(tok_b, tok_c, s1, s2, s3, s4)
+    return combine_tokens_winner(tok_a, tok_b, tok_c, tok_d)";
+
+    let impact_block = "\
+    imp_a = load_impact_one(x1, x2, x3, x4)
+    imp_b = load_impact_two(imp_a, y1, y2, y3)
+    imp_c = load_impact_three(imp_b, z1, z2)
+    imp_d = load_impact_four(imp_c, w1, w2)
+    imp_e = load_impact_five(imp_d, v1, v2)
+    return finalize_impact_winner(imp_e, imp_a)";
+
+    let lines_block = "\
+    ln_01 = step_one(a)
+    ln_02 = step_two(ln_01)
+    ln_03 = step_three(ln_02)
+    ln_04 = step_four(ln_03)
+    ln_05 = step_five(ln_04)
+    ln_06 = step_six(ln_05)
+    ln_07 = step_seven(ln_06)
+    ln_08 = step_eight(ln_07)
+    ln_09 = step_nine(ln_08)
+    ln_10 = step_ten(ln_09)
+    ln_11 = step_eleven(ln_10)
+    return step_twelve(ln_11)";
+
+    let count_block = "\
+    cnt_a = fetch_count_one(u1, u2, u3)
+    cnt_b = fetch_count_two(cnt_a, u4, u5)
+    cnt_c = fetch_count_three(cnt_b, u6)
+    return finalize_count_winner(cnt_c)";
+
+    let mut tokens_src = String::new();
+    for i in 0..2 {
+        writeln!(tokens_src, "def tok_fn_{i}():\n{tokens_block}\n").expect("write");
+    }
+    let mut impact_src = String::new();
+    for i in 0..4 {
+        writeln!(impact_src, "def imp_fn_{i}():\n{impact_block}\n").expect("write");
+    }
+    let mut lines_src = String::new();
+    for i in 0..2 {
+        writeln!(lines_src, "def line_fn_{i}():\n{lines_block}\n").expect("write");
+    }
+    let mut count_src = String::new();
+    for i in 0..5 {
+        writeln!(count_src, "def cnt_fn_{i}():\n{count_block}\n").expect("write");
+    }
+
+    let report = RepoReport::from_files_with_duplication(
+        vec![
+            analyze_source(Utf8Path::new("tokens.py"), spec, &tokens_src).expect("tokens"),
+            analyze_source(Utf8Path::new("impact.py"), spec, &impact_src).expect("impact"),
+            analyze_source(Utf8Path::new("lines.py"), spec, &lines_src).expect("lines"),
+            analyze_source(Utf8Path::new("count.py"), spec, &count_src).expect("count"),
+        ],
+        DuplicationConfig::new(20, 4),
+    );
+    assert_eq!(report.duplication().clusters_count(), 4);
+
+    let first_file_for = |sort: DuplicateSort| -> String {
+        let json_raw = render_to_string(
+            &report,
+            RenderOptions::new(
+                ViewMode::Duplicates,
+                OutputFormat::Json,
+                MetricKind::Cognitive,
+                Some(1),
+            )
+            .with_duplicate_sort(sort),
+        );
+        let json: serde_json::Value = serde_json::from_str(&json_raw).expect("valid json");
+        json["duplicates"][0]["occurrences"][0]["file"]
+            .as_str()
+            .expect("file string")
+            .to_owned()
+    };
+
+    assert_eq!(first_file_for(DuplicateSort::Impact), "impact.py");
+    assert_eq!(first_file_for(DuplicateSort::Tokens), "tokens.py");
+    assert_eq!(first_file_for(DuplicateSort::Lines), "lines.py");
+    assert_eq!(first_file_for(DuplicateSort::Count), "count.py");
+}
+
+#[test]
+fn cli_enforces_duplicate_flag_requirements() {
+    assert!(Cli::try_parse_from(["bp", "report"]).is_ok());
+    assert!(Cli::try_parse_from(["bp", "report", "--files"]).is_ok());
+    assert!(Cli::try_parse_from(["bp", "report", "--dupe-sort", "lines"]).is_err());
+    assert!(Cli::try_parse_from(["bp", "report", "--by-file"]).is_err());
+    assert!(
+        Cli::try_parse_from([
+            "bp",
+            "report",
+            "--duplicates",
+            "--dupe-sort",
+            "lines",
+            "--by-file",
+            "--snippet",
+            "--normalized"
+        ])
+        .is_ok()
+    );
+    assert!(Cli::try_parse_from(["bp", "diff", "--snippet", "--normalized"]).is_ok());
+}
+
+#[test]
+fn by_file_rollup_counts_distinct_clusters_and_honors_top_and_json() {
+    let spec = registry()
+        .get(&LanguageSlug::new("python"))
+        .expect("python");
+
+    let block_one = "\
+    alpha_1 = load_primary_data(request.user, request.tenant, config.mode)
+    alpha_2 = normalize_primary(alpha_1, config.strict, config.region)
+    alpha_3 = validate_primary(alpha_2, config.timeout, config.retries)
+    alpha_out = persist_primary(alpha_1, alpha_2, alpha_3)";
+
+    let block_two = "\
+    beta_1 = build_audit_record(actor.id, actor.role, target.kind, target.id)
+    beta_2 = sign_audit_record(beta_1, signer.key, signer.version)
+    beta_3 = enqueue_audit_record(beta_2, queue.name, queue.priority)
+    beta_out = confirm_audit_record(beta_1, beta_2, beta_3)";
+
+    // `heavy.py` has 2 occurrences of block_one (1 cluster) + 1 occurrence of block_two (2nd cluster) = 12 duped lines, 2 clusters.
+    let heavy_src = format!(
+        "def h1(p1):\n    s1 = 101\n{block_one}\n    yield alpha_out\n\ndef h2(p2):\n    s2 = 202\n{block_one}\n    return alpha_out\n\ndef h3(p3):\n    s3 = 303\n{block_two}\n    yield beta_out\n"
+    );
+    // `light.py` has 1 occurrence of block_two = 4 duped lines, 1 cluster.
+    let light_src = format!(
+        "def l1(p4):\n    s4 = 404\n{block_two}\n    return beta_out\n\ndef unique(p5):\n    return p5 * 2\n"
+    );
+    // `clean.py` has 0 duplicates and must not appear in `--by-file`.
+    let clean_src = "def clean(x):\n    return x * 2\n";
+
+    let report = RepoReport::from_files_with_duplication(
+        vec![
+            analyze_source(Utf8Path::new("heavy.py"), spec, &heavy_src).expect("heavy"),
+            analyze_source(Utf8Path::new("light.py"), spec, &light_src).expect("light"),
+            analyze_source(Utf8Path::new("clean.py"), spec, clean_src).expect("clean"),
+        ],
+        DuplicationConfig::new(20, 4),
+    );
+
+    let mut text_buf = Vec::new();
+    render(
+        &report,
+        RenderOptions::new(
+            ViewMode::Duplicates,
+            OutputFormat::Text,
+            MetricKind::Cognitive,
+            None,
+        )
+        .with_duplicate_layout(DuplicateLayout::ByFile),
+        &mut text_buf,
+    )
+    .expect("render by-file text");
+    let text = String::from_utf8(text_buf).expect("utf8");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 3, "header + 2 duplicated files:\n{text}");
+    assert!(lines[0].contains("duped lines"));
+    assert!(lines[0].contains("dupe %"));
+    assert!(lines[0].contains("clusters"));
+    assert!(lines[1].contains("heavy.py"));
+    assert!(lines[2].contains("light.py"));
+    assert!(!text.contains("clean.py"));
+
+    let mut json_buf = Vec::new();
+    render(
+        &report,
+        RenderOptions::new(
+            ViewMode::Duplicates,
+            OutputFormat::Json,
+            MetricKind::Cognitive,
+            Some(1),
+        )
+        .with_duplicate_layout(DuplicateLayout::ByFile),
+        &mut json_buf,
+    )
+    .expect("render by-file json");
+    let json: serde_json::Value = serde_json::from_slice(&json_buf).expect("valid json");
+    assert!(json.get("duplicates").is_none());
+    let rows = json["duplicate_files"]
+        .as_array()
+        .expect("duplicate_files array");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["path"], "heavy.py");
+    assert_eq!(rows[0]["duplicated_lines"], 12);
+    assert_eq!(rows[0]["clusters"], 2);
+}
+
+#[test]
+fn normalized_mode_detects_python_type2_clones() {
+    let py_spec = registry()
+        .get(&LanguageSlug::new("python"))
+        .expect("python");
+
+    // Python Type-2 clone: renamed variables, attributes, strings, and numbers.
+    let py_source = r#"
+def fetch_customer(request):
+    user_profile = getattr(request.user, 'profile', None)
+    client_id = getattr(user_profile, 'client_id', None)
+    timeout_ms = 500
+    with propmix_call_context(
+        source=PropMixCallSource.INTERACTIVE,
+        client_id=str(client_id) if client_id else None,
+        timeout=timeout_ms,
+    ):
+        return load_customer(client_id)
+
+def fetch_invoice(ctx):
+    org_account = getattr(ctx.session, "account", None)
+    tenant_key = getattr(org_account, "tenant_id", None)
+    deadline_ms = 1200
+    with billing_call_context(
+        source=BillingCallSource.BACKGROUND,
+        tenant_key=str(tenant_key) if tenant_key else None,
+        deadline=deadline_ms,
+    ):
+        return load_invoice(tenant_key)
+"#;
+
+    let exact_py = analyze_bytes_with_tokens(
+        Utf8Path::new("type2.py"),
+        py_spec,
+        py_source.as_bytes(),
+        TokenExtraction::Collect(TokenNormalization::Exact),
+    )
+    .expect("exact py");
+    let exact_report = RepoReport::from_files_with_duplication(
+        vec![exact_py],
+        DuplicationConfig::new(35, 4).with_normalization(TokenNormalization::Exact),
+    );
+    assert_eq!(exact_report.duplication().clusters_count(), 0);
+
+    let norm_py = analyze_bytes_with_tokens(
+        Utf8Path::new("type2.py"),
+        py_spec,
+        py_source.as_bytes(),
+        TokenExtraction::Collect(TokenNormalization::Normalized),
+    )
+    .expect("norm py");
+    let norm_report = RepoReport::from_files_with_duplication(
+        vec![norm_py],
+        DuplicationConfig::new(35, 4).with_normalization(TokenNormalization::Normalized),
+    );
+    assert_eq!(norm_report.duplication().clusters_count(), 1);
+    assert_eq!(
+        norm_report.duplication().clusters()[0].occurrences().len(),
+        2
+    );
+}
+
+#[test]
+fn normalized_mode_detects_rust_type2_clones_and_preserves_structure() {
+    let rs_spec = registry().get(&LanguageSlug::new("rust")).expect("rust");
+
+    // Rust Type-2 clone with renamed idents, numbers, strings, and char literals;
+    // plus a third function changing operators (`-` vs `+`) and control flow (`while` vs `if`),
+    // which must NOT match.
+    let rs_source = r#"
+fn process_orders(items: &[i32]) -> i32 {
+    let mut sum = 0;
+    let tag = "orders";
+    let marker = 'a';
+    for &item in items {
+        if item > 10 && marker != 'x' {
+            sum += item * 2 + tag.len() as i32;
+        }
+    }
+    sum
+}
+
+fn process_refunds(records: &[i32]) -> i32 {
+    let mut total = 100;
+    let label = "refunds";
+    let flag = 'z';
+    for &rec in records {
+        if rec > 99 && flag != 'q' {
+            total += rec * 7 + label.len() as i32;
+        }
+    }
+    total
+}
+
+fn different_structure(entries: &[i32]) -> i32 {
+    let mut acc = 7;
+    let heading = "audit";
+    let sentinel = 'm';
+    let mut idx = 0;
+    while idx < entries.len() {
+        let entry = entries[idx];
+        if entry < 42 || sentinel == 'k' {
+            acc -= entry / 3 - heading.len() as i32;
+        }
+        idx += 1;
+    }
+    acc
+}
+"#;
+
+    let rs_exact = analyze_bytes_with_tokens(
+        Utf8Path::new("orders.rs"),
+        rs_spec,
+        rs_source.as_bytes(),
+        TokenExtraction::Collect(TokenNormalization::Exact),
+    )
+    .expect("rs exact");
+    assert_eq!(
+        RepoReport::from_files_with_duplication(
+            vec![rs_exact],
+            DuplicationConfig::new(35, 4).with_normalization(TokenNormalization::Exact),
+        )
+        .duplication()
+        .clusters_count(),
+        0
+    );
+
+    let rs_norm = analyze_bytes_with_tokens(
+        Utf8Path::new("orders.rs"),
+        rs_spec,
+        rs_source.as_bytes(),
+        TokenExtraction::Collect(TokenNormalization::Normalized),
+    )
+    .expect("rs norm");
+    let rs_norm_report = RepoReport::from_files_with_duplication(
+        vec![rs_norm],
+        DuplicationConfig::new(35, 4).with_normalization(TokenNormalization::Normalized),
+    );
+    assert_eq!(rs_norm_report.duplication().clusters_count(), 1);
+    let funcs: Vec<Option<&str>> = rs_norm_report.duplication().clusters()[0]
+        .occurrences()
+        .iter()
+        .map(|o| o.function())
+        .collect();
+    assert_eq!(funcs, vec![Some("process_orders"), Some("process_refunds")]);
+}
+
+#[test]
+fn config_and_cli_enable_normalized_duplication_and_diff_against_untouched() {
+    let dir = init_git_repo();
+    let root = dir.path();
+
+    std::fs::write(
+        root.join(".bp.toml"),
+        "[duplicates]\nmin_tokens = 30\nmin_lines = 4\nnormalized = true\n",
+    )
+    .expect("write .bp.toml");
+    std::fs::write(
+        root.join("untouched.py"),
+        r"def load_orders(request):
+    user_profile = getattr(request.user, 'profile', None)
+    client_id = getattr(user_profile, 'client_id', None)
+    with propmix_call_context(
+        source=PropMixCallSource.INTERACTIVE,
+        client_id=str(client_id) if client_id else None,
+    ):
+        return fetch_orders(client_id)
+",
+    )
+    .expect("write untouched.py");
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "initial"]);
+
+    // Add a Type-2 clone with renamed identifiers and string literals.
+    std::fs::write(
+        root.join("added.py"),
+        r#"def load_invoices(ctx):
+    org_account = getattr(ctx.session, "account", None)
+    tenant_id = getattr(org_account, "tenant_id", None)
+    with billing_call_context(
+        source=BillingCallSource.BACKGROUND,
+        tenant_id=str(tenant_id) if tenant_id else None,
+    ):
+        return fetch_invoices(tenant_id)
+"#,
+    )
+    .expect("write added.py");
+
+    let root_utf8 = Utf8PathBuf::from_path_buf(root.to_path_buf()).expect("utf8");
+    let config = load_config(&root_utf8, None).expect("load config");
+    assert_eq!(
+        config.duplication().normalization(),
+        TokenNormalization::Normalized
+    );
+
+    // Omitting `--normalized` on the CLI must preserve `[duplicates].normalized = true` from config.
+    let cli = Cli::try_parse_from(["bp", "report", "--duplicates"]).expect("parse cli");
+    let CommandMode::Report(report_args) = cli.command_mode() else {
+        panic!("expected report command");
+    };
+    let walk_from_cli = report_args
+        .analysis()
+        .walk_options(&config)
+        .expect("walk options");
+    assert_eq!(
+        walk_from_cli.duplication_mode(),
+        DuplicationMode::Enabled(
+            DuplicationConfig::new(30, 4).with_normalization(TokenNormalization::Normalized)
+        )
+    );
+
+    let report = analyze_paths(std::slice::from_ref(&root_utf8), registry(), &walk_from_cli)
+        .expect("analyze normalized");
+    assert_eq!(report.duplication().clusters_count(), 1);
+
+    // `bp diff` with normalized mode catches the Type-2 clone against `untouched.py`.
+    let diff = analyze_diff(&[root_utf8], "HEAD", registry(), &walk_from_cli).expect("diff");
+    assert_eq!(diff.duplicates().len(), 1);
+    let funcs: Vec<Option<&str>> = diff.duplicates()[0]
+        .occurrences()
+        .iter()
+        .map(|o| o.function())
+        .collect();
+    assert_eq!(funcs, vec![Some("load_invoices"), Some("load_orders")]);
 }

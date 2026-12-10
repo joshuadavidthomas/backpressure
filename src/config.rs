@@ -7,6 +7,7 @@ use ignore::gitignore::GitignoreBuilder;
 use serde::Deserialize;
 
 use crate::dupes::DuplicationConfig;
+use crate::dupes::TokenNormalization;
 use crate::error::Error;
 use crate::fs::parse_xdg_dir;
 use crate::lang::LanguageDefinition;
@@ -36,6 +37,24 @@ struct ConfigFile {
 struct DuplicatesConfigEntry {
     min_tokens: Option<usize>,
     min_lines: Option<usize>,
+    #[serde(default, deserialize_with = "deserialize_optional_normalization")]
+    normalized: Option<TokenNormalization>,
+}
+
+fn deserialize_optional_normalization<'de, D>(
+    deserializer: D,
+) -> Result<Option<TokenNormalization>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<bool>::deserialize(deserializer)?;
+    Ok(raw.map(|enabled| {
+        if enabled {
+            TokenNormalization::Normalized
+        } else {
+            TokenNormalization::Exact
+        }
+    }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -87,6 +106,9 @@ impl Config {
         }
         if let Some(min_lines) = parsed.duplicates.min_lines {
             self.duplication = self.duplication.with_min_lines(min_lines);
+        }
+        if let Some(normalization) = parsed.duplicates.normalized {
+            self.duplication = self.duplication.with_normalization(normalization);
         }
         Ok(())
     }

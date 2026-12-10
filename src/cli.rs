@@ -12,6 +12,8 @@ use clap::builder::BoolishValueParser;
 use clap::builder::TypedValueParser;
 
 use crate::config::Config;
+use crate::dupes::DuplicateSort;
+use crate::dupes::TokenNormalization;
 use crate::error::Error;
 use crate::explain::ExplainOptions;
 use crate::metrics::MetricKind;
@@ -21,10 +23,12 @@ use crate::pack::PackSource;
 use crate::pack::install::CacheMaintenance;
 use crate::pack::install::ReinstallMode;
 use crate::report::ColorPreference;
+use crate::report::DuplicateLayout;
 use crate::report::MetricFilters;
 use crate::report::OutputFormat;
 use crate::report::PackListScope;
 use crate::report::RenderOptions;
+use crate::report::SnippetMode;
 use crate::report::ViewMode;
 use crate::walk::WalkOptions;
 
@@ -281,6 +285,26 @@ pub struct ReportArgs {
     #[arg(long, value_name = "N")]
     min_exits: Option<u64>,
 
+    /// Sort key for `--duplicates` clusters.
+    #[arg(
+        long,
+        value_enum,
+        value_name = "MODE",
+        requires = "duplicates",
+        default_value_t = DuplicateSortArg::Impact
+    )]
+    dupe_sort: DuplicateSortArg,
+
+    /// Roll up `--duplicates` into a per-file table sorted descending by duplicated lines.
+    #[arg(
+        long,
+        action = ArgAction::SetTrue,
+        overrides_with = "by_file",
+        requires = "duplicates",
+        value_parser = flag(DuplicateLayout::ByFile, DuplicateLayout::Clusters)
+    )]
+    by_file: DuplicateLayout,
+
     #[command(flatten)]
     analysis: AnalysisArgs,
 }
@@ -371,6 +395,24 @@ pub struct AnalysisArgs {
     /// Minimum line span for duplicate detection (default: 4, or `[duplicates].min_lines`).
     #[arg(long, value_name = "N")]
     min_lines: Option<usize>,
+
+    /// Include a compact code preview under each duplicate cluster (`--duplicates` and `bp diff`).
+    #[arg(
+        long,
+        action = ArgAction::SetTrue,
+        overrides_with = "snippet",
+        value_parser = flag(SnippetMode::Preview, SnippetMode::Hidden)
+    )]
+    snippet: SnippetMode,
+
+    /// Normalize identifiers and literals to detect Type-2 (parameterized) clones (or `[duplicates].normalized`).
+    #[arg(
+        long,
+        action = ArgAction::SetTrue,
+        overrides_with = "normalized",
+        value_parser = flag(NormalizationFlag::Normalized, NormalizationFlag::Inherit)
+    )]
+    normalized: NormalizationFlag,
 
     /// Number of threads used to analyze files (default: chosen from available CPU cores).
     #[arg(short = 'j', long, value_name = "N")]
@@ -485,6 +527,36 @@ enum ListScope {
     Installed,
     Available,
     Active,
+}
+
+/// Whether `--normalized` was explicitly passed on the command line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NormalizationFlag {
+    Inherit,
+    Normalized,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum DuplicateSortArg {
+    /// Total duplicated tokens `(occurrences - 1) * tokens`.
+    Impact,
+    /// Token count per occurrence.
+    Tokens,
+    /// Line span per occurrence.
+    Lines,
+    /// Number of occurrences in the cluster.
+    Count,
+}
+
+impl From<DuplicateSortArg> for DuplicateSort {
+    fn from(arg: DuplicateSortArg) -> Self {
+        match arg {
+            DuplicateSortArg::Impact => Self::Impact,
+            DuplicateSortArg::Tokens => Self::Tokens,
+            DuplicateSortArg::Lines => Self::Lines,
+            DuplicateSortArg::Count => Self::Count,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -722,7 +794,9 @@ impl ReportArgs {
         let mut options = self
             .analysis
             .render_options(self.view(), color)
-            .with_filters(self.metric_filters());
+            .with_filters(self.metric_filters())
+            .with_duplicate_sort(self.dupe_sort.into())
+            .with_duplicate_layout(self.by_file);
         if let Some(depth) = self.depth {
             options = options.with_dir_depth(depth);
         }
@@ -843,6 +917,12 @@ impl AnalysisArgs {
         {
             duplication = duplication.with_min_lines(min_lines);
         }
+        match self.normalized {
+            NormalizationFlag::Inherit => {}
+            NormalizationFlag::Normalized => {
+                duplication = duplication.with_normalization(TokenNormalization::Normalized);
+            }
+        }
 
         let options = WalkOptions::new(selected)
             .with_globs(globs)
@@ -863,6 +943,8 @@ impl AnalysisArgs {
     /// Build output rendering options for `view`.
     #[must_use]
     pub fn render_options(&self, view: ViewMode, color: ColorPreference) -> RenderOptions {
-        RenderOptions::new(view, self.json, self.sort.into(), self.top).with_color(color)
+        RenderOptions::new(view, self.json, self.sort.into(), self.top)
+            .with_color(color)
+            .with_snippet(self.snippet)
     }
 }

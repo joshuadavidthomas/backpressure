@@ -350,7 +350,7 @@ fn try_analyze_file(
         }
         let display_path = display_relative_to(root, disk_path);
         let token_extraction = match options.duplication_mode() {
-            DuplicationMode::Enabled(_) => TokenExtraction::Collect,
+            DuplicationMode::Enabled(config) => TokenExtraction::Collect(config.normalization()),
             DuplicationMode::Disabled => TokenExtraction::Skip,
         };
         return Some(read_and_analyze(

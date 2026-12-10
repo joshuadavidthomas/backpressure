@@ -4,6 +4,7 @@ use std::num::NonZeroUsize;
 
 use backpressure::dupes::DuplicationConfig;
 use backpressure::dupes::FileTokenInput;
+use backpressure::dupes::TokenNormalization;
 use backpressure::dupes::detect_duplicates;
 use backpressure::dupes::extract_tokens;
 use backpressure::lang::LanguageRegistry;
@@ -119,7 +120,12 @@ fn stage_2b_extract_tokens(bencher: Bencher<'_, '_>) {
     bencher
         .counter(BytesCount::of_slice(bytes))
         .bench_local(move || {
-            let tokens = extract_tokens(black_box(&tree), black_box(bytes), black_box(&index));
+            let tokens = extract_tokens(
+                black_box(&tree),
+                black_box(bytes),
+                black_box(&index),
+                TokenNormalization::Exact,
+            );
             black_box(tokens);
         });
 }
