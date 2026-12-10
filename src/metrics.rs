@@ -836,31 +836,6 @@ impl FileCollector<'_> {
     }
 }
 
-/// Raw control-flow totals accumulated by a single CST walk of a function body.
-#[derive(Clone, Copy)]
-pub(crate) struct FlowCounts {
-    cognitive: u64,
-    cyclomatic: u64,
-    max_nesting: u64,
-    explicit_exits: u64,
-}
-
-impl FlowCounts {
-    pub(crate) const fn new(
-        cognitive: u64,
-        cyclomatic: u64,
-        max_nesting: u64,
-        explicit_exits: u64,
-    ) -> Self {
-        Self {
-            cognitive,
-            cyclomatic,
-            max_nesting,
-            explicit_exits,
-        }
-    }
-}
-
 pub(crate) fn finish_function_metrics(
     fn_node: Node<'_>,
     name: &str,
@@ -898,137 +873,321 @@ fn measure_function(
     language_slug: &Arc<str>,
     index: &QueryIndex,
 ) -> FunctionMetrics {
-    let mut flow = FlowCounts::new(0, 1, 0, 0);
-
-    let mut cursor = fn_node.walk();
-    for child in fn_node.named_children(&mut cursor) {
-        walk_flow(child, fn_node.id(), index, 0, None, &mut flow);
-    }
-
+    let flow = walk_function_flow(fn_node, index, &mut ());
     finish_function_metrics(fn_node, name, path, language_slug, index, flow)
 }
 
-fn walk_flow(
-    node: Node<'_>,
-    root_fn_id: usize,
-    index: &QueryIndex,
+/// Raw control-flow totals accumulated by a single CST walk of a function body.
+#[derive(Clone, Copy)]
+pub(crate) struct FlowCounts {
+    cognitive: u64,
+    cyclomatic: u64,
+    max_nesting: u64,
+    explicit_exits: u64,
+}
+
+impl FlowCounts {
+    const fn new() -> Self {
+        Self {
+            cognitive: 0,
+            cyclomatic: 1,
+            max_nesting: 0,
+            explicit_exits: 0,
+        }
+    }
+
+    pub(crate) const fn explicit_exits(self) -> u64 {
+        self.explicit_exits
+    }
+}
+
+/// One construct the flow walk scored, with the cognitive and cyclomatic increments it added.
+#[derive(Clone, Copy)]
+pub(crate) struct FlowScore {
+    role: ControlRole,
+    depth: u64,
+    cognitive: u64,
+    cyclomatic: u64,
+}
+
+impl FlowScore {
+    /// A construct shown for context that adds nothing to the metrics, such as a closure.
+    pub(crate) const fn unscored(role: ControlRole, depth: u64) -> Self {
+        Self {
+            role,
+            depth,
+            cognitive: 0,
+            cyclomatic: 0,
+        }
+    }
+
+    pub(crate) const fn role(self) -> ControlRole {
+        self.role
+    }
+
+    /// Control-flow depth the construct sits at, as `bp explain` displays it.
+    pub(crate) const fn depth(self) -> u64 {
+        self.depth
+    }
+
+    pub(crate) const fn cognitive(self) -> u64 {
+        self.cognitive
+    }
+
+    pub(crate) const fn cyclomatic(self) -> u64 {
+        self.cyclomatic
+    }
+}
+
+/// Observes the flow walk. The walk alone does the scoring; a sink only sees what was scored,
+/// so `bp explain` cannot disagree with `bp report` about a function's metrics.
+pub(crate) trait FlowSink {
+    fn scored(&mut self, node: Node<'_>, score: FlowScore);
+
+    fn enter_lambda(&mut self);
+
+    /// `depth` is the nesting level control flow inside the closure was scored at.
+    fn exit_lambda(&mut self, node: Node<'_>, depth: u64);
+}
+
+/// Sink for `bp report`, which only needs the totals.
+impl FlowSink for () {
+    fn scored(&mut self, _node: Node<'_>, _score: FlowScore) {}
+
+    fn enter_lambda(&mut self) {}
+
+    fn exit_lambda(&mut self, _node: Node<'_>, _depth: u64) {}
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LambdaContext {
+    Direct,
+    InsideLambda,
+}
+
+#[derive(Clone, Copy)]
+enum BranchContext {
+    Standalone,
+    IfContinuation,
+}
+
+#[derive(Clone, Copy)]
+struct FlowState {
+    /// Nesting level that cognitive increments are penalized by (closures raise it).
     nesting: u64,
+    /// Depth of the innermost enclosing construct, as `bp explain` displays it.
+    depth: u64,
     parent_logical: Option<LogicalOp>,
-    acc: &mut FlowCounts,
-) {
-    if !index.has_flow_in(node.start_byte(), node.end_byte()) {
-        return;
+    lambda: LambdaContext,
+    branch: BranchContext,
+}
+
+impl FlowState {
+    const ROOT: Self = Self {
+        nesting: 0,
+        depth: 0,
+        parent_logical: None,
+        lambda: LambdaContext::Direct,
+        branch: BranchContext::Standalone,
+    };
+
+    /// State for a child that is not part of the current logical-operator sequence.
+    const fn standalone(mut self) -> Self {
+        self.parent_logical = None;
+        self.branch = BranchContext::Standalone;
+        self
     }
 
-    // Nested named functions are reported independently; avoid double-counting them here.
-    if node.id() != root_fn_id && index.is_function(node) {
-        return;
+    const fn nested(self, nesting: u64, depth: u64) -> Self {
+        let mut state = self.standalone();
+        state.nesting = nesting;
+        state.depth = depth;
+        state
     }
 
-    match index.role(node) {
-        Some(ControlRole::If) => {
-            acc.cognitive += 1 + nesting;
-            acc.cyclomatic += 1;
-            acc.max_nesting = acc.max_nesting.max(nesting + 1);
-            walk_branch_children(node, root_fn_id, index, nesting, acc);
-        }
-        Some(ControlRole::ElseIf) => {
-            acc.cognitive += 1;
-            acc.cyclomatic += 1;
-            acc.max_nesting = acc.max_nesting.max(nesting + 1);
-            walk_branch_children(node, root_fn_id, index, nesting, acc);
-        }
-        Some(ControlRole::Else) => {
-            if wraps_elif(node, index) {
-                walk_children(node, root_fn_id, index, nesting, None, acc);
-            } else {
-                acc.cognitive += 1;
-                walk_children(node, root_fn_id, index, nesting + 1, None, acc);
-            }
-        }
-        Some(
-            ControlRole::Switch | ControlRole::Loop | ControlRole::Catch | ControlRole::Ternary,
-        ) => {
-            acc.cognitive += 1 + nesting;
-            if !matches!(index.role(node), Some(ControlRole::Switch)) {
-                acc.cyclomatic += 1;
-            }
-            acc.max_nesting = acc.max_nesting.max(nesting + 1);
-            walk_children(node, root_fn_id, index, nesting + 1, None, acc);
-        }
-        Some(ControlRole::SwitchArm) => {
-            acc.cyclomatic += 1;
-            walk_children(node, root_fn_id, index, nesting, None, acc);
-        }
-        Some(ControlRole::SwitchDefaultArm) | None => {
-            walk_children(node, root_fn_id, index, nesting, None, acc);
-        }
-        Some(ControlRole::Lambda) => {
-            // Closures raise nesting for control flow inside them without adding +1 themselves.
-            // Exits inside a closure belong to the closure, not the enclosing function.
-            let saved_exits = acc.explicit_exits;
-            walk_children(node, root_fn_id, index, nesting + 1, None, acc);
-            acc.explicit_exits = saved_exits;
-        }
-        Some(ControlRole::Logical(op)) => {
-            acc.cyclomatic += 1;
-            if parent_logical != Some(op) {
-                acc.cognitive += 1;
-            }
-            walk_children(node, root_fn_id, index, nesting, Some(op), acc);
-        }
-        Some(ControlRole::Exit) => {
-            acc.explicit_exits += 1;
-            walk_children(node, root_fn_id, index, nesting, None, acc);
-        }
-        Some(ControlRole::LabeledJump) => {
-            acc.cognitive += 1;
-            walk_children(node, root_fn_id, index, nesting, None, acc);
-        }
+    const fn if_continuation(self) -> Self {
+        let mut state = self.standalone();
+        state.branch = BranchContext::IfContinuation;
+        state
+    }
+
+    const fn logical(self, op: LogicalOp) -> Self {
+        let mut state = self.standalone();
+        state.parent_logical = Some(op);
+        state
+    }
+
+    const fn lambda(self) -> Self {
+        let mut state = self.standalone();
+        state.nesting += 1;
+        state.lambda = LambdaContext::InsideLambda;
+        state
     }
 }
 
-fn walk_branch_children(
-    node: Node<'_>,
-    root_fn_id: usize,
+/// Score a function body's control flow in one CST walk, reporting each scored construct to `sink`.
+pub(crate) fn walk_function_flow<S: FlowSink>(
+    fn_node: Node<'_>,
     index: &QueryIndex,
-    nesting: u64,
-    acc: &mut FlowCounts,
-) {
-    let mut cursor = node.walk();
-    for child in node.named_children(&mut cursor) {
-        if matches!(
-            index.role(child),
-            Some(ControlRole::Else | ControlRole::ElseIf)
-        ) {
-            walk_flow(child, root_fn_id, index, nesting, None, acc);
-        } else if index.role(child).is_none() && wraps_branch_continuation(child, index) {
-            // Grammars like Elixir place `else_block` inside the `if`'s `do_block` wrapper.
-            walk_branch_children(child, root_fn_id, index, nesting, acc);
-        } else {
-            walk_flow(child, root_fn_id, index, nesting + 1, None, acc);
+    sink: &mut S,
+) -> FlowCounts {
+    let mut walker = FlowWalker {
+        index,
+        root_fn_id: fn_node.id(),
+        counts: FlowCounts::new(),
+        sink,
+    };
+    walker.walk_children(fn_node, FlowState::ROOT);
+    walker.counts
+}
+
+struct FlowWalker<'a, S> {
+    index: &'a QueryIndex,
+    root_fn_id: usize,
+    counts: FlowCounts,
+    sink: &'a mut S,
+}
+
+impl<S: FlowSink> FlowWalker<'_, S> {
+    fn walk(&mut self, node: Node<'_>, state: FlowState) {
+        if !self.index.has_flow_in(node.start_byte(), node.end_byte()) {
+            return;
+        }
+
+        // Nested named functions are reported independently; avoid double-counting them here.
+        if node.id() != self.root_fn_id && self.index.is_function(node) {
+            return;
+        }
+
+        let Some(role) = self.index.role(node) else {
+            // Any node between two logical operators ends the sequence: in
+            // `(a or b).get(k) or c` the call separates two sequences.
+            self.walk_children(node, state.standalone());
+            return;
+        };
+
+        match role {
+            ControlRole::If => self.branch(node, role, 1 + state.nesting, state),
+            ControlRole::ElseIf => self.branch(node, role, 1, state),
+            ControlRole::Else => self.walk_else(node, state),
+            ControlRole::Switch => self.nested_construct(node, role, 0, state),
+            ControlRole::Loop | ControlRole::Catch | ControlRole::Ternary => {
+                self.nested_construct(node, role, 1, state);
+            }
+            ControlRole::SwitchArm => {
+                self.score(node, role, state.depth, 0, 1);
+                self.walk_children(node, state.standalone());
+            }
+            ControlRole::SwitchDefaultArm => self.walk_children(node, state.standalone()),
+            ControlRole::Lambda => {
+                // Closures raise nesting for control flow inside them without adding +1 themselves.
+                self.sink.enter_lambda();
+                self.walk_children(node, state.lambda());
+                self.sink.exit_lambda(node, state.nesting + 1);
+            }
+            ControlRole::Logical(op) => {
+                let cognitive = u64::from(state.parent_logical != Some(op));
+                self.score(node, role, state.depth, cognitive, 1);
+                self.walk_children(node, state.logical(op));
+            }
+            ControlRole::Exit => {
+                // Exits inside a closure belong to the closure, not the enclosing function.
+                if state.lambda == LambdaContext::Direct {
+                    self.counts.explicit_exits += 1;
+                    self.score(node, role, state.depth, 0, 0);
+                }
+                self.walk_children(node, state.standalone());
+            }
+            ControlRole::LabeledJump => {
+                self.score(node, role, state.depth, 1, 0);
+                self.walk_children(node, state.standalone());
+            }
+        }
+    }
+
+    fn score(
+        &mut self,
+        node: Node<'_>,
+        role: ControlRole,
+        depth: u64,
+        cognitive: u64,
+        cyclomatic: u64,
+    ) {
+        self.counts.cognitive += cognitive;
+        self.counts.cyclomatic += cyclomatic;
+        self.sink.scored(
+            node,
+            FlowScore {
+                role,
+                depth,
+                cognitive,
+                cyclomatic,
+            },
+        );
+    }
+
+    fn branch(&mut self, node: Node<'_>, role: ControlRole, cognitive: u64, state: FlowState) {
+        let depth = state.nesting + 1;
+        self.counts.max_nesting = self.counts.max_nesting.max(depth);
+        self.score(node, role, depth, cognitive, 1);
+        self.walk_branch_children(node, state);
+    }
+
+    fn walk_branch_children(&mut self, node: Node<'_>, state: FlowState) {
+        let body = state.nested(state.nesting + 1, state.nesting + 1);
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            match self.index.role(child) {
+                Some(ControlRole::Else | ControlRole::ElseIf) => {
+                    self.walk(child, state.if_continuation());
+                }
+                // Grammars like Elixir place `else_block` inside the `if`'s `do_block` wrapper.
+                None if wraps_branch_continuation(child, self.index) => {
+                    self.walk_branch_children(child, state);
+                }
+                _ => self.walk(child, body),
+            }
+        }
+    }
+
+    fn walk_else(&mut self, node: Node<'_>, state: FlowState) {
+        if wraps_elif(node, self.index) {
+            self.walk_children(node, state.standalone());
+            return;
+        }
+        let depth = match state.branch {
+            BranchContext::IfContinuation => state.nesting + 1,
+            BranchContext::Standalone => state.depth,
+        };
+        self.score(node, ControlRole::Else, depth, 1, 0);
+        self.walk_children(node, state.nested(state.nesting + 1, depth));
+    }
+
+    fn nested_construct(
+        &mut self,
+        node: Node<'_>,
+        role: ControlRole,
+        cyclomatic: u64,
+        state: FlowState,
+    ) {
+        let depth = state.nesting + 1;
+        self.counts.max_nesting = self.counts.max_nesting.max(depth);
+        self.score(node, role, depth, 1 + state.nesting, cyclomatic);
+        self.walk_children(node, state.nested(depth, depth));
+    }
+
+    fn walk_children(&mut self, node: Node<'_>, state: FlowState) {
+        if node.named_child_count() == 0 {
+            return;
+        }
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            self.walk(child, state);
         }
     }
 }
 
-fn walk_children(
-    node: Node<'_>,
-    root_fn_id: usize,
-    index: &QueryIndex,
-    nesting: u64,
-    parent_logical: Option<LogicalOp>,
-    acc: &mut FlowCounts,
-) {
-    if node.named_child_count() == 0 {
-        return;
-    }
-    let mut cursor = node.walk();
-    for child in node.named_children(&mut cursor) {
-        walk_flow(child, root_fn_id, index, nesting, parent_logical, acc);
-    }
-}
-
-pub(crate) fn wraps_elif(node: Node<'_>, index: &QueryIndex) -> bool {
+fn wraps_elif(node: Node<'_>, index: &QueryIndex) -> bool {
     if node.named_child_count() == 0 {
         return false;
     }

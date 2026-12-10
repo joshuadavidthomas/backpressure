@@ -13,13 +13,13 @@ use crate::error::Error;
 use crate::error::InvalidExplainTargetReason;
 use crate::lang::LanguageRegistry;
 use crate::lang::LanguageSpec;
-use crate::metrics::FlowCounts;
+use crate::metrics::FlowScore;
+use crate::metrics::FlowSink;
 use crate::metrics::FunctionMetrics;
 use crate::metrics::MetricKind;
 use crate::metrics::finish_function_metrics;
 use crate::metrics::parse_with_cached_parser;
-use crate::metrics::wraps_branch_continuation;
-use crate::metrics::wraps_elif;
+use crate::metrics::walk_function_flow;
 use crate::pack::Catalog;
 use crate::query::ControlRole;
 use crate::query::LogicalOp;
@@ -532,426 +532,94 @@ fn collect_function_nodes<'tree, 'idx>(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LambdaContext {
-    Direct,
-    InsideLambda,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BranchContext {
-    Standalone,
-    IfContinuation,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct WalkState {
-    root_fn_id: usize,
-    nesting: u64,
-    current_depth: u64,
-    parent_logical: Option<LogicalOp>,
-    lambda: LambdaContext,
-    branch: BranchContext,
-}
-
-impl WalkState {
-    const fn new(root_fn_id: usize) -> Self {
-        Self {
-            root_fn_id,
-            nesting: 0,
-            current_depth: 0,
-            parent_logical: None,
-            lambda: LambdaContext::Direct,
-            branch: BranchContext::Standalone,
+impl ContributorKind {
+    fn of(score: FlowScore) -> Self {
+        match score.role() {
+            ControlRole::If => Self::Branch,
+            ControlRole::ElseIf => Self::ElseIf,
+            ControlRole::Else => Self::Else,
+            ControlRole::Switch => Self::Switch,
+            ControlRole::SwitchArm | ControlRole::SwitchDefaultArm => Self::SwitchArm,
+            ControlRole::Ternary => Self::Ternary,
+            ControlRole::Catch => Self::Catch,
+            ControlRole::Loop => Self::Loop,
+            ControlRole::Lambda => Self::Lambda,
+            // An operator adds cognitive complexity only when it starts a new sequence.
+            ControlRole::Logical(_) if score.cognitive() == 0 => Self::LogicalContinuation,
+            ControlRole::Logical(_) => Self::LogicalSwitch,
+            ControlRole::Exit => Self::Exit,
+            ControlRole::LabeledJump => Self::LabeledJump,
         }
     }
-
-    const fn with_nesting(mut self, nesting: u64, current_depth: u64) -> Self {
-        self.nesting = nesting;
-        self.current_depth = current_depth;
-        self.parent_logical = None;
-        self.branch = BranchContext::Standalone;
-        self
-    }
-
-    const fn for_if_continuation(mut self) -> Self {
-        self.parent_logical = None;
-        self.branch = BranchContext::IfContinuation;
-        self
-    }
-
-    const fn with_logical(mut self, op: Option<LogicalOp>) -> Self {
-        self.parent_logical = op;
-        self.branch = BranchContext::Standalone;
-        self
-    }
-
-    const fn enter_lambda(mut self) -> Self {
-        self.nesting += 1;
-        self.parent_logical = None;
-        self.lambda = LambdaContext::InsideLambda;
-        self.branch = BranchContext::Standalone;
-        self
-    }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct ContributorDelta {
-    kind: ContributorKind,
-    depth: u64,
-    cognitive: u64,
-    cyclomatic: u64,
-}
-
-struct ExplainAccumulator {
-    cognitive: u64,
-    cyclomatic: u64,
-    max_nesting: u64,
-    explicit_exits: u64,
+/// Records each construct the shared flow walk scores as a line-attributed contributor.
+struct ContributorRecorder<'a> {
+    env: &'a ExplainEnv<'a>,
     contributors: Vec<Contributor>,
+    lambda_starts: Vec<usize>,
 }
 
-impl ExplainAccumulator {
-    fn new() -> Self {
-        Self {
-            cognitive: 0,
-            cyclomatic: 1,
-            max_nesting: 0,
-            explicit_exits: 0,
-            contributors: Vec::new(),
+impl FlowSink for ContributorRecorder<'_> {
+    fn scored(&mut self, node: Node<'_>, score: FlowScore) {
+        self.contributors
+            .push(build_contributor(self.env, node, score));
+    }
+
+    fn enter_lambda(&mut self) {
+        self.lambda_starts.push(self.contributors.len());
+    }
+
+    fn exit_lambda(&mut self, node: Node<'_>, depth: u64) {
+        let start = self.lambda_starts.pop().unwrap_or(self.contributors.len());
+        // Show the closure only when control flow inside it actually incurs the extra nesting level.
+        let raised_nesting = self.contributors[start..]
+            .iter()
+            .any(|contrib| contrib.depth > depth);
+        if raised_nesting {
+            let score = FlowScore::unscored(ControlRole::Lambda, depth);
+            let contrib = build_contributor(self.env, node, score);
+            self.contributors.insert(start, contrib);
         }
     }
-
-    fn push_contributor(
-        &mut self,
-        env: &ExplainEnv<'_>,
-        node: Node<'_>,
-        role: ControlRole,
-        delta: ContributorDelta,
-    ) {
-        self.contributors
-            .push(build_contributor(env, node, role, delta));
-    }
 }
 
-fn build_contributor(
-    env: &ExplainEnv<'_>,
-    node: Node<'_>,
-    role: ControlRole,
-    delta: ContributorDelta,
-) -> Contributor {
+fn build_contributor(env: &ExplainEnv<'_>, node: Node<'_>, score: FlowScore) -> Contributor {
+    let role = score.role();
     let line = contributor_line(role, node);
     Contributor {
         line,
-        kind: delta.kind,
+        kind: ContributorKind::of(score),
         label: contributor_label(role, node, env.source),
-        depth: delta.depth,
-        cognitive: delta.cognitive,
-        cyclomatic: delta.cyclomatic,
+        depth: score.depth(),
+        cognitive: score.cognitive(),
+        cyclomatic: score.cyclomatic(),
         snippet: snippet_for_line(env.source_lines, line),
     }
 }
 
 fn explain_function(fn_node: Node<'_>, name: &str, env: &ExplainEnv<'_>) -> FunctionExplanation {
-    let mut acc = ExplainAccumulator::new();
-    let initial = WalkState::new(fn_node.id());
+    let mut recorder = ContributorRecorder {
+        env,
+        contributors: Vec::new(),
+        lambda_starts: Vec::new(),
+    };
+    let flow = walk_function_flow(fn_node, env.index, &mut recorder);
 
-    let mut cursor = fn_node.walk();
-    for child in fn_node.named_children(&mut cursor) {
-        walk_explain(child, env, initial, &mut acc);
-    }
-
-    acc.contributors.sort_by_key(Contributor::line);
-
-    let flow = FlowCounts::new(
-        acc.cognitive,
-        acc.cyclomatic,
-        acc.max_nesting,
-        acc.explicit_exits,
-    );
-    let metrics =
-        finish_function_metrics(fn_node, name, env.path, env.language_slug, env.index, flow);
+    let mut contributors = recorder.contributors;
+    contributors.sort_by_key(Contributor::line);
 
     FunctionExplanation {
-        metrics,
-        explicit_exits: acc.explicit_exits,
-        contributors: acc.contributors,
-    }
-}
-
-fn walk_explain(
-    node: Node<'_>,
-    env: &ExplainEnv<'_>,
-    state: WalkState,
-    acc: &mut ExplainAccumulator,
-) {
-    if !env.index.has_flow_in(node.start_byte(), node.end_byte()) {
-        return;
-    }
-
-    if node.id() != state.root_fn_id && env.index.is_function(node) {
-        return;
-    }
-
-    match env.index.role(node) {
-        Some(role @ ControlRole::If) => walk_if_like(
-            node,
-            role,
-            ContributorKind::Branch,
-            1 + state.nesting,
-            env,
-            state,
-            acc,
+        metrics: finish_function_metrics(
+            fn_node,
+            name,
+            env.path,
+            env.language_slug,
+            env.index,
+            flow,
         ),
-        Some(role @ ControlRole::ElseIf) => {
-            walk_if_like(node, role, ContributorKind::ElseIf, 1, env, state, acc);
-        }
-        Some(ControlRole::Else) => walk_else(node, env, state, acc),
-        Some(role @ ControlRole::Switch) => {
-            walk_nested_construct(node, role, ContributorKind::Switch, 0, env, state, acc);
-        }
-        Some(role @ ControlRole::Loop) => {
-            walk_nested_construct(node, role, ContributorKind::Loop, 1, env, state, acc);
-        }
-        Some(role @ ControlRole::Catch) => {
-            walk_nested_construct(node, role, ContributorKind::Catch, 1, env, state, acc);
-        }
-        Some(role @ ControlRole::Ternary) => {
-            walk_nested_construct(node, role, ContributorKind::Ternary, 1, env, state, acc);
-        }
-        Some(role @ ControlRole::SwitchArm) => {
-            acc.cyclomatic += 1;
-            acc.push_contributor(
-                env,
-                node,
-                role,
-                ContributorDelta {
-                    kind: ContributorKind::SwitchArm,
-                    depth: state.current_depth,
-                    cognitive: 0,
-                    cyclomatic: 1,
-                },
-            );
-            walk_explain_children(node, env, state.with_logical(None), acc);
-        }
-        Some(ControlRole::SwitchDefaultArm) | None => {
-            walk_explain_children(node, env, state, acc);
-        }
-        Some(ControlRole::Lambda) => walk_lambda(node, env, state, acc),
-        Some(role @ ControlRole::Logical(op)) => walk_logical(node, role, op, env, state, acc),
-        Some(role @ ControlRole::Exit) => {
-            if state.lambda == LambdaContext::Direct {
-                acc.explicit_exits += 1;
-                acc.push_contributor(
-                    env,
-                    node,
-                    role,
-                    ContributorDelta {
-                        kind: ContributorKind::Exit,
-                        depth: state.current_depth,
-                        cognitive: 0,
-                        cyclomatic: 0,
-                    },
-                );
-            }
-            walk_explain_children(node, env, state.with_logical(None), acc);
-        }
-        Some(role @ ControlRole::LabeledJump) => {
-            acc.cognitive += 1;
-            acc.push_contributor(
-                env,
-                node,
-                role,
-                ContributorDelta {
-                    kind: ContributorKind::LabeledJump,
-                    depth: state.current_depth,
-                    cognitive: 1,
-                    cyclomatic: 0,
-                },
-            );
-            walk_explain_children(node, env, state.with_logical(None), acc);
-        }
-    }
-}
-
-fn walk_if_like(
-    node: Node<'_>,
-    role: ControlRole,
-    kind: ContributorKind,
-    cognitive: u64,
-    env: &ExplainEnv<'_>,
-    state: WalkState,
-    acc: &mut ExplainAccumulator,
-) {
-    let depth = state.nesting + 1;
-    acc.cognitive += cognitive;
-    acc.cyclomatic += 1;
-    acc.max_nesting = acc.max_nesting.max(depth);
-    acc.push_contributor(
-        env,
-        node,
-        role,
-        ContributorDelta {
-            kind,
-            depth,
-            cognitive,
-            cyclomatic: 1,
-        },
-    );
-    walk_explain_branch_children(node, env, state, acc);
-}
-
-fn walk_else(node: Node<'_>, env: &ExplainEnv<'_>, state: WalkState, acc: &mut ExplainAccumulator) {
-    if wraps_elif(node, env.index) {
-        walk_explain_children(node, env, state.with_logical(None), acc);
-        return;
-    }
-
-    let depth = match state.branch {
-        BranchContext::IfContinuation => state.nesting + 1,
-        BranchContext::Standalone => state.current_depth,
-    };
-    acc.cognitive += 1;
-    acc.push_contributor(
-        env,
-        node,
-        ControlRole::Else,
-        ContributorDelta {
-            kind: ContributorKind::Else,
-            depth,
-            cognitive: 1,
-            cyclomatic: 0,
-        },
-    );
-    let child_state = state.with_nesting(state.nesting + 1, depth);
-    walk_explain_children(node, env, child_state, acc);
-}
-
-fn walk_nested_construct(
-    node: Node<'_>,
-    role: ControlRole,
-    kind: ContributorKind,
-    cyclomatic: u64,
-    env: &ExplainEnv<'_>,
-    state: WalkState,
-    acc: &mut ExplainAccumulator,
-) {
-    let cognitive = 1 + state.nesting;
-    let depth = state.nesting + 1;
-    acc.cognitive += cognitive;
-    acc.cyclomatic += cyclomatic;
-    acc.max_nesting = acc.max_nesting.max(depth);
-    acc.push_contributor(
-        env,
-        node,
-        role,
-        ContributorDelta {
-            kind,
-            depth,
-            cognitive,
-            cyclomatic,
-        },
-    );
-    let child_state = state.with_nesting(depth, depth);
-    walk_explain_children(node, env, child_state, acc);
-}
-
-fn walk_lambda(
-    node: Node<'_>,
-    env: &ExplainEnv<'_>,
-    state: WalkState,
-    acc: &mut ExplainAccumulator,
-) {
-    let insert_idx = acc.contributors.len();
-    let lambda_depth = state.nesting + 1;
-    walk_explain_children(node, env, state.enter_lambda(), acc);
-
-    // Emit the closure only when control flow inside it actually incurs the extra nesting level.
-    let raised_nesting = acc.contributors[insert_idx..]
-        .iter()
-        .any(|contrib| contrib.depth > lambda_depth);
-    if raised_nesting {
-        let contrib = build_contributor(
-            env,
-            node,
-            ControlRole::Lambda,
-            ContributorDelta {
-                kind: ContributorKind::Lambda,
-                depth: lambda_depth,
-                cognitive: 0,
-                cyclomatic: 0,
-            },
-        );
-        acc.contributors.insert(insert_idx, contrib);
-    }
-}
-
-fn walk_logical(
-    node: Node<'_>,
-    role: ControlRole,
-    op: LogicalOp,
-    env: &ExplainEnv<'_>,
-    state: WalkState,
-    acc: &mut ExplainAccumulator,
-) {
-    let (kind, cognitive) = if state.parent_logical == Some(op) {
-        (ContributorKind::LogicalContinuation, 0)
-    } else {
-        (ContributorKind::LogicalSwitch, 1)
-    };
-    acc.cognitive += cognitive;
-    acc.cyclomatic += 1;
-    acc.push_contributor(
-        env,
-        node,
-        role,
-        ContributorDelta {
-            kind,
-            depth: state.current_depth,
-            cognitive,
-            cyclomatic: 1,
-        },
-    );
-    walk_explain_children(node, env, state.with_logical(Some(op)), acc);
-}
-
-fn walk_explain_branch_children(
-    node: Node<'_>,
-    env: &ExplainEnv<'_>,
-    state: WalkState,
-    acc: &mut ExplainAccumulator,
-) {
-    let body_depth = state.nesting + 1;
-    let body_state = state.with_nesting(body_depth, body_depth);
-    let continuation_state = state.for_if_continuation();
-
-    let mut cursor = node.walk();
-    for child in node.named_children(&mut cursor) {
-        if matches!(
-            env.index.role(child),
-            Some(ControlRole::Else | ControlRole::ElseIf)
-        ) {
-            walk_explain(child, env, continuation_state, acc);
-        } else if env.index.role(child).is_none() && wraps_branch_continuation(child, env.index) {
-            walk_explain_branch_children(child, env, state, acc);
-        } else {
-            walk_explain(child, env, body_state, acc);
-        }
-    }
-}
-
-fn walk_explain_children(
-    node: Node<'_>,
-    env: &ExplainEnv<'_>,
-    state: WalkState,
-    acc: &mut ExplainAccumulator,
-) {
-    if node.named_child_count() == 0 {
-        return;
-    }
-    let mut cursor = node.walk();
-    for child in node.named_children(&mut cursor) {
-        walk_explain(child, env, state, acc);
+        explicit_exits: flow.explicit_exits(),
+        contributors,
     }
 }
 
