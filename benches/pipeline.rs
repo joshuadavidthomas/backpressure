@@ -1,6 +1,7 @@
 use std::fmt::Write as _;
 
 use backpressure::lang::LanguageRegistry;
+use backpressure::lang::LanguageSlug;
 use backpressure::metrics::MetricKind;
 use backpressure::metrics::RepoReport;
 use backpressure::metrics::TestInclusion;
@@ -145,7 +146,7 @@ fn pack_registry() -> LanguageRegistry {
 #[expect(clippy::expect_used, reason = "Benchmark setup")]
 fn stage_1_parse_only(bencher: Bencher<'_, '_>) {
     let registry = pack_registry();
-    let spec = registry.get("rust").expect("rust");
+    let spec = registry.get(&LanguageSlug::new("rust")).expect("rust");
     let compiled = spec.compiled().expect("compiled rust");
     let bytes = RUST_SAMPLE.as_bytes();
     let mut parser = Parser::new();
@@ -166,7 +167,7 @@ fn stage_1_parse_only(bencher: Bencher<'_, '_>) {
 #[expect(clippy::expect_used, reason = "Benchmark setup")]
 fn stage_2_query_index(bencher: Bencher<'_, '_>) {
     let registry = pack_registry();
-    let spec = registry.get("rust").expect("rust");
+    let spec = registry.get(&LanguageSlug::new("rust")).expect("rust");
     let compiled = spec.compiled().expect("compiled rust");
     let bytes = RUST_SAMPLE.as_bytes();
     let mut parser = Parser::new();
@@ -188,7 +189,7 @@ fn stage_2_query_index(bencher: Bencher<'_, '_>) {
 #[expect(clippy::expect_used, reason = "Benchmark setup")]
 fn stage_3_analyze_rust_large(bencher: Bencher<'_, '_>) {
     let registry = pack_registry();
-    let spec = registry.get("rust").expect("rust");
+    let spec = registry.get(&LanguageSlug::new("rust")).expect("rust");
     let bytes = RUST_SAMPLE.as_bytes();
     let path = Utf8Path::new("src/metrics.rs");
 
@@ -205,7 +206,7 @@ fn stage_3_analyze_rust_large(bencher: Bencher<'_, '_>) {
 #[expect(clippy::expect_used, reason = "Benchmark setup")]
 fn analyze_by_language(bencher: Bencher<'_, '_>, lang: &str) {
     let registry = pack_registry();
-    let spec = registry.get(lang).expect("pack lang");
+    let spec = registry.get(&LanguageSlug::new(lang)).expect("pack lang");
     let (path, sample) = match lang {
         "typescript" => ("sample.ts", TS_SAMPLE),
         "python" => ("sample.py", PYTHON_SAMPLE),
@@ -234,7 +235,7 @@ fn analyze_by_language(bencher: Bencher<'_, '_>, lang: &str) {
 #[expect(clippy::expect_used, reason = "Benchmark setup")]
 fn npath_biguint_chain(bencher: Bencher<'_, '_>, branch_count: usize) {
     let registry = pack_registry();
-    let spec = registry.get("rust").expect("rust");
+    let spec = registry.get(&LanguageSlug::new("rust")).expect("rust");
     let mut source = String::from("fn chain(x: i32) -> i32 {\n    let mut n = 0;\n");
     for i in 0..branch_count {
         writeln!(source, "    if x == {i} {{ n += 1; }}").expect("write");
@@ -256,7 +257,7 @@ fn npath_biguint_chain(bencher: Bencher<'_, '_>, branch_count: usize) {
 #[expect(clippy::expect_used, reason = "Benchmark setup")]
 fn report_render(bencher: Bencher<'_, '_>, mode: &str) {
     let registry = pack_registry();
-    let spec = registry.get("rust").expect("rust");
+    let spec = registry.get(&LanguageSlug::new("rust")).expect("rust");
     let base = analyze_bytes(
         Utf8Path::new("src/metrics.rs"),
         spec,

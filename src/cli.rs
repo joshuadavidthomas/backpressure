@@ -385,10 +385,13 @@ impl Cli {
             let Some(spec) = registry.resolve_cli_name(name) else {
                 return Err(Error::UnknownLanguage {
                     name: name.clone(),
-                    installed: registry.iter().map(|spec| spec.slug().to_owned()).collect(),
+                    installed: registry
+                        .iter()
+                        .map(|spec| spec.slug().to_string())
+                        .collect(),
                 });
             };
-            selected.insert(spec.slug().to_owned());
+            selected.insert(spec.slug().clone());
         }
 
         let mut globs = self.globs.clone();

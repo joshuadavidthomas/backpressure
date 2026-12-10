@@ -180,7 +180,7 @@ pub fn render_languages<W: Write>(
         };
 
         write!(table, "  ").map_err(Error::Write)?;
-        write_cyan(&mut table, spec.slug())?;
+        write_cyan(&mut table, spec.slug().as_str())?;
         write!(table, "\t{origin}\t{}\t", spec.display_name()).map_err(Error::Write)?;
         for (idx, ext) in spec.extensions().iter().enumerate() {
             if idx > 0 {

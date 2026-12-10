@@ -3,6 +3,7 @@ use std::sync::LazyLock;
 
 use backpressure::error::Error;
 use backpressure::lang::LanguageRegistry;
+use backpressure::lang::LanguageSlug;
 use backpressure::metrics::FileMetrics;
 use backpressure::metrics::analyze_bytes;
 use camino::Utf8Path;
@@ -150,7 +151,7 @@ proptest! {
         }
         let source = wrap_rust_fn(&body);
         let registry = REGISTRY.as_ref().expect("built-in registry should load");
-        let spec = registry.get("rust").expect("rust built-in");
+        let spec = registry.get(&LanguageSlug::new("rust")).expect("rust built-in");
         let metrics = analyze_bytes(Utf8Path::new("seq.rs"), spec, source.as_bytes())
             .expect("valid Rust source");
         assert_file_invariants(&metrics);
@@ -181,7 +182,7 @@ proptest! {
 
         let source = wrap_rust_fn(&body);
         let registry = REGISTRY.as_ref().expect("built-in registry should load");
-        let spec = registry.get("rust").expect("rust built-in");
+        let spec = registry.get(&LanguageSlug::new("rust")).expect("rust built-in");
         let metrics = analyze_bytes(Utf8Path::new("nested.rs"), spec, source.as_bytes())
             .expect("valid Rust source");
         assert_file_invariants(&metrics);
@@ -211,7 +212,7 @@ proptest! {
         let wrapped_src = wrap_rust_fn(&wrapped_body);
 
         let registry = REGISTRY.as_ref().expect("built-in registry should load");
-        let spec = registry.get("rust").expect("rust built-in");
+        let spec = registry.get(&LanguageSlug::new("rust")).expect("rust built-in");
         let flat = analyze_bytes(Utf8Path::new("flat.rs"), spec, flat_src.as_bytes())
             .expect("flat Rust");
         let nested = analyze_bytes(Utf8Path::new("wrapped.rs"), spec, wrapped_src.as_bytes())

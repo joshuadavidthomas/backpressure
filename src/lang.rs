@@ -1,5 +1,7 @@
+use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
@@ -9,6 +11,8 @@ use globset::Glob;
 use globset::GlobSet;
 use globset::GlobSetBuilder;
 use libloading::Library;
+use serde::Deserialize;
+use serde::Serialize;
 use tree_sitter::Language;
 use tree_sitter::Parser;
 use tree_sitter::Query;
@@ -18,6 +22,73 @@ use crate::error::Error;
 use crate::query::CaptureKind;
 
 type RawLanguageFn = unsafe extern "C" fn() -> *const ();
+
+/// Lowercase identifier of a language, such as `rust` or `typescript`.
+///
+/// Pack manifests, install receipts, and `.bp.toml` files key languages by slug, and
+/// [`LanguageRegistry`] looks languages up by it. Slugs compare case-insensitively because
+/// the constructor lowercases them.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
+#[serde(from = "String", into = "String")]
+pub struct LanguageSlug(Arc<str>);
+
+impl LanguageSlug {
+    #[must_use]
+    pub fn new(slug: &str) -> Self {
+        Self(Arc::from(slug.to_ascii_lowercase()))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Display name used when a pack or config file names none: the slug, capitalized.
+    #[must_use]
+    pub fn default_display_name(&self) -> String {
+        let mut chars = self.0.chars();
+        match chars.next() {
+            Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+            None => String::new(),
+        }
+    }
+
+    /// The slug as a C identifier, as Tree-sitter grammars spell it: `-` becomes `_`.
+    #[must_use]
+    pub fn c_ident(&self) -> String {
+        self.0.replace('-', "_")
+    }
+
+    /// Grammar symbol used when a pack or config file names none: `tree_sitter_<ident>`.
+    #[must_use]
+    pub fn default_symbol(&self) -> String {
+        format!("tree_sitter_{}", self.c_ident())
+    }
+}
+
+impl fmt::Display for LanguageSlug {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Borrow<str> for LanguageSlug {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for LanguageSlug {
+    fn from(slug: String) -> Self {
+        Self::new(&slug)
+    }
+}
+
+impl From<LanguageSlug> for String {
+    fn from(slug: LanguageSlug) -> Self {
+        slug.0.to_string()
+    }
+}
 
 /// Whether a language came from an installed language pack or a config file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,7 +194,7 @@ enum GrammarState {
 
 /// Complete specification for a single language (installed pack or config override).
 pub struct LanguageSpec {
-    slug: Arc<str>,
+    slug: LanguageSlug,
     display_name: Arc<str>,
     origin: LanguageOrigin,
     extensions: Vec<String>,
@@ -145,7 +216,7 @@ impl std::fmt::Debug for LanguageSpec {
 
 /// Builder input for registering an eagerly loaded language with [`LanguageRegistry`].
 pub struct LanguageDefinition {
-    slug: String,
+    slug: LanguageSlug,
     display_name: String,
     origin: LanguageOrigin,
     extensions: Vec<String>,
@@ -158,7 +229,7 @@ pub struct LanguageDefinition {
 impl LanguageDefinition {
     #[must_use]
     pub fn new(
-        slug: String,
+        slug: LanguageSlug,
         display_name: String,
         origin: LanguageOrigin,
         grammar: LoadedGrammar,
@@ -200,7 +271,7 @@ impl LanguageDefinition {
 /// Defers `dlopen` and Tree-sitter `.scm` query compilation until a file with a matching
 /// extension is actually encountered, keeping CLI startup fast even with many packs installed.
 pub struct LazyLanguageDefinition {
-    slug: String,
+    slug: LanguageSlug,
     display_name: String,
     origin: LanguageOrigin,
     extensions: Vec<String>,
@@ -214,7 +285,7 @@ pub struct LazyLanguageDefinition {
 impl LazyLanguageDefinition {
     #[must_use]
     pub fn new(
-        slug: String,
+        slug: LanguageSlug,
         display_name: String,
         origin: LanguageOrigin,
         lib_path: Utf8PathBuf,
@@ -260,7 +331,7 @@ impl LanguageSpec {
         let test_globs = compile_globs(&def.display_name, &def.test_patterns)?;
 
         Ok(Self {
-            slug: Arc::from(def.slug.to_ascii_lowercase()),
+            slug: def.slug,
             display_name: Arc::from(def.display_name),
             origin: def.origin,
             extensions: normalize_extensions(def.extensions),
@@ -275,7 +346,7 @@ impl LanguageSpec {
         let test_globs = compile_globs(&def.display_name, &def.test_patterns)?;
 
         Ok(Self {
-            slug: Arc::from(def.slug.to_ascii_lowercase()),
+            slug: def.slug,
             display_name: Arc::from(def.display_name),
             origin: def.origin,
             extensions: normalize_extensions(def.extensions),
@@ -309,13 +380,13 @@ impl LanguageSpec {
     }
 
     #[must_use]
-    pub fn slug(&self) -> &str {
+    pub const fn slug(&self) -> &LanguageSlug {
         &self.slug
     }
 
     #[must_use]
     pub fn slug_arc(&self) -> Arc<str> {
-        Arc::clone(&self.slug)
+        Arc::clone(&self.slug.0)
     }
 
     #[must_use]
@@ -385,9 +456,9 @@ fn normalize_aliases(aliases: Vec<String>) -> Vec<String> {
 /// Registry holding installed language packs and configured language overrides.
 #[derive(Debug, Default)]
 pub struct LanguageRegistry {
-    specs: BTreeMap<String, LanguageSpec>,
-    extensions: HashMap<String, String>,
-    aliases: HashMap<String, String>,
+    specs: BTreeMap<LanguageSlug, LanguageSpec>,
+    extensions: HashMap<String, LanguageSlug>,
+    aliases: HashMap<String, LanguageSlug>,
 }
 
 impl LanguageRegistry {
@@ -399,7 +470,7 @@ impl LanguageRegistry {
 
     /// Register or override a language specification.
     pub fn register(&mut self, spec: LanguageSpec) {
-        let slug = spec.slug().to_owned();
+        let slug = spec.slug().clone();
 
         // Remove stale extension/alias pointers if overriding an existing slug.
         self.extensions.retain(|_, target| target != &slug);
@@ -408,7 +479,7 @@ impl LanguageRegistry {
         for ext in &spec.extensions {
             self.extensions.insert(ext.clone(), slug.clone());
         }
-        self.aliases.insert(slug.clone(), slug.clone());
+        self.aliases.insert(slug.to_string(), slug.clone());
         for alias in &spec.aliases {
             self.aliases.insert(alias.clone(), slug.clone());
         }
@@ -418,8 +489,8 @@ impl LanguageRegistry {
 
     /// Look up a registered language by canonical slug.
     #[must_use]
-    pub fn get(&self, slug: &str) -> Option<&LanguageSpec> {
-        self.specs.get(&slug.to_ascii_lowercase())
+    pub fn get(&self, slug: &LanguageSlug) -> Option<&LanguageSpec> {
+        self.specs.get(slug)
     }
 
     /// Resolve a CLI `--lang` filter value (canonical slug or alias).

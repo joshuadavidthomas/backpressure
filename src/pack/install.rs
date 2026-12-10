@@ -17,6 +17,7 @@ use crate::fs::rename_with_retry;
 use crate::fs::rm_pack_dir;
 use crate::fs::rm_rf;
 use crate::fs::write_atomic;
+use crate::lang::LanguageSlug;
 use crate::lang::load_grammar;
 use crate::pack::CURRENT_RECEIPT_SCHEMA;
 use crate::pack::Catalog;
@@ -62,7 +63,7 @@ pub enum InstallAction {
 pub struct InstalledPack {
     name: PackName,
     version: String,
-    languages: Vec<String>,
+    languages: Vec<LanguageSlug>,
     dest: Utf8PathBuf,
     action: InstallAction,
 }
@@ -79,7 +80,7 @@ impl InstalledPack {
     }
 
     #[must_use]
-    pub fn languages(&self) -> &[String] {
+    pub fn languages(&self) -> &[LanguageSlug] {
         &self.languages
     }
 
@@ -411,8 +412,7 @@ fn installed_matches_manifest(
     }
 
     for (slug, entry) in manifest.languages() {
-        let normalized_slug = slug.to_ascii_lowercase();
-        let Some(rec) = receipt.languages().get(&normalized_slug) else {
+        let Some(rec) = receipt.languages().get(slug) else {
             return false;
         };
         let Ok(query_bytes) = std::fs::read(source_dir.join(entry.query())) else {
@@ -553,22 +553,15 @@ fn install_from_source_dir(
     copy_file(&manifest_path, &stage_dir.join(PACK_MANIFEST_FILE))?;
 
     let mut fetched_repos: HashMap<(String, String), Utf8PathBuf> = HashMap::new();
-    let mut records: BTreeMap<String, InstalledLanguageRecord> = BTreeMap::new();
+    let mut records: BTreeMap<LanguageSlug, InstalledLanguageRecord> = BTreeMap::new();
     let mut language_slugs = Vec::with_capacity(manifest.languages().len());
     let mut pack_abi = tree_sitter::LANGUAGE_VERSION;
 
     for (slug, entry) in manifest.languages() {
-        let normalized_slug = slug.to_ascii_lowercase();
-        let record = stage_language_entry(
-            &normalized_slug,
-            entry,
-            source_dir,
-            &stage_dir,
-            &mut fetched_repos,
-        )?;
+        let record = stage_language_entry(slug, entry, source_dir, &stage_dir, &mut fetched_repos)?;
         pack_abi = record.abi_version();
-        records.insert(normalized_slug.clone(), record);
-        language_slugs.push(normalized_slug);
+        records.insert(slug.clone(), record);
+        language_slugs.push(slug.clone());
     }
 
     // Write receipt LAST inside staging dir via atomic write.
@@ -602,14 +595,14 @@ fn install_from_source_dir(
 }
 
 fn stage_language_entry(
-    normalized_slug: &str,
+    slug: &LanguageSlug,
     entry: &crate::pack::PackLanguageEntry,
     source_dir: &Utf8Path,
     stage_dir: &Utf8Path,
     fetched_repos: &mut HashMap<(String, String), Utf8PathBuf>,
 ) -> Result<InstalledLanguageRecord, Error> {
-    let display_name = entry.display_name(normalized_slug);
-    let symbol = entry.symbol(normalized_slug);
+    let display_name = entry.display_name(slug);
+    let symbol = entry.symbol(slug);
 
     let src_query = source_dir.join(entry.query());
     let query_bytes = std::fs::read(&src_query).map_err(|err| Error::ReadFile {
@@ -638,7 +631,7 @@ fn stage_language_entry(
         }
     };
     let lib_bucket = short_sha256(key_seed.as_bytes());
-    let lib_file = shared_lib_filename(normalized_slug);
+    let lib_file = shared_lib_filename(slug);
     let rel_lib = format!("lib/{lib_bucket}/{lib_file}");
     let dst_lib = stage_dir.join(&rel_lib);
     if let Some(parent) = dst_lib.parent() {

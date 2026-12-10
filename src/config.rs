@@ -9,6 +9,7 @@ use crate::fs::parse_xdg_dir;
 use crate::lang::LanguageDefinition;
 use crate::lang::LanguageOrigin;
 use crate::lang::LanguageRegistry;
+use crate::lang::LanguageSlug;
 use crate::lang::LanguageSpec;
 use crate::lang::load_grammar;
 use crate::pack::load_installed_packs;
@@ -21,7 +22,7 @@ pub const PROJECT_CONFIG_FILE: &str = ".bp.toml";
 // ast-grep-ignore: rust-no-single-field-struct
 struct ConfigFile {
     #[serde(default)]
-    languages: BTreeMap<String, LanguageConfigEntry>,
+    languages: BTreeMap<LanguageSlug, LanguageConfigEntry>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -86,7 +87,7 @@ pub fn apply_config_file(
     let base_dir = config_path.parent().unwrap_or_else(|| Utf8Path::new("."));
 
     for (slug, entry) in parsed.languages {
-        register_config_language(registry, base_dir, config_path, &slug, entry)?;
+        register_config_language(registry, base_dir, config_path, slug, entry)?;
     }
 
     Ok(())
@@ -96,16 +97,15 @@ fn register_config_language(
     registry: &mut LanguageRegistry,
     base_dir: &Utf8Path,
     config_path: &Utf8Path,
-    slug: &str,
+    slug: LanguageSlug,
     entry: LanguageConfigEntry,
 ) -> Result<(), Error> {
-    let normalized_slug = slug.to_ascii_lowercase();
-    let existing = registry.get(&normalized_slug);
+    let existing = registry.get(&slug);
 
     let display_name = entry
         .name
         .or_else(|| existing.map(|spec| spec.display_name().to_owned()))
-        .unwrap_or_else(|| capitalize_slug(&normalized_slug));
+        .unwrap_or_else(|| slug.default_display_name());
 
     let extensions = match entry.extensions {
         Some(exts) if !exts.is_empty() => exts,
@@ -113,7 +113,7 @@ fn register_config_language(
             .map(|spec| spec.extensions().to_vec())
             .filter(|exts| !exts.is_empty())
             .ok_or_else(|| Error::MissingExtensions {
-                language: normalized_slug.clone(),
+                language: slug.to_string(),
                 config: config_path.to_owned(),
             })?,
     };
@@ -128,16 +128,14 @@ fn register_config_language(
     let grammar = match entry.grammar {
         Some(grammar_raw) => {
             let grammar_path = resolve_config_path(base_dir, &grammar_raw);
-            let symbol = entry
-                .symbol
-                .unwrap_or_else(|| format!("tree_sitter_{}", normalized_slug.replace('-', "_")));
+            let symbol = entry.symbol.unwrap_or_else(|| slug.default_symbol());
             load_grammar(&display_name, &grammar_path, &symbol)?
         }
         None => match existing {
             Some(spec) => spec.compiled()?.grammar().clone(),
             None => {
                 return Err(Error::MissingGrammar {
-                    language: normalized_slug,
+                    language: slug.to_string(),
                     config: config_path.to_owned(),
                 });
             }
@@ -154,14 +152,14 @@ fn register_config_language(
         }
         None => {
             return Err(Error::MissingQuery {
-                language: normalized_slug,
+                language: slug.to_string(),
                 config: config_path.to_owned(),
             });
         }
     };
 
     let def = LanguageDefinition::new(
-        normalized_slug,
+        slug,
         display_name,
         LanguageOrigin::Config,
         grammar,
@@ -221,13 +219,5 @@ fn resolve_config_path(base_dir: &Utf8Path, raw: &str) -> Utf8PathBuf {
         path.to_owned()
     } else {
         base_dir.join(path)
-    }
-}
-
-fn capitalize_slug(slug: &str) -> String {
-    let mut chars = slug.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-        None => String::new(),
     }
 }
