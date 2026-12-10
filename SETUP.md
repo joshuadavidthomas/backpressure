@@ -42,7 +42,7 @@ Add it only if the user agrees, and leave the commit to them.
 
 ## 5. Show the user what `bp` finds
 
-Read `bp --help` before your first analysis. It explains the metrics, how to triage hotspots, and how to check your own edits with `bp diff`.
+Read `bp --help` before your first analysis. It explains the metrics, how to triage complex code, and how to check your own edits with `bp diff`.
 
 Unless the user asked for something else, run `bp report --functions --top 5`, read those functions, and tell the user what makes each one complex.
 

@@ -2,9 +2,26 @@
 
 Fast, Tree-sitter-backed code complexity metrics for coding agents and developers.
 
+Paste this into Claude Code, Codex, Cursor, Amp, or any other coding agent from your repository:
+
+```text
+Set up backpressure (bp) for me: read https://raw.githubusercontent.com/joshuadavidthomas/backpressure/main/SETUP.md and follow it.
+```
+
 Tests and type checkers tell a coding agent whether its code works, so it keeps iterating until everything passes. They do not flag a working change that adds deep nesting or sprawling conditionals. Usually you only spot that when you read the diff and ask the agent to simplify it.
 
-`bp` gives agents a local structural feedback loop modeled on Boundary's [`baml codequality`](https://boundaryml.com/blog/teaching-agents-to-write-maintainable-code) (featured in [AI That Works #83: Agentic Backpressure at Scale](https://boundaryml.com/podcast/2026-12-01-agentic-backpressure-at-scale)), brought to any language with a [Tree-sitter](https://tree-sitter.github.io/tree-sitter/) grammar. It computes per-function cognitive complexity, cyclomatic complexity, nesting depth, NPath complexity, exit count, and token-stream code duplication across 24 official language packs, so an agent can locate hotspots (`file:line`) and check complexity deltas and newly introduced duplicates on its own diffs as it works. `bp` always exits `0` when analysis succeeds; the numbers are advisory signals for deciding which functions to read.
+`bp` gives agents a local structural feedback loop modeled on Boundary's [`baml codequality`](https://boundaryml.com/blog/teaching-agents-to-write-maintainable-code) (featured in [AI That Works #83: Agentic Backpressure at Scale](https://boundaryml.com/podcast/2026-12-01-agentic-backpressure-at-scale)), brought to any language with a [Tree-sitter](https://tree-sitter.github.io/tree-sitter/) grammar, so an agent can find complex and copy-pasted code and see what its own edits did to it while it works.
+
+## What you get
+
+- **A map of where complexity lives.** `bp report` scores every function on cognitive complexity, cyclomatic complexity, nesting depth, NPath complexity, and exit count, and points at the worst ones by `file:line`.
+- **Feedback on every edit.** `bp diff` compares your changes against git and shows which of the functions you touched became more complex, so an agent catches a tangled change before you have to.
+- **Copy-paste detection.** `bp` finds code blocks repeated across files, ignoring comments and whitespace, and flags duplicates a change introduces, including code copied from files the change did not touch.
+- **Any Tree-sitter language.** 24 official [language packs](#language-packs) cover languages from Rust and Python to Swift and Zig, and a pack for a new language is a manifest plus a `.scm` query over its Tree-sitter grammar.
+- **Advice, not a gate.** `bp` exits `0` whenever analysis succeeds. The numbers tell you which functions to read, not what to change.
+- **Built for agents.** `bp --help` carries the triage workflow, metric definitions, and refactoring moves, and a companion skill tells agents to use it.
+
+Here is `bp report` on a sample of open-source code:
 
 <!-- [[[cog
 # Sample output: `just cog` regenerates it, `just cog --check` verifies it.
@@ -70,17 +87,9 @@ More detail: --files, --functions, --duplicates [PATHS...], --json, or bp diff [
 
 ## Installation
 
-### With a coding agent
+The agent prompt above follows [SETUP.md](SETUP.md) to build `bp` from source (using Rust, `git`, and a C compiler), install the language packs your repository uses, install the companion agent skill so coding agents know `bp` exists, and offer to add a reminder line to your `AGENTS.md` or `CLAUDE.md`, then shows the five most complex functions in your codebase. [SETUP.md](SETUP.md) also lists every file setup touches and how to undo it.
 
-Paste this into Claude Code, Codex, Cursor, Amp, or any other coding agent from your repository:
-
-```text
-Set up backpressure (bp) for me: read https://raw.githubusercontent.com/joshuadavidthomas/backpressure/main/SETUP.md and follow it.
-```
-
-Your agent follows [SETUP.md](SETUP.md) to build `bp` from source (using Rust, `git`, and a C compiler), install the language packs your repository uses, install the companion agent skill so coding agents know `bp` exists, and offer to add a reminder line to your `AGENTS.md` or `CLAUDE.md`, then shows the five most complex functions in your codebase. [SETUP.md](SETUP.md) also lists every file setup touches and how to undo it.
-
-### Manual installation
+To install by hand instead:
 
 `bp` builds from source and requires Rust Edition 2024 ([rust-toolchain.toml](rust-toolchain.toml) pins `1.99.1`), plus `git` and a C compiler (`cc`, `clang`, or `gcc`) on `PATH` for `bp lang add`.
 
@@ -125,56 +134,15 @@ Agents run `bp` after edits more reliably when your repository instructions name
 Run `bp diff` after editing code. When a function's complexity jumps, simplify it or tell me why the increase is worth it. `bp --help` explains the metrics.
 ```
 
-`bp --help` (or running `bp` with no arguments) carries the full triage workflow, metric definitions, and refactoring moves, so any agent with `bp` installed can read them directly.
-
-## Usage
-
-`bp` fits into a coding agent's edit loop, and you can run the same commands yourself:
-
-1. Orient on a codebase or directory with `bp report` and `bp report --functions --top 20`.
-2. Make edits, then run `bp diff` (or `bp diff --json`) to see whether complexity increased on the functions you touched.
-3. Read high-scoring functions directly and simplify nesting or control flow where it makes the code clearer.
-
-<!-- [[[cog sample("report", "--functions", "--top", "5") ]]] -->
-```sh
-$ bp report --functions --top 5
-  cog  cyc  nest  npath       exits  lines  function          location
-  124  34   7     103,062     1      143    search            typescript/hono/trie-router-node.ts:84
-  60   37   3     66,060,288  16     141    execute           go/cobra/command.go:905
-  53   26   5     10,240      1      67     defaultUsageFunc  go/cobra/command.go:1974
-  40   21   4     1,071       3      69     _encode_files     python/requests/models.py:183
-  37   19   4     160         3      77     prepare_body      python/requests/models.py:576
-```
-<!-- [[[end]]] -->
-
-### Drill into files, functions, or duplicates
+## Quickstart
 
 ```sh
-bp report --files
-bp report --functions --top 20
-bp report --functions src/metrics.rs --sort cognitive --top 10
-bp report --duplicates --top 10
-bp report --dupes --min-tokens 40 --min-lines 6
-bp report --lang rust --exclude 'vendor/**' --exclude 'generated/**'
-bp report -g 'src/**' --functions
+bp report                       # where complexity and duplication concentrate
+bp report --functions --top 20  # the most complex functions
+bp diff                         # what your uncommitted changes did
 ```
 
-`bp report` accepts one or more file or directory paths (defaulting to `.`), respects `.gitignore`, skips hidden directories, and filters files with ripgrep-style `-g`/`--glob` patterns (prefix with `!` to exclude). `--sort` accepts `cognitive` (default), `cyclomatic`, `nesting`, `npath`, `exits`, or `lines`. `--duplicates` (`--dupes`) lists repeated Tree-sitter leaf-token blocks across files (ignoring comments and whitespace), tunable with `--min-tokens` (default `35`) and `--min-lines` (default `4`). Every non-excluded file is analyzed equally—use `.bp.toml` `exclude`, `--exclude`, or `-g` to skip paths such as vendored, generated, or test files. `bp` analyzes files in parallel with a thread count chosen from your CPU cores; `-j N` (`--threads N`) sets it explicitly.
-
-### Check complexity deltas and new duplicates against git
-
-Compare your working tree (including untracked non-ignored files) against `HEAD` or another git ref to see per-function deltas for added, modified, and removed functions, plus duplicate clusters introduced in the diff (both repeated within changed files and copied from untouched repo files):
-
-```sh
-bp diff                  # working tree vs HEAD
-bp diff main --top 20    # working tree vs main
-bp diff main -- src      # only files under src/
-bp diff --json           # structured JSON
-```
-
-### JSON and color output
-
-Pass `--json` to `bp report` (with or without `--files`/`--functions`/`--duplicates`) or `bp diff` for structured output. ANSI color defaults to `auto` (disabled when piped or when `NO_COLOR` is set) and can be controlled with `--color auto|always|never`.
+`bp --help` (or `bp` with no arguments) is the manual: the workflow, refactoring moves, and every command. `bp help <command>` covers each command's views, options, output, and examples.
 
 ## Metrics
 
@@ -185,7 +153,7 @@ Pass `--json` to `bp report` (with or without `--files`/`--functions`/`--duplica
 | `nesting` | Maximum control-flow nesting depth inside a function. |
 | `npath` | Acyclic execution path count using arbitrary-precision integers so path counts never overflow. |
 | `exits` | Count of `return`, `throw`, `raise`, and similar exit statements (minimum `1` per function). |
-| `duplicates` | Repeated maximal Tree-sitter leaf-token sequences (ignoring comments and whitespace) meeting `min_tokens` (default `35`) and `min_lines` (default `4`), summarized in the overview and expanded with `--duplicates` or `bp diff`. |
+| `duplicates` | Repeated maximal Tree-sitter leaf-token sequences, ignoring comments and whitespace, of at least `min_tokens` tokens (default `35`) spanning at least `min_lines` lines (default `4`). |
 
 Parsers and state machines often score high even when written cleanly, and splitting straightforward linear code into tiny wrappers to lower a number usually hurts readability.
 

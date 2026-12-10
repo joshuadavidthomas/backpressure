@@ -85,16 +85,55 @@ bp is triage, not a score to chase: judge clarity from the code itself. Inherent
 
 const AFTER_LONG_HELP: &str = "\
 Workflow:
-  1. Triage hotspots (when auditing or refactoring): run `bp report`, `bp report --functions --top 20 [PATH]`, or `bp report --duplicates [PATH]`, then read the flagged code to separate accidental complexity or duplication from inherent structure.
+  1. Triage (when auditing or refactoring): `bp report` shows where complexity and duplication concentrate, and its views narrow that to files, functions, or duplicate clusters. Read the flagged code to separate accidental complexity or duplication from inherent structure.
   2. Simplify accidental complexity and consolidate repeated blocks using the moves below.
-  3. Verify as you go (after each refactor, feature, or optimization): run `bp diff` (or `bp diff <ref>`). Every touched function with a sharp complexity jump or newly introduced duplicate cluster is either simplified or surfaced to the user with the tradeoff.
+  3. Verify as you go (after each refactor, feature, or optimization): `bp diff` shows how the functions you touched changed and which duplicates you introduced. Every touched function with a sharp complexity jump or newly introduced duplicate cluster is either simplified or surfaced to the user with the tradeoff.
 
 Refactoring moves:
   - Flatten nesting with guard clauses and early returns; a higher `exits` count is expected and healthy.
   - Collapse branching state into enums, unions, or structs with exhaustive `match`/`switch` dispatch.
   - Use declarative pipelines (`filter`, `map`, iterators) for collection transforms.
   - Extract a cohesive sub-operation at `nesting >= 4` or high cognitive complexity; leave clear linear code inline.
-  - When identical setup or context blocks repeat across call sites, push that work into the callee or context manager instead of copying it at each site.";
+  - When identical setup or context blocks repeat across call sites, push that work into the callee or context manager instead of copying it at each site.
+
+Exit status:
+  bp exits 0 whenever analysis succeeds, whatever the numbers say: the metrics are advisory. A non-zero exit means bp itself failed, such as an invalid argument, an invalid config file, or a failed git command.
+
+Run `bp help <COMMAND>` for a command's views, options, output, and examples.";
+
+const REPORT_AFTER_LONG_HELP: &str = "\
+Views (default: the overview):
+  (none)        Overview: file, function, and line counts per language, duplication share, and for each metric its total, average, maximum, and worst function.
+  --files       One row per file: the highest value of each metric among its functions, plus function and line counts.
+  --functions   One row per function: every metric and its `file:line`.
+  --duplicates  Duplicate clusters: each repeated block's copy count, token count, and line span, followed by every location.
+
+Rows sort by --sort, highest first, and --top N keeps the first N rows or clusters.
+
+Duplicates are maximal runs of Tree-sitter leaf tokens, ignoring comments and whitespace, that occur at least twice and meet --min-tokens and --min-lines. A `[duplicates]` table in `.bp.toml` sets the defaults.
+
+PATHs default to the current directory. bp respects `.gitignore`, skips hidden directories, and skips `exclude` patterns from `.bp.toml` except for paths named on the command line.
+
+Examples:
+  bp report
+  bp report --functions --top 20
+  bp report --functions src --sort nesting --top 10
+  bp report --files --lang rust
+  bp report --duplicates --top 10
+  bp report -g 'src/**' --exclude 'src/generated/**'";
+
+const DIFF_AFTER_LONG_HELP: &str = "\
+Compares the working tree, including untracked files that are not ignored, against REF (default: HEAD). Pass PATHs after `--` to limit the comparison.
+
+Output:
+  A summary line of added, changed, and removed functions with the net change in cognitive and cyclomatic complexity, then one row per touched function sorted by --sort. Added functions show `+value`, removed functions `-value`, and changed functions `before->after (delta)`.
+  Duplicates introduced: clusters the change creates, whether the block repeats within changed files or copies code from files the change did not touch.
+
+Examples:
+  bp diff
+  bp diff main --top 20
+  bp diff main -- src
+  bp diff --json";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -117,8 +156,10 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Report complexity and duplication metrics: overview, per-file, per-function, or duplicate clusters.
+    #[command(after_long_help = REPORT_AFTER_LONG_HELP)]
     Report(ReportArgs),
     /// Compare the working tree against a git ref, showing per-function complexity deltas and new duplicates.
+    #[command(after_long_help = DIFF_AFTER_LONG_HELP)]
     Diff(DiffArgs),
     /// Manage language packs (`add`, `list`, `remove`, `update`, `init`, `cache`).
     Lang {
