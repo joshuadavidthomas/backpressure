@@ -118,6 +118,11 @@ impl FunctionMetrics {
     }
 
     #[must_use]
+    pub const fn end_line(&self) -> usize {
+        self.end_line
+    }
+
+    #[must_use]
     pub const fn lines(&self) -> usize {
         self.lines
     }
@@ -696,7 +701,7 @@ pub fn extract_file_tokens(
     Ok(extract_tokens(&tree, source, &index))
 }
 
-fn parse_with_cached_parser(
+pub(crate) fn parse_with_cached_parser(
     path: &Utf8Path,
     spec: &LanguageSpec,
     compiled: &crate::lang::CompiledLanguage,
@@ -791,25 +796,39 @@ impl FileCollector<'_> {
     }
 }
 
-fn measure_function(
+/// Raw control-flow totals accumulated by a single CST walk of a function body.
+#[derive(Clone, Copy)]
+pub(crate) struct FlowCounts {
+    cognitive: u64,
+    cyclomatic: u64,
+    max_nesting: u64,
+    explicit_exits: u64,
+}
+
+impl FlowCounts {
+    pub(crate) const fn new(
+        cognitive: u64,
+        cyclomatic: u64,
+        max_nesting: u64,
+        explicit_exits: u64,
+    ) -> Self {
+        Self {
+            cognitive,
+            cyclomatic,
+            max_nesting,
+            explicit_exits,
+        }
+    }
+}
+
+pub(crate) fn finish_function_metrics(
     fn_node: Node<'_>,
     name: &str,
     path: &Arc<Utf8Path>,
     language_slug: &Arc<str>,
     index: &QueryIndex,
+    flow: FlowCounts,
 ) -> FunctionMetrics {
-    let mut flow = FlowAccumulator {
-        cognitive: 0,
-        cyclomatic: 1,
-        max_nesting: 0,
-        explicit_exits: 0,
-    };
-
-    let mut cursor = fn_node.walk();
-    for child in fn_node.named_children(&mut cursor) {
-        walk_flow(child, fn_node.id(), index, 0, None, &mut flow);
-    }
-
     let npath = compute_function_npath(fn_node, index);
     let exits = compute_exits(fn_node, flow.explicit_exits, index);
 
@@ -832,11 +851,21 @@ fn measure_function(
     }
 }
 
-struct FlowAccumulator {
-    cognitive: u64,
-    cyclomatic: u64,
-    max_nesting: u64,
-    explicit_exits: u64,
+fn measure_function(
+    fn_node: Node<'_>,
+    name: &str,
+    path: &Arc<Utf8Path>,
+    language_slug: &Arc<str>,
+    index: &QueryIndex,
+) -> FunctionMetrics {
+    let mut flow = FlowCounts::new(0, 1, 0, 0);
+
+    let mut cursor = fn_node.walk();
+    for child in fn_node.named_children(&mut cursor) {
+        walk_flow(child, fn_node.id(), index, 0, None, &mut flow);
+    }
+
+    finish_function_metrics(fn_node, name, path, language_slug, index, flow)
 }
 
 fn walk_flow(
@@ -845,7 +874,7 @@ fn walk_flow(
     index: &QueryIndex,
     nesting: u64,
     parent_logical: Option<LogicalOp>,
-    acc: &mut FlowAccumulator,
+    acc: &mut FlowCounts,
 ) {
     if !index.has_flow_in(node.start_byte(), node.end_byte()) {
         return;
@@ -924,7 +953,7 @@ fn walk_branch_children(
     root_fn_id: usize,
     index: &QueryIndex,
     nesting: u64,
-    acc: &mut FlowAccumulator,
+    acc: &mut FlowCounts,
 ) {
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
@@ -948,7 +977,7 @@ fn walk_children(
     index: &QueryIndex,
     nesting: u64,
     parent_logical: Option<LogicalOp>,
-    acc: &mut FlowAccumulator,
+    acc: &mut FlowCounts,
 ) {
     if node.named_child_count() == 0 {
         return;
@@ -959,7 +988,7 @@ fn walk_children(
     }
 }
 
-fn wraps_elif(node: Node<'_>, index: &QueryIndex) -> bool {
+pub(crate) fn wraps_elif(node: Node<'_>, index: &QueryIndex) -> bool {
     if node.named_child_count() == 0 {
         return false;
     }
@@ -968,7 +997,7 @@ fn wraps_elif(node: Node<'_>, index: &QueryIndex) -> bool {
         .any(|child| index.role(child) == Some(ControlRole::ElseIf))
 }
 
-fn wraps_branch_continuation(node: Node<'_>, index: &QueryIndex) -> bool {
+pub(crate) fn wraps_branch_continuation(node: Node<'_>, index: &QueryIndex) -> bool {
     if node.named_child_count() == 0 {
         return false;
     }

@@ -29,6 +29,26 @@ impl fmt::Display for InvalidPackNameReason {
     }
 }
 
+/// Reason why a `bp explain` target string failed to parse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InvalidExplainTargetReason {
+    Empty,
+    MissingLineNumber,
+    ZeroLineNumber,
+    InvalidLineNumber,
+}
+
+impl fmt::Display for InvalidExplainTargetReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => f.write_str("target must not be empty"),
+            Self::MissingLineNumber => f.write_str("expected a 1-indexed line number after `:`"),
+            Self::ZeroLineNumber => f.write_str("line numbers are 1-indexed (must be >= 1)"),
+            Self::InvalidLineNumber => f.write_str("line number is out of range"),
+        }
+    }
+}
+
 /// Failure of a single target within a batch pack operation.
 #[derive(Debug)]
 pub struct BatchPackFailure {
@@ -290,11 +310,52 @@ pub enum Error {
         source: rayon::ThreadPoolBuildError,
     },
 
+    #[error("invalid explain target `{target}`: {reason}")]
+    InvalidExplainTarget {
+        target: String,
+        reason: InvalidExplainTargetReason,
+    },
+
+    #[error("unsupported file {path} ({})", unsupported_explain_hint(pack_hint.as_deref()))]
+    UnsupportedExplainFile {
+        path: Utf8PathBuf,
+        pack_hint: Option<String>,
+    },
+
+    #[error("no function spans line {line} in {path}")]
+    NoFunctionAtLine { path: Utf8PathBuf, line: usize },
+
+    #[error(
+        "no function matching {} found in {path}",
+        format_function_names(names)
+    )]
+    FunctionNotFound {
+        path: Utf8PathBuf,
+        names: Vec<String>,
+    },
+
     #[error("failed to serialize JSON output: {0}")]
     Json(#[from] serde_json::Error),
 
     #[error("failed to write output: {0}")]
     Write(#[from] std::io::Error),
+}
+
+fn unsupported_explain_hint(pack_hint: Option<&str>) -> String {
+    match pack_hint {
+        Some(pack) => format!(
+            "no pack installed for this file — run `bp lang add {pack}`, or pass `--lang <LANG>`"
+        ),
+        None => String::from("no registered language matches its extension; pass `--lang <LANG>`"),
+    }
+}
+
+fn format_function_names(names: &[String]) -> String {
+    names
+        .iter()
+        .map(|name| format!("`{name}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn unknown_language_hint(name: &str, installed: &[String]) -> String {
