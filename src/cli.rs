@@ -132,6 +132,24 @@ Examples:
   bp report --duplicates --top 10
   bp report -g 'src/**' --exclude 'src/generated/**'";
 
+const EXPLAIN_AFTER_LONG_HELP: &str = "\
+TARGET is a file, or `FILE:LINE` to explain the innermost function spanning that line. A file alone explains every function in it, sorted by --sort; --function NAME selects functions by name.
+
+Output:
+  Each function prints its location and metric totals, then one row per line that contributes to them:
+  cog     Cognitive increment. `+N (1+P)` is 1 for the construct plus P for the nesting around it; `-` adds nothing.
+  cyc     Cyclomatic increment, or `-`.
+  depth   Control-flow nesting depth of the construct; `(peak)` marks the deepest level, which is the function's nesting score.
+  role    The construct as written in the source: if, else, match, case, for, catch, &&, return, and so on.
+  source  The line's code, truncated to 100 characters.
+  The cog column sums to the function's cognitive score and the cyc column to its cyclomatic score minus 1. Return, throw, and similar rows make up the exits count, which is at least 1. NPath is reported as a total only.
+
+Examples:
+  bp explain src/metrics.rs:780
+  bp explain src/metrics.rs --top 5
+  bp explain src/metrics.rs --function walk_flow
+  bp explain script --lang rust --json";
+
 const DIFF_AFTER_LONG_HELP: &str = "\
 Compares the working tree, including untracked files that are not ignored, against REF (default: HEAD). Pass PATHs after `--` to limit the comparison.
 
@@ -172,6 +190,7 @@ enum Command {
     #[command(after_long_help = DIFF_AFTER_LONG_HELP)]
     Diff(DiffArgs),
     /// Attribute complexity metrics line by line for a file or function (`<FILE>` or `<FILE>:<LINE>`).
+    #[command(after_long_help = EXPLAIN_AFTER_LONG_HELP)]
     Explain(ExplainArgs),
     /// Manage language packs (`add`, `list`, `remove`, `update`, `init`, `cache`).
     Lang {

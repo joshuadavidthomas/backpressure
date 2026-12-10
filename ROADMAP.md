@@ -13,6 +13,7 @@
 
 ### Workflow & Extensibility
 - [x] Git diff mode (`bp diff`) reporting per-function before/after deltas for added, changed, and removed functions plus newly introduced duplicate clusters.
+- [x] Line-by-line attribution (`bp explain`) of each function's cognitive and cyclomatic complexity, nesting, and exits.
 - [x] Dynamic language plugins via layered `.bp.toml` / `~/.config/backpressure/config.toml` (`libloading` shared library + `.scm` query), verified on external grammars (`langs/exact/`).
 - [x] Companion coding-agent skill in `skills/backpressure/SKILL.md`.
 
