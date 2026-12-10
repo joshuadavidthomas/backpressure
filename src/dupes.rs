@@ -189,6 +189,15 @@ impl<'a> FileTokenInput<'a> {
     }
 }
 
+/// Whether a duplicate's first line is entirely part of it, or only from some token onward.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirstLine {
+    /// The duplicate begins with the line's first token.
+    Whole,
+    /// The duplicate begins partway into the line, after code that differs between the copies.
+    Partial,
+}
+
 /// A single location where a duplicated token sequence occurs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DuplicateOccurrence {
@@ -197,6 +206,8 @@ pub struct DuplicateOccurrence {
     end_line: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     function: Option<String>,
+    #[serde(skip)]
+    first_line: FirstLine,
 }
 
 impl DuplicateOccurrence {
@@ -223,6 +234,11 @@ impl DuplicateOccurrence {
     #[must_use]
     pub fn function(&self) -> Option<&str> {
         self.function.as_deref()
+    }
+
+    #[must_use]
+    pub const fn first_line(&self) -> FirstLine {
+        self.first_line
     }
 
     pub(crate) fn set_function(&mut self, function: Option<String>) {
@@ -1245,11 +1261,20 @@ fn accept_cluster(
         let file = layout.files[occ.file_idx];
         let first_tok = file.tokens[occ.local_offset];
         let last_tok = file.tokens[occ.local_offset + len - 1];
+        let first_line = match occ
+            .local_offset
+            .checked_sub(1)
+            .map(|prev| file.tokens[prev])
+        {
+            Some(prev) if prev.end_line == first_tok.start_line => FirstLine::Partial,
+            _ => FirstLine::Whole,
+        };
         occurrences.push(DuplicateOccurrence {
             file: Arc::clone(file.path),
             start_line: first_tok.start_line as usize,
             end_line: last_tok.end_line as usize,
             function: None,
+            first_line,
         });
     }
 

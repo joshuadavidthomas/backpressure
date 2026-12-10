@@ -29,6 +29,7 @@ use crate::diff::FunctionDiff;
 use crate::diff::MetricSnapshot;
 use crate::dupes::DuplicateCluster;
 use crate::dupes::DuplicateSort;
+use crate::dupes::FirstLine;
 use crate::error::Error;
 use crate::explain::Contributor;
 use crate::explain::FileExplanation;
@@ -1311,19 +1312,30 @@ fn read_snippet_preview(
             continue;
         }
         let text = String::from_utf8_lossy(&raw);
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
+        let line = text.trim_end();
+        if line.is_empty() {
             continue;
         }
         if lines.len() < MAX_SNIPPET_LINES {
-            lines.push(trimmed.to_owned());
+            lines.push(line.to_owned());
         } else {
             truncation = SnippetTruncation::Truncated;
             break;
         }
     }
 
+    dedent(&mut lines);
     (!lines.is_empty()).then_some(SnippetPreview { lines, truncation })
+}
+
+/// Strip the indentation every line shares, keeping each line's indentation relative to the rest.
+fn dedent(lines: &mut [String]) {
+    let indent_of = |line: &str| line.len() - line.trim_start().len();
+    let common = lines.iter().map(|line| indent_of(line)).min().unwrap_or(0);
+    for line in lines {
+        // Leading whitespace is ASCII here, so `common` falls on a char boundary of every line.
+        line.drain(..common);
+    }
 }
 
 fn render_duplicate_clusters<W: Write>(
@@ -1393,8 +1405,13 @@ fn write_cluster_snippet(
         Some(root) => root.join(first.file()),
         None => first.file().to_owned(),
     };
-    let Some(preview) = read_snippet_preview(&disk_path, first.start_line(), first.end_line())
-    else {
+    // A partial first line starts with code that differs between the copies, so the preview
+    // begins at the first line that lies entirely inside the duplicate.
+    let start_line = match first.first_line() {
+        FirstLine::Partial if first.start_line() < first.end_line() => first.start_line() + 1,
+        FirstLine::Partial | FirstLine::Whole => first.start_line(),
+    };
+    let Some(preview) = read_snippet_preview(&disk_path, start_line, first.end_line()) else {
         return Ok(());
     };
     for line in &preview.lines {

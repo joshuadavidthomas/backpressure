@@ -839,9 +839,9 @@ fn snippet_preview_caps_long_blocks_at_three_lines() {
     assert_eq!(
         snippet_lines,
         vec![
-            "      | def api_fetch(request):",
             "      | user_profile = getattr(request.user, 'profile', None)",
             "      | client_id = getattr(user_profile, 'client_id', None)",
+            "      | with propmix_call_context(",
             "      | ...",
         ]
     );
