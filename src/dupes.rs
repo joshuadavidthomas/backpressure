@@ -499,6 +499,7 @@ fn extract_normalized_stream(tree: &Tree, source: &[u8], index: &QueryIndex) -> 
         }
     });
 
+    verbatim_hashes.shrink_to_fit();
     TokenStream {
         tokens,
         verbatim_hashes,
@@ -532,6 +533,10 @@ where
 
         while !cursor.goto_next_sibling() {
             if !cursor.goto_parent() {
+                // Capacity is reserved for one token per 4 source bytes, but real code averages
+                // about one per 7: shrink so every analyzed file does not hold the slack until
+                // duplicate detection runs.
+                tokens.shrink_to_fit();
                 return tokens;
             }
         }
@@ -1125,7 +1130,15 @@ fn detect_language_duplicates(
         return;
     }
 
-    let raw_segments = collect_candidate_segments(files, config.tokens);
+    let mut raw_segments = collect_candidate_segments(files, config.tokens);
+    if pass.filter == MatchFilter::BranchingOnly {
+        // Every match lies within one segment, so a segment without a branch cannot yield one.
+        // Dropping them before the suffix array skips the imports and tables that dominate
+        // normalized repeats.
+        raw_segments.retain(|&(file_idx, start, end)| {
+            files[file_idx as usize].has_branch_in(start, end - start)
+        });
+    }
     if raw_segments.is_empty() {
         return;
     }
@@ -1285,6 +1298,16 @@ fn try_accept_candidate(
         .positions
         .extend(sa[lo..=hi].iter().map(|&p| p as usize));
     if scratch.positions.len() < config.occurrences {
+        return;
+    }
+    if pass.filter == MatchFilter::BranchingOnly
+        && !scratch.positions.iter().any(|&pos| {
+            layout
+                .locate(pos)
+                .is_some_and(|(file_idx, offset)| layout.files[file_idx].has_branch_in(offset, len))
+        })
+    {
+        // Cheap early exit: the full-length span is the widest any occurrence can be.
         return;
     }
 
