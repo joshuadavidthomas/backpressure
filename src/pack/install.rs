@@ -8,6 +8,7 @@ use rayon::prelude::*;
 use tempfile::TempDir;
 use tree_sitter::Query;
 
+use crate::error::BatchPackFailure;
 use crate::error::Error;
 use crate::fs::LockMode;
 use crate::fs::LockedFile;
@@ -190,9 +191,7 @@ pub fn remove_pack(packs_root: &Utf8Path, name: &PackName) -> Result<Utf8PathBuf
 
     let target = packs_root.join(name.as_str());
     if !target.exists() {
-        return Err(Error::PackNotInstalled {
-            name: name.to_string(),
-        });
+        return Err(Error::PackNotInstalled { name: name.clone() });
     }
     rm_pack_dir(&target, INSTALL_META_FILE)?;
     Ok(target)
@@ -213,9 +212,7 @@ pub fn update_packs(
             let found = installed
                 .iter()
                 .find(|pack| pack.name() == name)
-                .ok_or_else(|| Error::PackNotInstalled {
-                    name: name.to_string(),
-                })?;
+                .ok_or_else(|| Error::PackNotInstalled { name: name.clone() })?;
             out.push(found);
         }
         out
@@ -356,23 +353,18 @@ fn collect_batch_outcomes(
     outcomes: Vec<(String, Result<InstalledPack, Error>)>,
 ) -> Result<Vec<InstalledPack>, Error> {
     let mut installed = Vec::new();
-    let mut errors: Vec<(String, String)> = Vec::new();
+    let mut failures = Vec::new();
     for (target, res) in outcomes {
         match res {
             Ok(pack) => installed.push(pack),
-            Err(err) => errors.push((target, err.to_string())),
+            Err(err) => failures.push(BatchPackFailure::new(target, err)),
         }
     }
-    if errors.is_empty() {
+    if failures.is_empty() {
         return Ok(installed);
     }
-    errors.sort_by(|a, b| a.0.cmp(&b.0));
-    let details = errors
-        .into_iter()
-        .map(|(target, msg)| format!("  - {target}: {msg}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    Err(Error::BatchPack { details })
+    failures.sort_by(|a, b| a.target().cmp(b.target()));
+    Err(Error::BatchPack { failures })
 }
 
 fn receipt_is_compatible(pack_dir: &Utf8Path, receipt: &InstallMetadata) -> bool {
@@ -757,9 +749,10 @@ fn compile_grammar(
     }
     cmd.arg("-o").arg(output_lib.as_std_path());
 
-    let output = cmd.output().map_err(|err| Error::CompileGrammar {
+    let output = cmd.output().map_err(|source| Error::LaunchCompiler {
         language: language_name.to_owned(),
-        detail: format!("failed to launch `{compiler}`: {err}"),
+        compiler,
+        source,
     })?;
 
     if !output.status.success() {

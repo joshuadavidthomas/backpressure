@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use crate::error::Error;
+use crate::error::InvalidPackNameReason;
 use crate::fs::parse_xdg_dir;
 use crate::lang::LanguageOrigin;
 use crate::lang::LanguageRegistry;
@@ -180,30 +181,15 @@ impl Catalog {
     }
 }
 
-/// Top-level `pack.toml` manifest inside a language pack directory.
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct PackManifest {
+#[derive(Deserialize)]
+struct PackManifestWire {
     pack: PackMetadata,
     #[serde(default)]
     languages: BTreeMap<LanguageSlug, PackLanguageEntry>,
 }
 
-impl PackManifest {
-    /// Load and validate a `pack.toml` file from disk.
-    pub fn load(path: &Utf8Path) -> Result<Self, Error> {
-        let raw = std::fs::read_to_string(path).map_err(|err| Error::ReadFile {
-            path: path.to_owned(),
-            source: err,
-        })?;
-        let manifest: Self = toml::from_str(&raw).map_err(|err| Error::ParseConfig {
-            path: path.to_owned(),
-            source: err,
-        })?;
-        manifest.validate(path)?;
-        Ok(manifest)
-    }
-
-    fn validate(&self, path: &Utf8Path) -> Result<(), Error> {
+impl PackManifestWire {
+    fn into_manifest(self, path: &Utf8Path) -> Result<PackManifest, Error> {
         if self.languages.is_empty() {
             return Err(Error::InvalidPackManifest {
                 pack: self.pack.name.to_string(),
@@ -219,7 +205,32 @@ impl PackManifest {
                 });
             }
         }
-        Ok(())
+        Ok(PackManifest {
+            pack: self.pack,
+            languages: self.languages,
+        })
+    }
+}
+
+/// Top-level `pack.toml` manifest inside a language pack directory.
+#[derive(Debug, Clone, Serialize)]
+pub struct PackManifest {
+    pack: PackMetadata,
+    languages: BTreeMap<LanguageSlug, PackLanguageEntry>,
+}
+
+impl PackManifest {
+    /// Load and parse a `pack.toml` file from disk into a validated manifest.
+    pub fn load(path: &Utf8Path) -> Result<Self, Error> {
+        let raw = std::fs::read_to_string(path).map_err(|err| Error::ReadFile {
+            path: path.to_owned(),
+            source: err,
+        })?;
+        let wire: PackManifestWire = toml::from_str(&raw).map_err(|err| Error::ParseConfig {
+            path: path.to_owned(),
+            source: err,
+        })?;
+        wire.into_manifest(path)
     }
 
     #[must_use]
@@ -776,16 +787,28 @@ impl PackName {
     /// and removals cannot escape the packs root.
     pub fn new(name: &str) -> Result<Self, Error> {
         let name = name.to_ascii_lowercase();
-        let valid = !name.is_empty()
-            && name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-            && !name.starts_with('-');
-        if valid {
-            Ok(Self(name))
-        } else {
-            Err(Error::InvalidPackName { name })
+        if name.is_empty() {
+            return Err(Error::InvalidPackName {
+                name,
+                reason: InvalidPackNameReason::Empty,
+            });
         }
+        if name.starts_with('-') {
+            return Err(Error::InvalidPackName {
+                name,
+                reason: InvalidPackNameReason::LeadingHyphen,
+            });
+        }
+        if !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(Error::InvalidPackName {
+                name,
+                reason: InvalidPackNameReason::InvalidCharacter,
+            });
+        }
+        Ok(Self(name))
     }
 
     #[must_use]
