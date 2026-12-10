@@ -7,6 +7,7 @@ use backpressure::fs::ensure_cachedir_tag;
 use backpressure::fs::ensure_gitignore;
 use backpressure::fs::rm_rf;
 use backpressure::lang::LanguageRegistry;
+use backpressure::lang::LanguageSlug;
 use backpressure::metrics::MetricKind;
 use backpressure::metrics::TestInclusion;
 use backpressure::pack::Catalog;
@@ -302,7 +303,7 @@ fn receipt_supports_legacy_v0_and_rejects_future_schema_cleanly() {
         &PackSource::Catalog(PackName::new("rust").expect("pack name"))
     );
     assert_eq!(
-        v0.library_for("rust"),
+        v0.library_for(&LanguageSlug::new("rust")),
         Some("lib/libtree_sitter_rust.dylib")
     );
 
@@ -326,7 +327,11 @@ fn compiled_lua_library() -> Utf8PathBuf {
     support::pack_registry(&["lua"]).expect("lua pack");
     let compiled = support::test_packs_root().join("lua");
     let receipt = InstallMetadata::load(&compiled.join(INSTALL_META_FILE)).expect("lua receipt");
-    compiled.join(receipt.library_for("lua").expect("lua library"))
+    compiled.join(
+        receipt
+            .library_for(&LanguageSlug::new("lua"))
+            .expect("lua library"),
+    )
 }
 
 /// Write a Lua pack that reuses an already compiled grammar, so installing it needs no compiler.

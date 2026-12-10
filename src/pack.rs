@@ -15,6 +15,7 @@ use crate::error::Error;
 use crate::fs::parse_xdg_dir;
 use crate::lang::LanguageOrigin;
 use crate::lang::LanguageRegistry;
+use crate::lang::LanguageSlug;
 use crate::lang::LanguageSpec;
 use crate::lang::LazyLanguageDefinition;
 
@@ -184,7 +185,7 @@ impl Catalog {
 pub struct PackManifest {
     pack: PackMetadata,
     #[serde(default)]
-    languages: BTreeMap<String, PackLanguageEntry>,
+    languages: BTreeMap<LanguageSlug, PackLanguageEntry>,
 }
 
 impl PackManifest {
@@ -213,7 +214,7 @@ impl PackManifest {
         for (slug, lang) in &self.languages {
             if lang.extensions.is_empty() {
                 return Err(Error::MissingExtensions {
-                    language: slug.clone(),
+                    language: slug.to_string(),
                     config: path.to_owned(),
                 });
             }
@@ -227,7 +228,7 @@ impl PackManifest {
     }
 
     #[must_use]
-    pub const fn languages(&self) -> &BTreeMap<String, PackLanguageEntry> {
+    pub const fn languages(&self) -> &BTreeMap<LanguageSlug, PackLanguageEntry> {
         &self.languages
     }
 }
@@ -275,10 +276,10 @@ pub struct PackLanguageEntry {
 
 impl PackLanguageEntry {
     #[must_use]
-    pub fn display_name(&self, slug: &str) -> String {
+    pub fn display_name(&self, slug: &LanguageSlug) -> String {
         self.name
             .clone()
-            .unwrap_or_else(|| capitalize_slug(&slug.to_ascii_lowercase()))
+            .unwrap_or_else(|| slug.default_display_name())
     }
 
     #[must_use]
@@ -302,13 +303,8 @@ impl PackLanguageEntry {
     }
 
     #[must_use]
-    pub fn symbol(&self, slug: &str) -> String {
-        self.symbol.clone().unwrap_or_else(|| {
-            format!(
-                "tree_sitter_{}",
-                slug.to_ascii_lowercase().replace('-', "_")
-            )
-        })
+    pub fn symbol(&self, slug: &LanguageSlug) -> String {
+        self.symbol.clone().unwrap_or_else(|| slug.default_symbol())
     }
 
     #[must_use]
@@ -471,10 +467,10 @@ struct ReceiptWire {
     #[serde(default)]
     abi_version: usize,
     #[serde(default)]
-    languages: BTreeMap<String, InstalledLanguageRecord>,
+    languages: BTreeMap<LanguageSlug, InstalledLanguageRecord>,
     /// Legacy v0 field (`libraries = { rust = "lib/..." }`), migrated in-memory on load.
     #[serde(default, skip_serializing)]
-    libraries: BTreeMap<String, String>,
+    libraries: BTreeMap<LanguageSlug, String>,
 }
 
 /// Metadata written atomically to `installed.toml` inside an installed pack directory.
@@ -485,7 +481,7 @@ pub struct InstallMetadata {
     pack_version: String,
     target: String,
     abi_version: usize,
-    languages: BTreeMap<String, InstalledLanguageRecord>,
+    languages: BTreeMap<LanguageSlug, InstalledLanguageRecord>,
 }
 
 impl InstallMetadata {
@@ -495,7 +491,7 @@ impl InstallMetadata {
         pack_version: String,
         target: String,
         abi_version: usize,
-        languages: BTreeMap<String, InstalledLanguageRecord>,
+        languages: BTreeMap<LanguageSlug, InstalledLanguageRecord>,
     ) -> Self {
         Self {
             schema_version: CURRENT_RECEIPT_SCHEMA,
@@ -533,12 +529,12 @@ impl InstallMetadata {
     }
 
     #[must_use]
-    pub const fn languages(&self) -> &BTreeMap<String, InstalledLanguageRecord> {
+    pub const fn languages(&self) -> &BTreeMap<LanguageSlug, InstalledLanguageRecord> {
         &self.languages
     }
 
     #[must_use]
-    pub fn library_for(&self, slug: &str) -> Option<&str> {
+    pub fn library_for(&self, slug: &LanguageSlug) -> Option<&str> {
         self.languages
             .get(slug)
             .map(InstalledLanguageRecord::library)
@@ -624,7 +620,7 @@ pub struct InstalledPackSummary {
     version: String,
     description: String,
     source: Option<PackSource>,
-    languages: Vec<String>,
+    languages: Vec<LanguageSlug>,
     extensions: Vec<String>,
     path: Utf8PathBuf,
 }
@@ -652,7 +648,7 @@ impl InstalledPackSummary {
     }
 
     #[must_use]
-    pub fn languages(&self) -> &[String] {
+    pub fn languages(&self) -> &[LanguageSlug] {
         &self.languages
     }
 
@@ -828,8 +824,8 @@ impl From<PackName> for String {
 
 /// Platform-appropriate shared library filename for `slug`.
 #[must_use]
-pub fn shared_lib_filename(slug: &str) -> String {
-    let ident = slug.to_ascii_lowercase().replace('-', "_");
+pub fn shared_lib_filename(slug: &LanguageSlug) -> String {
+    let ident = slug.c_ident();
     #[cfg(target_os = "macos")]
     {
         format!("libtree_sitter_{ident}.dylib")
@@ -876,16 +872,14 @@ pub fn load_pack_dir(registry: &mut LanguageRegistry, pack_dir: &Utf8Path) -> Re
     };
 
     for (slug, entry) in manifest.languages() {
-        let normalized_slug = slug.to_ascii_lowercase();
-        let display_name = entry.display_name(&normalized_slug);
-        let symbol = entry.symbol(&normalized_slug);
+        let display_name = entry.display_name(slug);
+        let symbol = entry.symbol(slug);
 
-        let lib_path =
-            resolve_pack_library_path(pack_dir, &normalized_slug, entry, install_meta.as_ref());
+        let lib_path = resolve_pack_library_path(pack_dir, slug, entry, install_meta.as_ref());
         let query_path = resolve_relative_path(pack_dir, entry.query());
 
         let def = LazyLanguageDefinition::new(
-            normalized_slug,
+            slug.clone(),
             display_name,
             LanguageOrigin::Pack,
             lib_path,
@@ -952,7 +946,7 @@ fn inspect_single_pack(pack_dir: &Utf8Path) -> Result<InstalledPackSummary, Erro
     let mut languages = Vec::new();
     let mut extensions = Vec::new();
     for (slug, lang) in manifest.languages() {
-        languages.push(slug.to_ascii_lowercase());
+        languages.push(slug.clone());
         for ext in lang.extensions() {
             if !extensions.contains(ext) {
                 extensions.push(ext.clone());
@@ -1001,7 +995,7 @@ fn candidate_pack_dirs(packs_root: &Utf8Path) -> Result<Vec<Utf8PathBuf>, Error>
 
 fn resolve_pack_library_path(
     pack_dir: &Utf8Path,
-    slug: &str,
+    slug: &LanguageSlug,
     entry: &PackLanguageEntry,
     install_meta: Option<&InstallMetadata>,
 ) -> Utf8PathBuf {
@@ -1027,13 +1021,5 @@ fn resolve_relative_path(base_dir: &Utf8Path, raw: &str) -> Utf8PathBuf {
         path.to_owned()
     } else {
         base_dir.join(path)
-    }
-}
-
-fn capitalize_slug(slug: &str) -> String {
-    let mut chars = slug.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-        None => String::new(),
     }
 }

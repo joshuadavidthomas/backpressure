@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 use backpressure::config::apply_config_file;
 use backpressure::error::Error;
 use backpressure::lang::LanguageRegistry;
+use backpressure::lang::LanguageSlug;
 use backpressure::metrics::FileMetrics;
 use backpressure::metrics::MetricKind;
 use backpressure::metrics::RepoReport;
@@ -39,7 +40,9 @@ fn registry() -> &'static LanguageRegistry {
 
 #[expect(clippy::expect_used, reason = "Integration test helper")]
 fn analyze(path: &str, slug: &str, source: &str) -> FileMetrics {
-    let spec = registry().get(slug).expect("pack language should exist");
+    let spec = registry()
+        .get(&LanguageSlug::new(slug))
+        .expect("pack language should exist");
     analyze_source(Utf8Path::new(path), spec, source).expect("sample should parse")
 }
 
@@ -450,10 +453,11 @@ fn config_can_override_pack_language_query() {
     )
     .expect("write query");
 
+    // A mixed-case key still names the installed `rust` language.
     let config_path = dir.path().join(".bp.toml");
     std::fs::write(
         &config_path,
-        "[languages.rust]\nquery = \"custom-rust.scm\"\n",
+        "[languages.Rust]\nquery = \"custom-rust.scm\"\n",
     )
     .expect("write config");
 
@@ -461,7 +465,9 @@ fn config_can_override_pack_language_query() {
     let cfg_utf8 = camino::Utf8PathBuf::from_path_buf(config_path).expect("utf8 path");
     apply_config_file(&mut reg, &cfg_utf8).expect("config override should succeed");
 
-    let spec = reg.get("rust").expect("rust still registered");
+    let spec = reg
+        .get(&LanguageSlug::new("rust"))
+        .expect("rust still registered");
     let file = analyze_source(
         Utf8Path::new("x.rs"),
         spec,
@@ -526,7 +532,9 @@ fn alpha(x: i32) -> i32 {
 
 #[test]
 fn non_utf8_source_bytes_parse_cleanly() {
-    let spec = registry().get("python").expect("python pack");
+    let spec = registry()
+        .get(&LanguageSlug::new("python"))
+        .expect("python pack");
     // Latin-1 comment byte 0xe9 ("café") is invalid UTF-8 but valid raw source bytes.
     let bytes = b"# caf\xe9\ndef check(x):\n    if x > 0:\n        return 1\n    return 0\n";
     let file = analyze_bytes(Utf8Path::new("legacy.py"), spec, bytes).expect("parse bytes");

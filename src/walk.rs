@@ -13,6 +13,7 @@ use rustc_hash::FxHashMap;
 
 use crate::error::Error;
 use crate::lang::LanguageRegistry;
+use crate::lang::LanguageSlug;
 use crate::lang::LanguageSpec;
 use crate::lang::is_ignored_bundle;
 use crate::metrics::FileMetrics;
@@ -25,7 +26,7 @@ use crate::pack::Catalog;
 /// Options controlling file discovery, glob overrides, and test filtering.
 #[derive(Debug, Clone)]
 pub struct WalkOptions {
-    languages: HashSet<String>,
+    languages: HashSet<LanguageSlug>,
     globs: Vec<String>,
     tests: TestInclusion,
     threads: Option<NonZeroUsize>,
@@ -33,7 +34,7 @@ pub struct WalkOptions {
 
 impl WalkOptions {
     #[must_use]
-    pub const fn new(languages: HashSet<String>, tests: TestInclusion) -> Self {
+    pub const fn new(languages: HashSet<LanguageSlug>, tests: TestInclusion) -> Self {
         Self {
             languages,
             globs: Vec::new(),
@@ -68,7 +69,7 @@ impl WalkOptions {
     }
 
     #[must_use]
-    pub fn allows_slug(&self, slug: &str) -> bool {
+    pub fn allows_slug(&self, slug: &LanguageSlug) -> bool {
         self.languages.is_empty() || self.languages.contains(slug)
     }
 
