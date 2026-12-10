@@ -310,7 +310,6 @@ description = "{normalized} complexity metrics"
 name = "{display}"
 extensions = ["{normalized}"]
 aliases = []
-test_files = ["tests/**", "**/tests/**"]
 query = "{query_file}"
 symbol = "tree_sitter_{ident}"
 
@@ -333,7 +332,7 @@ path = "src"
 ;   @branch.switch, @branch.arm, @branch.arm.default
 ;   @branch.ternary, @branch.catch
 ;   @loop, @logical.and, @logical.or
-;   @exit, @jump.labeled, @test, @test.scope, @comment
+;   @exit, @jump.labeled, @comment
 
 ; Example:
 ; (function_item name: (identifier) @function.name) @function

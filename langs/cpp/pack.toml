@@ -7,7 +7,6 @@ description = "C++ complexity metrics"
 name = "C++"
 extensions = ["cc", "cpp", "cxx", "hh", "hpp", "hxx"]
 aliases = ["c++", "cxx"]
-test_files = ["tests/**", "**/tests/**", "*_test.cc", "*_test.cpp", "test_*.cpp"]
 query = "cpp.scm"
 symbol = "tree_sitter_cpp"
 

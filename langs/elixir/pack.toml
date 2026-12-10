@@ -7,11 +7,6 @@ description = "Elixir complexity metrics"
 name = "Elixir"
 extensions = ["ex", "exs"]
 aliases = ["ex", "exs"]
-test_files = [
-  "test/**",
-  "**/test/**",
-  "*_test.exs",
-]
 query = "elixir.scm"
 symbol = "tree_sitter_elixir"
 

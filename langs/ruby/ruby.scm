@@ -45,14 +45,5 @@
 ; Exits
 (return) @exit
 
-; Tests (Minitest / RSpec)
-((method
-  name: (identifier) @_test_name) @test
-  (#match? @_test_name "^test_"))
-
-((call
-  method: (identifier) @_spec_fn) @test
-  (#match? @_spec_fn "^(it|specify|example)$"))
-
 ; Comments
 (comment) @comment

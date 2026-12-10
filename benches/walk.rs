@@ -2,7 +2,6 @@ use std::collections::HashSet;
 use std::num::NonZeroUsize;
 
 use backpressure::lang::LanguageRegistry;
-use backpressure::metrics::TestInclusion;
 use backpressure::walk::WalkOptions;
 use backpressure::walk::analyze_paths;
 use camino::Utf8PathBuf;
@@ -35,7 +34,7 @@ fn pack_registry() -> LanguageRegistry {
 // One walker thread: with one per core, peak memory depends on how many files are in flight at
 // once, which changes with scheduling and runner core count.
 fn walk_options() -> WalkOptions {
-    WalkOptions::new(HashSet::new(), TestInclusion::Exclude).with_threads(NonZeroUsize::MIN)
+    WalkOptions::new(HashSet::new()).with_threads(NonZeroUsize::MIN)
 }
 
 /// End-to-end single-threaded scan of the frozen multi-language fixture tree.

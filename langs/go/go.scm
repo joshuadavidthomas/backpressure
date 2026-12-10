@@ -40,10 +40,5 @@
   (label_name)) @jump.labeled
 (goto_statement) @jump.labeled
 
-; Tests (go test conventions)
-(function_declaration
-  name: (identifier) @_test_name
-  (#match? @_test_name "^(Test|Benchmark|Fuzz|Example)")) @test
-
 ; Comments
 (comment) @comment

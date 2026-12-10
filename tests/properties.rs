@@ -20,7 +20,6 @@ fn assert_file_invariants(metrics: &FileMetrics) {
     assert!(metrics.blank_lines() <= metrics.lines());
     assert!(metrics.comment_lines() <= metrics.lines());
     assert!(metrics.code_lines() <= metrics.lines());
-    assert!(metrics.test_lines() <= metrics.lines());
 
     let one = BigUint::from(1u8);
     for func in metrics.functions() {

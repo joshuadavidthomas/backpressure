@@ -7,7 +7,6 @@ description = "Java complexity metrics"
 name = "Java"
 extensions = ["java"]
 aliases = []
-test_files = ["**/src/test/**", "*Test.java", "*Tests.java"]
 query = "java.scm"
 symbol = "tree_sitter_java"
 

@@ -40,10 +40,5 @@
     (word) @_cmd)) @exit
   (#match? @_cmd "^(return|exit)$"))
 
-; Tests (shunit2 / bashunit convention)
-((function_definition
-  name: (word) @_test_name) @test
-  (#match? @_test_name "^test_"))
-
 ; Comments
 (comment) @comment

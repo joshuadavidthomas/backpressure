@@ -7,14 +7,6 @@ description = "Bash complexity metrics"
 name = "Bash"
 extensions = ["sh", "bash"]
 aliases = ["sh", "shell"]
-test_files = [
-  "tests/**",
-  "**/tests/**",
-  "test/**",
-  "**/test/**",
-  "*_test.sh",
-  "*_test.bash",
-]
 query = "bash.scm"
 symbol = "tree_sitter_bash"
 

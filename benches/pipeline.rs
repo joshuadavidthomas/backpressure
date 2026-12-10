@@ -4,7 +4,6 @@ use backpressure::lang::LanguageRegistry;
 use backpressure::lang::LanguageSlug;
 use backpressure::metrics::MetricKind;
 use backpressure::metrics::RepoReport;
-use backpressure::metrics::TestInclusion;
 use backpressure::metrics::analyze_bytes;
 use backpressure::query::QueryIndex;
 use backpressure::report::ColorPreference;
@@ -166,7 +165,7 @@ fn report_render(bencher: Bencher<'_, '_>, mode: &str) {
     )
     .expect("analyze");
     let files = vec![base; 25];
-    let report = RepoReport::from_files(files, TestInclusion::Exclude);
+    let report = RepoReport::from_files(files);
 
     let options = match mode {
         "overview" => RenderOptions::new(
@@ -174,7 +173,6 @@ fn report_render(bencher: Bencher<'_, '_>, mode: &str) {
             OutputFormat::Text,
             MetricKind::Cognitive,
             None,
-            TestInclusion::Exclude,
         )
         .with_color(ColorPreference::Never),
         "functions_ansi" => RenderOptions::new(
@@ -182,7 +180,6 @@ fn report_render(bencher: Bencher<'_, '_>, mode: &str) {
             OutputFormat::Text,
             MetricKind::Cognitive,
             None,
-            TestInclusion::Exclude,
         )
         .with_color(ColorPreference::Always),
         "functions_json" => RenderOptions::new(
@@ -190,14 +187,12 @@ fn report_render(bencher: Bencher<'_, '_>, mode: &str) {
             OutputFormat::Json,
             MetricKind::Cognitive,
             None,
-            TestInclusion::Exclude,
         ),
         _ => RenderOptions::new(
             ViewMode::Functions,
             OutputFormat::Text,
             MetricKind::Cognitive,
             None,
-            TestInclusion::Exclude,
         )
         .with_color(ColorPreference::Never),
     };

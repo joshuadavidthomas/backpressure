@@ -12,7 +12,6 @@ use tree_sitter::Node;
 use tree_sitter::Parser;
 
 use crate::error::Error;
-use crate::lang::FileRole;
 use crate::lang::LanguageSpec;
 use crate::query::ControlRole;
 use crate::query::LogicalOp;
@@ -28,21 +27,6 @@ thread_local! {
         language: None,
         parser: Parser::new(),
     });
-}
-
-/// Whether a function is production code or a test function.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum FunctionKind {
-    Production,
-    Test,
-}
-
-/// Whether complexity rollups include test functions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TestInclusion {
-    Exclude,
-    Include,
 }
 
 /// Sort key for `bp report --files`/`--functions` and `bp diff` tables.
@@ -65,7 +49,6 @@ pub struct FunctionMetrics {
     line: usize,
     end_line: usize,
     lines: usize,
-    kind: FunctionKind,
     cognitive: u64,
     cyclomatic: u64,
     nesting: u64,
@@ -108,11 +91,6 @@ impl FunctionMetrics {
     #[must_use]
     pub const fn lines(&self) -> usize {
         self.lines
-    }
-
-    #[must_use]
-    pub const fn kind(&self) -> FunctionKind {
-        self.kind
     }
 
     #[must_use]
@@ -169,8 +147,6 @@ pub struct FileMetrics {
     code_lines: usize,
     comment_lines: usize,
     blank_lines: usize,
-    test_count: usize,
-    test_lines: usize,
     functions: Vec<FunctionMetrics>,
 }
 
@@ -211,16 +187,6 @@ impl FileMetrics {
     }
 
     #[must_use]
-    pub const fn test_count(&self) -> usize {
-        self.test_count
-    }
-
-    #[must_use]
-    pub const fn test_lines(&self) -> usize {
-        self.test_lines
-    }
-
-    #[must_use]
     pub fn functions(&self) -> &[FunctionMetrics] {
         &self.functions
     }
@@ -234,8 +200,6 @@ pub struct LanguageSummary {
     files: usize,
     functions: usize,
     lines: usize,
-    tests: usize,
-    test_lines: usize,
 }
 
 impl LanguageSummary {
@@ -262,16 +226,6 @@ impl LanguageSummary {
     #[must_use]
     pub const fn lines(&self) -> usize {
         self.lines
-    }
-
-    #[must_use]
-    pub const fn tests(&self) -> usize {
-        self.tests
-    }
-
-    #[must_use]
-    pub const fn test_lines(&self) -> usize {
-        self.test_lines
     }
 }
 
@@ -402,8 +356,6 @@ pub struct RepoReport {
     files: usize,
     functions: usize,
     lines: usize,
-    tests: usize,
-    test_lines: usize,
     languages: Vec<LanguageSummary>,
     cognitive: MetricSummary,
     cyclomatic: MetricSummary,
@@ -418,25 +370,15 @@ pub struct RepoReport {
 impl RepoReport {
     /// Aggregate per-file metrics into a repo-wide report.
     #[must_use]
-    pub fn from_files(mut file_metrics: Vec<FileMetrics>, tests: TestInclusion) -> Self {
+    pub fn from_files(mut file_metrics: Vec<FileMetrics>) -> Self {
         file_metrics.sort_by(|a, b| a.path.cmp(&b.path));
 
         let mut by_lang: BTreeMap<Arc<str>, LanguageSummary> = BTreeMap::new();
         let mut total_lines = 0usize;
-        let mut total_tests = 0usize;
-        let mut total_test_lines = 0usize;
         let mut selected: Vec<&FunctionMetrics> = Vec::new();
 
         for file in &file_metrics {
             total_lines += file.lines;
-            total_tests += file.test_count;
-            total_test_lines += file.test_lines;
-
-            let file_fn_count = file
-                .functions
-                .iter()
-                .filter(|func| matches_inclusion(func.kind, tests))
-                .count();
 
             let entry = by_lang
                 .entry(Arc::clone(&file.language))
@@ -446,20 +388,12 @@ impl RepoReport {
                     files: 0,
                     functions: 0,
                     lines: 0,
-                    tests: 0,
-                    test_lines: 0,
                 });
             entry.files += 1;
-            entry.functions += file_fn_count;
+            entry.functions += file.functions.len();
             entry.lines += file.lines;
-            entry.tests += file.test_count;
-            entry.test_lines += file.test_lines;
 
-            for func in &file.functions {
-                if matches_inclusion(func.kind, tests) {
-                    selected.push(func);
-                }
-            }
+            selected.extend(file.functions.iter());
         }
 
         let cognitive = summarize_u64(&selected, ShowTotal::Yes, FunctionMetrics::cognitive);
@@ -472,8 +406,6 @@ impl RepoReport {
             files: file_metrics.len(),
             functions: selected.len(),
             lines: total_lines,
-            tests: total_tests,
-            test_lines: total_test_lines,
             languages: by_lang.into_values().collect(),
             cognitive,
             cyclomatic,
@@ -513,16 +445,6 @@ impl RepoReport {
     }
 
     #[must_use]
-    pub const fn tests(&self) -> usize {
-        self.tests
-    }
-
-    #[must_use]
-    pub const fn test_lines(&self) -> usize {
-        self.test_lines
-    }
-
-    #[must_use]
     pub fn languages(&self) -> &[LanguageSummary] {
         &self.languages
     }
@@ -557,18 +479,13 @@ impl RepoReport {
         &self.file_metrics
     }
 
-    /// Collect all functions matching `tests` sorted descending by `metric`.
+    /// Collect all functions sorted descending by `metric`.
     #[must_use]
-    pub fn sorted_functions(
-        &self,
-        tests: TestInclusion,
-        metric: MetricKind,
-    ) -> Vec<&FunctionMetrics> {
+    pub fn sorted_functions(&self, metric: MetricKind) -> Vec<&FunctionMetrics> {
         let mut funcs: Vec<&FunctionMetrics> = self
             .file_metrics
             .iter()
             .flat_map(|file| file.functions.iter())
-            .filter(|func| matches_inclusion(func.kind, tests))
             .collect();
         funcs.sort_by(|a, b| a.cmp_by_desc(b, metric));
         funcs
@@ -618,7 +535,6 @@ pub fn analyze_bytes(
 
     let index = QueryIndex::build(compiled, &tree, source);
     let line_stats = count_lines(source, index.comment_line_count());
-    let file_role = spec.file_role(path);
     let shared_path: Arc<Utf8Path> = Arc::from(path);
     let shared_lang = spec.slug_arc();
 
@@ -627,18 +543,9 @@ pub fn analyze_bytes(
         language_slug: &shared_lang,
         index: &index,
         functions: Vec::new(),
-        test_count: 0,
-        test_lines: 0,
     };
-    collector.collect(tree.root_node(), file_role);
-    let test_count = collector.test_count;
-    let collector_test_lines = collector.test_lines;
+    collector.collect(tree.root_node());
     let functions = collector.functions;
-
-    let test_lines = match file_role {
-        FileRole::Test => line_stats.total,
-        FileRole::Production => collector_test_lines,
-    };
 
     Ok(FileMetrics {
         path: shared_path,
@@ -648,8 +555,6 @@ pub fn analyze_bytes(
         code_lines: line_stats.code,
         comment_lines: line_stats.comments,
         blank_lines: line_stats.blanks,
-        test_count,
-        test_lines,
         functions,
     })
 }
@@ -697,41 +602,16 @@ struct FileCollector<'a> {
     language_slug: &'a Arc<str>,
     index: &'a QueryIndex,
     functions: Vec<FunctionMetrics>,
-    test_count: usize,
-    test_lines: usize,
 }
 
 impl FileCollector<'_> {
-    fn collect(&mut self, node: Node<'_>, scope_role: FileRole) {
+    fn collect(&mut self, node: Node<'_>) {
         if !self.index.has_decl_in(node.start_byte(), node.end_byte()) {
             return;
         }
 
-        let next_role = if self.index.is_test_scope(node) {
-            if scope_role == FileRole::Production {
-                self.test_lines += node_line_span(node);
-            }
-            FileRole::Test
-        } else {
-            scope_role
-        };
-
-        let is_test_node = self.index.is_test_node(node);
-        if is_test_node {
-            self.test_count += 1;
-            if next_role == FileRole::Production {
-                self.test_lines += node_line_span(node);
-            }
-        }
-
         if let Some(name) = self.index.function_name(node) {
-            let kind = if next_role == FileRole::Test || is_test_node {
-                FunctionKind::Test
-            } else {
-                FunctionKind::Production
-            };
-            let metrics =
-                measure_function(node, name, self.path, self.language_slug, kind, self.index);
+            let metrics = measure_function(node, name, self.path, self.language_slug, self.index);
             self.functions.push(metrics);
         }
 
@@ -740,7 +620,7 @@ impl FileCollector<'_> {
         }
         let mut cursor = node.walk();
         for child in node.named_children(&mut cursor) {
-            self.collect(child, next_role);
+            self.collect(child);
         }
     }
 }
@@ -750,7 +630,6 @@ fn measure_function(
     name: &str,
     path: &Arc<Utf8Path>,
     language_slug: &Arc<str>,
-    kind: FunctionKind,
     index: &QueryIndex,
 ) -> FunctionMetrics {
     let mut flow = FlowAccumulator {
@@ -779,7 +658,6 @@ fn measure_function(
         line,
         end_line,
         lines,
-        kind,
         cognitive: flow.cognitive,
         cyclomatic: flow.cyclomatic,
         nesting: flow.max_nesting,
@@ -1273,24 +1151,10 @@ fn compute_exits(fn_node: Node<'_>, explicit_exits: u64, index: &QueryIndex) -> 
     }
 }
 
-fn node_line_span(node: Node<'_>) -> usize {
-    node.end_position()
-        .row
-        .saturating_sub(node.start_position().row)
-        + 1
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ShowTotal {
     Yes,
     No,
-}
-
-fn matches_inclusion(kind: FunctionKind, inclusion: TestInclusion) -> bool {
-    match (kind, inclusion) {
-        (FunctionKind::Production, _) | (FunctionKind::Test, TestInclusion::Include) => true,
-        (FunctionKind::Test, TestInclusion::Exclude) => false,
-    }
 }
 
 fn summarize_u64<F>(funcs: &[&FunctionMetrics], show_total: ShowTotal, extract: F) -> MetricSummary

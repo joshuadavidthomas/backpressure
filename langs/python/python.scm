@@ -33,10 +33,5 @@
 (return_statement) @exit
 (raise_statement) @exit
 
-; Tests (pytest / unittest convention)
-(function_definition
-  name: (identifier) @_test_name
-  (#match? @_test_name "^test_")) @test
-
 ; Comments
 (comment) @comment

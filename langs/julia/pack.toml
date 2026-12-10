@@ -7,15 +7,6 @@ description = "Julia complexity metrics"
 name = "Julia"
 extensions = ["jl"]
 aliases = ["jl"]
-test_files = [
-  "test/**",
-  "**/test/**",
-  "tests/**",
-  "**/tests/**",
-  "runtests.jl",
-  "*_test.jl",
-  "test_*.jl",
-]
 query = "julia.scm"
 symbol = "tree_sitter_julia"
 

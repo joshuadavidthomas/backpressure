@@ -8,8 +8,6 @@ expression: "render_to_string(&empty, ViewMode::Overview, OutputFormat::Json)"
     "functions": 0,
     "files": 0,
     "lines": 0,
-    "tests": 0,
-    "test_lines": 0,
     "languages": []
   },
   "complexity": {

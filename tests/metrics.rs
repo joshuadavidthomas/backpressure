@@ -10,7 +10,6 @@ use backpressure::lang::LanguageSlug;
 use backpressure::metrics::FileMetrics;
 use backpressure::metrics::MetricKind;
 use backpressure::metrics::RepoReport;
-use backpressure::metrics::TestInclusion;
 use backpressure::metrics::WorstFunction;
 use backpressure::metrics::analyze_bytes;
 use backpressure::metrics::analyze_source;
@@ -415,7 +414,7 @@ fn label(n: u8) -> &'static str {
 }
 
 #[test]
-fn rust_cfg_test_module_is_excluded_from_prod_complexity() {
+fn rust_cfg_test_module_functions_are_analyzed_like_other_functions() {
     let source = r"
 fn prod(x: i32) -> i32 {
     if x > 0 { x } else { 0 }
@@ -438,10 +437,9 @@ mod tests {
 }
 ";
     let file = analyze("src/lib.rs", "rust", source);
-    let report = RepoReport::from_files(vec![file], TestInclusion::Exclude);
-    assert_eq!(report.functions(), 1);
-    assert_eq!(report.tests(), 1);
-    assert_eq!(report.cognitive().max(), "2");
+    let report = RepoReport::from_files(vec![file]);
+    assert_eq!(report.functions(), 2);
+    assert_eq!(report.cognitive().max(), "6");
 }
 
 #[test]
@@ -493,20 +491,14 @@ fn alpha(x: i32) -> i32 {
 }
 ";
     let file = analyze("src/alpha.rs", "rust", source);
-    let report = RepoReport::from_files(vec![file], TestInclusion::Exclude);
-    let empty = RepoReport::from_files(Vec::new(), TestInclusion::Exclude);
+    let report = RepoReport::from_files(vec![file]);
+    let empty = RepoReport::from_files(Vec::new());
 
     let render_to_string = |report: &RepoReport, view: ViewMode, format: OutputFormat| {
         let mut out = Vec::new();
         render(
             report,
-            RenderOptions::new(
-                view,
-                format,
-                MetricKind::Cognitive,
-                None,
-                TestInclusion::Exclude,
-            ),
+            RenderOptions::new(view, format, MetricKind::Cognitive, None),
             &mut out,
         )
         .expect("render should succeed");
@@ -537,14 +529,13 @@ fn overview_groups_large_npath_average_like_max() {
     let body = "if x > 0 { y += 1; }\n".repeat(10);
     let source = format!("fn f(x: i32) -> i32 {{\nlet mut y = 0;\n{body}y\n}}\n");
     let file = analyze("src/a.rs", "rust", &source);
-    let report = RepoReport::from_files(vec![file], TestInclusion::Exclude);
+    let report = RepoReport::from_files(vec![file]);
     let mut out = Vec::new();
     let options = RenderOptions::new(
         ViewMode::Overview,
         OutputFormat::Text,
         MetricKind::Cognitive,
         None,
-        TestInclusion::Exclude,
     )
     .with_color(ColorPreference::Never);
     render(&report, options, &mut out).expect("render");
@@ -593,8 +584,7 @@ fn parallel_walk_respects_exclude_glob_overrides() {
 
     let reg = registry();
     let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 path");
-    let options = WalkOptions::new(HashSet::new(), TestInclusion::Exclude)
-        .with_globs(vec![String::from("!vendor/**")]);
+    let options = WalkOptions::new(HashSet::new()).with_globs(vec![String::from("!vendor/**")]);
 
     let report = analyze_paths(&[root], reg, &options).expect("walk");
     assert_eq!(report.files(), 1);
@@ -620,8 +610,7 @@ fn config_exclude_is_rooted_at_config_dir_and_yields_to_explicit_paths() {
     // Walk from a subdirectory: the pattern is relative to `.bp.toml`, not the walk root.
     let lib = root.join("lib");
     let config = load_config(&lib, None).expect("load config");
-    let options = WalkOptions::new(HashSet::new(), TestInclusion::Exclude)
-        .with_excludes(config.excludes().to_vec());
+    let options = WalkOptions::new(HashSet::new()).with_excludes(config.excludes().to_vec());
     let names = |paths: &[Utf8PathBuf]| -> Vec<String> {
         let report = analyze_paths(paths, registry(), &options).expect("walk");
         let mut names: Vec<String> = report
@@ -646,7 +635,7 @@ fn color_preference_controls_ansi_escape_sequences() {
         "rust",
         "fn alpha(x: i32) -> i32 { if x > 0 { 1 } else { 0 } }",
     );
-    let report = RepoReport::from_files(vec![file], TestInclusion::Exclude);
+    let report = RepoReport::from_files(vec![file]);
 
     let mut plain = Vec::new();
     render(
@@ -656,7 +645,6 @@ fn color_preference_controls_ansi_escape_sequences() {
             OutputFormat::Text,
             MetricKind::Cognitive,
             None,
-            TestInclusion::Exclude,
         )
         .with_color(ColorPreference::Never),
         &mut plain,
@@ -672,7 +660,6 @@ fn color_preference_controls_ansi_escape_sequences() {
             OutputFormat::Text,
             MetricKind::Cognitive,
             None,
-            TestInclusion::Exclude,
         )
         .with_color(ColorPreference::Always),
         &mut colored,

@@ -7,7 +7,6 @@ description = "Go complexity metrics"
 name = "Go"
 extensions = ["go"]
 aliases = ["golang"]
-test_files = ["*_test.go"]
 query = "go.scm"
 symbol = "tree_sitter_go"
 

@@ -90,7 +90,6 @@ dependencies = [
  "camino",
  "clap",
  "codspeed-divan-compat",
- "globset",
  "ignore",
  "insta",
  "libloading",

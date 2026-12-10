@@ -60,8 +60,5 @@
 (binary_expression
   operator: "||") @logical.or
 
-; Tests
-(test_declaration) @test
-
 ; Comments
 (comment) @comment

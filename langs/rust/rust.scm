@@ -34,17 +34,6 @@
 (continue_expression
   (label)) @jump.labeled
 
-; Tests
-((attribute_item) @_attr
-  .
-  (function_item) @test
-  (#match? @_attr "\\btest\\b"))
-
-((attribute_item) @_attr
-  .
-  (mod_item) @test.scope
-  (#match? @_attr "cfg\\s*\\(\\s*test\\s*\\)"))
-
 ; Comments
 (line_comment) @comment
 (block_comment) @comment

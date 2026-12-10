@@ -44,18 +44,16 @@ sample("report")
 ```sh
 $ bp report
 Overview
-  functions   468
-  files       14
-  lines       10,699
-  tests       0
-  test lines  0
+  functions  468
+  files      14
+  lines      10,699
 
-  language    files  fns  lines  tests
-  Go          2      138  2,216  0
-  Python      2      81   2,104  0
-  Rust        3      117  2,147  0
-  Swift       3      68   2,195  0
-  TypeScript  4      64   2,037  0
+  language    files  fns  lines
+  Go          2      138  2,216
+  Python      2      81   2,104
+  Rust        3      117  2,147
+  Swift       3      68   2,195
+  TypeScript  4      64   2,037
 
 Complexity
               total  avg      max         worst
@@ -158,7 +156,7 @@ bp report --lang rust --exclude 'vendor/**' --exclude 'generated/**'
 bp report -g 'src/**' --functions
 ```
 
-`bp report` accepts one or more file or directory paths (defaulting to `.`), respects `.gitignore`, skips hidden directories, and filters files with ripgrep-style `-g`/`--glob` patterns (prefix with `!` to exclude). `--sort` accepts `cognitive` (default), `cyclomatic`, `nesting`, `npath`, `exits`, or `lines`. Test functions (identified by each language pack's test-file patterns and test markers) are counted separately and excluded from complexity totals unless you pass `--include-tests`. `bp` analyzes files in parallel with a thread count chosen from your CPU cores; `-j N` (`--threads N`) sets it explicitly.
+`bp report` accepts one or more file or directory paths (defaulting to `.`), respects `.gitignore`, skips hidden directories, and filters files with ripgrep-style `-g`/`--glob` patterns (prefix with `!` to exclude). `--sort` accepts `cognitive` (default), `cyclomatic`, `nesting`, `npath`, `exits`, or `lines`. Every non-excluded file is analyzed equally—use `.bp.toml` `exclude`, `--exclude`, or `-g` to skip paths such as vendored, generated, or test files. `bp` analyzes files in parallel with a thread count chosen from your CPU cores; `-j N` (`--threads N`) sets it explicitly.
 
 ### Check complexity deltas against git
 
@@ -270,7 +268,6 @@ To define a standalone Tree-sitter language or override an installed pack's quer
 name = "MyLang"
 extensions = ["mlg"]
 aliases = ["ml"]                                            # optional; extra names accepted by --lang
-test_files = ["*.test.mlg"]                                 # optional; filename globs treated as test files
 grammar = "../tree-sitter-mylang/libtree-sitter-mylang.dylib"
 symbol = "tree_sitter_mylang"                               # optional; defaults to tree_sitter_<key>
 query = "../tree-sitter-mylang/queries/backpressure.scm"

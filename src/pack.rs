@@ -278,8 +278,6 @@ pub struct PackLanguageEntry {
     extensions: Vec<String>,
     #[serde(default)]
     aliases: Vec<String>,
-    #[serde(default)]
-    test_files: Vec<String>,
     query: String,
     symbol: Option<String>,
     grammar: PackGrammarSource,
@@ -301,11 +299,6 @@ impl PackLanguageEntry {
     #[must_use]
     pub fn aliases(&self) -> &[String] {
         &self.aliases
-    }
-
-    #[must_use]
-    pub fn test_files(&self) -> &[String] {
-        &self.test_files
     }
 
     #[must_use]
@@ -910,10 +903,9 @@ pub fn load_pack_dir(registry: &mut LanguageRegistry, pack_dir: &Utf8Path) -> Re
             query_path,
         )
         .with_extensions(entry.extensions().to_vec())
-        .with_aliases(entry.aliases().to_vec())
-        .with_test_patterns(entry.test_files().to_vec());
+        .with_aliases(entry.aliases().to_vec());
 
-        registry.register(LanguageSpec::from_lazy(def)?);
+        registry.register(LanguageSpec::from_lazy(def));
     }
 
     Ok(())

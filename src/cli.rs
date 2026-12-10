@@ -14,7 +14,6 @@ use clap::builder::TypedValueParser;
 use crate::config::Config;
 use crate::error::Error;
 use crate::metrics::MetricKind;
-use crate::metrics::TestInclusion;
 use crate::pack::Catalog;
 use crate::pack::PackName;
 use crate::pack::PackSource;
@@ -208,15 +207,6 @@ pub struct AnalysisArgs {
     /// Number of threads used to analyze files (default: chosen from available CPU cores).
     #[arg(short = 'j', long, value_name = "N")]
     threads: Option<NonZeroUsize>,
-
-    /// Include test functions in complexity calculations.
-    #[arg(
-        long,
-        action = ArgAction::SetTrue,
-        overrides_with = "include_tests",
-        value_parser = flag(TestInclusion::Include, TestInclusion::Exclude)
-    )]
-    include_tests: TestInclusion,
 
     /// Output machine-readable JSON.
     #[arg(
@@ -562,7 +552,7 @@ impl AnalysisArgs {
             }
         }
 
-        let options = WalkOptions::new(selected, self.include_tests)
+        let options = WalkOptions::new(selected)
             .with_globs(globs)
             .with_excludes(config.excludes().to_vec());
         Ok(match self.threads {
@@ -574,13 +564,6 @@ impl AnalysisArgs {
     /// Build output rendering options for `view`.
     #[must_use]
     pub fn render_options(&self, view: ViewMode, color: ColorPreference) -> RenderOptions {
-        RenderOptions::new(
-            view,
-            self.json,
-            self.sort.into(),
-            self.top,
-            self.include_tests,
-        )
-        .with_color(color)
+        RenderOptions::new(view, self.json, self.sort.into(), self.top).with_color(color)
     }
 }

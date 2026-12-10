@@ -3,11 +3,9 @@ source: tests/metrics.rs
 expression: "render_to_string(&empty, ViewMode::Overview, OutputFormat::Text)"
 ---
 Overview
-  functions   0
-  files       0
-  lines       0
-  tests       0
-  test lines  0
+  functions  0
+  files      0
+  lines      0
 
 Complexity
               total  avg  max  worst  

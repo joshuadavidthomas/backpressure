@@ -14,10 +14,8 @@ use serde::ser::SerializeStruct;
 use crate::error::Error;
 use crate::lang::LanguageRegistry;
 use crate::lang::LanguageSpec;
-use crate::metrics::FunctionKind;
 use crate::metrics::FunctionMetrics;
 use crate::metrics::MetricKind;
-use crate::metrics::TestInclusion;
 use crate::metrics::analyze_bytes;
 use crate::metrics::serialize_npath;
 use crate::walk::PathKind;
@@ -359,7 +357,7 @@ pub fn analyze_diff(
     let diff_files = || -> Result<Vec<Vec<FunctionDiff>>, Error> {
         changed_files
             .par_iter()
-            .map(|entry| diff_single_file(&repo_root, base_ref, entry, options.tests()))
+            .map(|entry| diff_single_file(&repo_root, base_ref, entry))
             .collect()
     };
     let per_file = match options.threads() {
@@ -547,7 +545,6 @@ fn diff_single_file(
     repo_root: &Utf8Path,
     base_ref: &str,
     entry: &ChangedFile<'_>,
-    tests: TestInclusion,
 ) -> Result<Vec<FunctionDiff>, Error> {
     let before_funcs = match entry.kind {
         FileChangeKind::Added => Vec::new(),
@@ -555,7 +552,7 @@ fn diff_single_file(
             let spec_arg = format!("{base_ref}:{}", entry.rel_path);
             let source = run_git_bytes(repo_root, &["show", &spec_arg])?;
             let metrics = analyze_bytes(&entry.rel_path, entry.spec, &source)?;
-            filter_functions(metrics.functions(), tests)
+            metrics.functions().to_vec()
         }
     };
 
@@ -568,22 +565,11 @@ fn diff_single_file(
                 source: err,
             })?;
             let metrics = analyze_bytes(&entry.rel_path, entry.spec, &source)?;
-            filter_functions(metrics.functions(), tests)
+            metrics.functions().to_vec()
         }
     };
 
     Ok(match_function_diffs(&before_funcs, &after_funcs))
-}
-
-fn filter_functions(funcs: &[FunctionMetrics], tests: TestInclusion) -> Vec<FunctionMetrics> {
-    funcs
-        .iter()
-        .filter(|func| match (func.kind(), tests) {
-            (FunctionKind::Production, _) | (FunctionKind::Test, TestInclusion::Include) => true,
-            (FunctionKind::Test, TestInclusion::Exclude) => false,
-        })
-        .cloned()
-        .collect()
 }
 
 fn match_function_diffs(

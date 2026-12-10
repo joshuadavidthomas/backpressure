@@ -7,13 +7,6 @@ description = "Dart complexity metrics"
 name = "Dart"
 extensions = ["dart"]
 aliases = []
-test_files = [
-  "test/**",
-  "**/test/**",
-  "integration_test/**",
-  "**/integration_test/**",
-  "*_test.dart",
-]
 query = "dart.scm"
 symbol = "tree_sitter_dart"
 

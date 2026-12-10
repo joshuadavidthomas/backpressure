@@ -7,9 +7,6 @@ use std::sync::OnceLock;
 
 use camino::Utf8Path;
 use camino::Utf8PathBuf;
-use globset::Glob;
-use globset::GlobSet;
-use globset::GlobSetBuilder;
 use libloading::Library;
 use serde::Deserialize;
 use serde::Serialize;
@@ -95,13 +92,6 @@ impl From<LanguageSlug> for String {
 pub enum LanguageOrigin {
     Pack,
     Config,
-}
-
-/// Whether a file is classified as production code or a test file based on its path.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FileRole {
-    Production,
-    Test,
 }
 
 /// Tree-sitter grammar loaded from a shared library, which stays loaded while this value lives.
@@ -199,7 +189,6 @@ pub struct LanguageSpec {
     origin: LanguageOrigin,
     extensions: Vec<String>,
     aliases: Vec<String>,
-    test_globs: GlobSet,
     grammar: GrammarState,
 }
 
@@ -221,7 +210,6 @@ pub struct LanguageDefinition {
     origin: LanguageOrigin,
     extensions: Vec<String>,
     aliases: Vec<String>,
-    test_patterns: Vec<String>,
     grammar: LoadedGrammar,
     query_source: String,
 }
@@ -241,7 +229,6 @@ impl LanguageDefinition {
             origin,
             extensions: Vec::new(),
             aliases: Vec::new(),
-            test_patterns: Vec::new(),
             grammar,
             query_source,
         }
@@ -258,12 +245,6 @@ impl LanguageDefinition {
         self.aliases = aliases;
         self
     }
-
-    #[must_use]
-    pub fn with_test_patterns(mut self, test_patterns: Vec<String>) -> Self {
-        self.test_patterns = test_patterns;
-        self
-    }
 }
 
 /// Builder input for registering a lazily loaded pack language with [`LanguageRegistry`].
@@ -276,7 +257,6 @@ pub struct LazyLanguageDefinition {
     origin: LanguageOrigin,
     extensions: Vec<String>,
     aliases: Vec<String>,
-    test_patterns: Vec<String>,
     lib_path: Utf8PathBuf,
     symbol: String,
     query_path: Utf8PathBuf,
@@ -298,7 +278,6 @@ impl LazyLanguageDefinition {
             origin,
             extensions: Vec::new(),
             aliases: Vec::new(),
-            test_patterns: Vec::new(),
             lib_path,
             symbol,
             query_path,
@@ -316,19 +295,12 @@ impl LazyLanguageDefinition {
         self.aliases = aliases;
         self
     }
-
-    #[must_use]
-    pub fn with_test_patterns(mut self, test_patterns: Vec<String>) -> Self {
-        self.test_patterns = test_patterns;
-        self
-    }
 }
 
 impl LanguageSpec {
     /// Compile and validate a [`LanguageDefinition`] into an eagerly loaded [`LanguageSpec`].
     pub fn from_definition(def: LanguageDefinition) -> Result<Self, Error> {
         let compiled = CompiledLanguage::build(&def.display_name, def.grammar, &def.query_source)?;
-        let test_globs = compile_globs(&def.display_name, &def.test_patterns)?;
 
         Ok(Self {
             slug: def.slug,
@@ -336,22 +308,19 @@ impl LanguageSpec {
             origin: def.origin,
             extensions: normalize_extensions(def.extensions),
             aliases: normalize_aliases(def.aliases),
-            test_globs,
             grammar: GrammarState::Eager(compiled),
         })
     }
 
     /// Build a [`LanguageSpec`] whose shared library and `.scm` query load on first use.
-    pub fn from_lazy(def: LazyLanguageDefinition) -> Result<Self, Error> {
-        let test_globs = compile_globs(&def.display_name, &def.test_patterns)?;
-
-        Ok(Self {
+    #[must_use]
+    pub fn from_lazy(def: LazyLanguageDefinition) -> Self {
+        Self {
             slug: def.slug,
             display_name: Arc::from(def.display_name),
             origin: def.origin,
             extensions: normalize_extensions(def.extensions),
             aliases: normalize_aliases(def.aliases),
-            test_globs,
             grammar: GrammarState::Lazy {
                 source: LazyGrammarSource {
                     lib_path: def.lib_path,
@@ -360,7 +329,7 @@ impl LanguageSpec {
                 },
                 loaded: OnceLock::new(),
             },
-        })
+        }
     }
 
     /// Return the loaded grammar + compiled query, initializing lazily on first access.
@@ -412,17 +381,6 @@ impl LanguageSpec {
     #[must_use]
     pub fn aliases(&self) -> &[String] {
         &self.aliases
-    }
-
-    /// Classify whether a file path represents a test file for this language.
-    #[must_use]
-    pub fn file_role(&self, path: &Utf8Path) -> FileRole {
-        let file_name = path.file_name().unwrap_or("");
-        if self.test_globs.is_match(path.as_str()) || self.test_globs.is_match(file_name) {
-            FileRole::Test
-        } else {
-            FileRole::Production
-        }
     }
 }
 
@@ -524,23 +482,6 @@ pub(crate) fn is_ignored_bundle(file_name: &str) -> bool {
         || file_name.ends_with(".min.mjs")
         || file_name.ends_with(".min.cjs")
         || file_name.ends_with(".d.ts")
-}
-
-fn compile_globs(language: &str, patterns: &[String]) -> Result<GlobSet, Error> {
-    let mut builder = GlobSetBuilder::new();
-    for pattern in patterns {
-        let glob = Glob::new(pattern).map_err(|err| Error::InvalidGlob {
-            language: language.to_owned(),
-            pattern: pattern.clone(),
-            source: err,
-        })?;
-        builder.add(glob);
-    }
-    builder.build().map_err(|err| Error::InvalidGlob {
-        language: language.to_owned(),
-        pattern: patterns.join(", "),
-        source: err,
-    })
 }
 
 /// Dynamically load a Tree-sitter grammar shared library (`.dylib`, `.so`, `.dll`).

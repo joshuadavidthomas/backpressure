@@ -7,14 +7,6 @@ description = "TypeScript and TSX complexity metrics"
 name = "TypeScript"
 extensions = ["ts", "mts", "cts"]
 aliases = ["ts"]
-test_files = [
-  "tests/**",
-  "**/tests/**",
-  "**/__tests__/**",
-  "*.test.*",
-  "*.spec.*",
-  "*_test.ts",
-]
 query = "typescript.scm"
 symbol = "tree_sitter_typescript"
 
@@ -27,13 +19,6 @@ path = "typescript/src"
 name = "TSX"
 extensions = ["tsx"]
 aliases = []
-test_files = [
-  "tests/**",
-  "**/tests/**",
-  "**/__tests__/**",
-  "*.test.*",
-  "*.spec.*",
-]
 query = "typescript.scm"
 symbol = "tree_sitter_tsx"
 

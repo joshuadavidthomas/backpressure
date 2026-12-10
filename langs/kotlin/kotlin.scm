@@ -45,15 +45,6 @@
 (return_expression) @exit
 (throw_expression) @exit
 
-; Tests (JUnit / kotlin.test @Test)
-((function_declaration
-  (modifiers
-    (annotation
-      (user_type
-        (identifier) @_ann)))
-  (function_body)) @test
-  (#eq? @_ann "Test"))
-
 ; Comments
 (line_comment) @comment
 (block_comment) @comment
