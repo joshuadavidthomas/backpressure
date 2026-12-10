@@ -1,0 +1,25 @@
+schema_version = "1.4"
+
+[task]
+name = "backpressure/greenfield-ere"
+description = "Implement a POSIX Extended Regular Expression parser and matcher in TypeScript."
+keywords = ["typescript", "greenfield", "regex", "complexity"]
+
+[metadata]
+category = "greenfield"
+language = "typescript"
+difficulty = "medium"
+
+[verifier]
+timeout_sec = 120.0
+environment_mode = "shared"
+
+[agent]
+timeout_sec = 600.0
+
+[environment]
+build_timeout_sec = 300.0
+cpus = 2
+memory_mb = 2048
+storage_mb = 4096
+workdir = "/app"

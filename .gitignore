@@ -15,3 +15,6 @@ devenv.local.yaml
 
 # Amp
 .amp/portals/*
+
+# Harbor eval runs
+/evals/results

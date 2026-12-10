@@ -1,0 +1,19 @@
+schema_version: 2
+job_name: bp-eval-bp-skill
+jobs_dir: evals/results
+n_samples: 3
+n_concurrent_trials: 4
+environment:
+  type: docker
+  force_build: false
+  delete: true
+agents:
+  - name: codex
+    model_name: openai/gpt-6.1-sol
+    resume_trajectory: true
+    skills:
+      - skills/backpressure
+    env:
+      BP_EVAL_ENABLED: "1"
+datasets:
+  - path: evals/tasks

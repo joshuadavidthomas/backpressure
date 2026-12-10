@@ -1,0 +1,72 @@
+name: evals
+
+on:
+  workflow_dispatch:
+    inputs:
+      agent:
+        description: Harbor agent to evaluate
+        type: choice
+        default: codex
+        options:
+          - codex
+          - claude-code
+      model:
+        description: Model identifier (e.g. openai/gpt-6.1-sol, anthropic/claude-sonnet-5-5)
+        type: string
+        default: openai/gpt-6.1-sol
+      samples:
+        description: Trials per task per arm
+        type: number
+        default: 3
+      concurrency:
+        description: Concurrent Docker trials
+        type: number
+        default: 4
+      arms:
+        description: Space-separated eval arms to run
+        type: string
+        default: control prose-skill bp-skill
+
+permissions: {}
+
+jobs:
+  evals:
+    runs-on: ubuntu-latest
+    environment: evals
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Build eval base Docker image
+        run: ./evals/scripts/build-base.sh
+
+      - name: Run Harbor eval comparison
+        env:
+          AGENT: ${{ inputs.agent }}
+          MODEL: ${{ inputs.model }}
+          SAMPLES: ${{ inputs.samples }}
+          CONCURRENCY: ${{ inputs.concurrency }}
+          ARMS: ${{ inputs.arms }}
+          JOBS_DIR: evals/results/ci
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          ./evals/scripts/run-comparison.sh
+          if [ -f evals/results/ci/summary.md ]; then
+            cat evals/results/ci/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload eval results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bp-evals-${{ github.run_id }}
+          path: evals/results/ci
+          if-no-files-found: ignore

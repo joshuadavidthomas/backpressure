@@ -1,0 +1,73 @@
+# Backpressure Harbor Evaluation Suite
+
+Side-by-side coding-agent evaluation suite built on [Harbor](https://docs.harborframework.com/) to measure how `bp` (this repo's Tree-sitter complexity CLI) and [skills/backpressure/SKILL.md](../skills/backpressure/SKILL.md) change code maintainability across languages and workflows.
+
+## Treatments (3 arms)
+
+Every task uses the same local Docker base image (`bp-eval-base:local`) and identical task instructions. Arms differ only in the Harbor job config under `evals/jobs/`:
+
+| Arm | Config | Skill | `bp` CLI on `PATH` |
+| --- | --- | --- | --- |
+| `control` | `evals/jobs/control.yaml` | None | Disabled (`BP_EVAL_ENABLED=0`) |
+| `prose-skill` | `evals/jobs/prose-skill.yaml` | `evals/skills/prose-only` (same refactoring moves in prose, no `bp`) | Disabled (`BP_EVAL_ENABLED=0`) |
+| `bp-skill` | `evals/jobs/bp-skill.yaml` | `skills/backpressure` (companion `bp` skill) | Enabled (`BP_EVAL_ENABLED=1`) |
+
+Each job YAML sets `BP_EVAL_ENABLED` for the agent phase; `/usr/local/bin/bp` is a wrapper that exits `127` (`command not found`) unless `BP_EVAL_ENABLED=1`. After the agent finishes, Harbor's verifier script (`tests/test.sh`) invokes `/opt/bp/bin/bp` directly, so all three arms are scored by the exact same functional tests and `bp` metrics.
+
+## Tasks (`evals/tasks/`)
+
+| Task | Category | Language | What it tests |
+| --- | --- | --- | --- |
+| `greenfield-gtfs` | Greenfield | Python | GTFS service calendars, exceptions, post-midnight (`>= 24:00:00`) spillover, and next-departure queries |
+| `greenfield-ere` | Greenfield | TypeScript | POSIX Extended Regular Expression parser and leftmost-longest matcher (without JS `RegExp`) |
+| `refactor-order-router` | Refactor | Python | Hotspot triage across 5 modules (`router.py` and `billing.py` start deeply nested); verifier records `bp diff HEAD` deltas |
+| `refactor-config-loader` | Refactor | Rust | Hotspot triage across 5 modules (`merge.rs` and `policy.rs` start deeply nested); zero external crates (`cargo test --offline`) and `bp diff HEAD` verifier |
+| `multistep-rule-engine` | Multi-step (3 checkpoints) | TypeScript | Sequential 3-step run in one container (v1 RBAC, v2 tenant/CIDR/time conditions + trace, v3 priority/quotas/conflicts), committing between steps so the verifier scores `bp diff HEAD` at each checkpoint |
+
+## Quick start (local Docker)
+
+Prerequisites: Docker running locally, `uv` (or `harbor` on `PATH`), `python3`, and the API key for your chosen agent/model (for example `ANTHROPIC_API_KEY` for `claude-code` or `OPENAI_API_KEY` for `codex`).
+
+1. Build the shared base image from the repository root (compiles `bp` and pre-installs the `python`, `typescript`, and `rust` Tree-sitter language packs):
+
+```bash
+./evals/scripts/build-base.sh
+```
+
+2. Sanity-check all 5 tasks with Harbor's built-in `oracle` (runs each task's reference `solve.sh`; expect 5/5 passing with low complexity) and `nop` (leaves the starter workspace untouched; expect 0/1 on greenfield/multi-step tasks and high baseline complexity on refactor tasks) at zero LLM cost:
+
+```bash
+uvx harbor run -p evals/tasks -a oracle -o evals/results --job-name smoke-oracle
+uvx harbor run -p evals/tasks -a nop -o evals/results --job-name smoke-nop
+python3 evals/scripts/summarize.py --arm nop=evals/results/smoke-nop --arm oracle=evals/results/smoke-oracle
+```
+
+3. Run the 3-arm comparison. `run-comparison.sh` writes results (plus `summary.md` and `summary.json`) to `evals/results/<timestamp>/` and prints the comparison summary table when all arms finish (adjust `--agent`, `--model`, `--samples`, and `--concurrency` as needed):
+
+```bash
+./evals/scripts/run-comparison.sh \
+  --agent codex \
+  --model openai/gpt-6.1-sol \
+  --samples 3 \
+  --concurrency 4
+```
+
+4. Re-summarize any completed run directory later (including multi-step checkpoint progression and `bp` invocation counts parsed from Harbor's Agent Trajectory Interchange Format `trajectory.json` logs):
+
+```bash
+python3 evals/scripts/summarize.py --run-dir evals/results/<timestamp>
+```
+
+## Running in GitHub Actions
+
+The dispatch-only [.github/workflows/evals.yml](../.github/workflows/evals.yml) workflow runs under the `evals` GitHub Environment. Configure the secret for your chosen agent in the `evals` environment (`OPENAI_API_KEY` for `codex`, or `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN` for `claude-code` API-key vs. subscription auth), then trigger the `evals` workflow manually with your chosen `agent`, `model`, `samples`, `concurrency`, and space-separated `arms` (default: `control prose-skill bp-skill`). The job writes the comparison table to the workflow summary and uploads the full run output as the `bp-evals-<run_id>` artifact.
+
+## Reading the results
+
+Each trial saves its verifier output on the host under `evals/results/<run-id>/<arm>/<trial>/verifier/` (`reward.json`, `bp-report.json`, and `bp-diff.json` on refactor/multi-step runs; multi-step checkpoints also appear under `steps/<step-name>/verifier/`):
+
+- `reward` (`1.0` or `0.0`) and `tests_passed` (`1` or `0`): functional correctness gate; complexity numbers are advisory and never fail a trial.
+- `worst_cognitive`, `avg_cognitive`, `worst_cyclomatic`, `worst_nesting`, `worst_npath_log10` (`log10` of worst-function NPath so huge path counts stay finite JSON numbers), `worst_exits`, `functions`, `code_lines`: structural metrics from `bp report --functions --json` (lower is generally simpler, except `exits`, which can rise slightly when early returns flatten nesting).
+- `diff_cognitive_delta`, `diff_cyclomatic_delta`, `diff_nesting_delta`, `diff_touched_functions`, `modified` (`1` if any function changed, `0` otherwise): emitted on refactor and multi-step runs from `bp diff HEAD --json`; negative deltas mean complexity dropped.
+
+Pair the summary table with a side-by-side read of representative solutions (or pass `--artifacts /app/src` to `harbor run` to retain final source trees) to confirm lower complexity reflects clearer structure rather than trivial function splitting.
