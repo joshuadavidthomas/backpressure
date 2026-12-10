@@ -130,6 +130,35 @@ fn stage_2b_extract_tokens(bencher: Bencher<'_, '_>) {
         });
 }
 
+/// Normalized leaf-token extraction on the same tree: normalized hashes, verbatim hashes, and
+/// branch starts.
+#[divan::bench]
+#[expect(clippy::expect_used, reason = "Benchmark setup")]
+fn stage_2b_extract_tokens_normalized(bencher: Bencher<'_, '_>) {
+    let registry = pack_registry();
+    let spec = registry.get(&LanguageSlug::new("rust")).expect("rust");
+    let compiled = spec.compiled().expect("compiled rust");
+    let bytes = RUST_SAMPLE.as_bytes();
+    let mut parser = Parser::new();
+    parser
+        .set_language(compiled.ts_language())
+        .expect("set lang");
+    let tree = parser.parse(bytes, None).expect("parse");
+    let index = QueryIndex::build(compiled, &tree, bytes);
+
+    bencher
+        .counter(BytesCount::of_slice(bytes))
+        .bench_local(move || {
+            let tokens = extract_tokens(
+                black_box(&tree),
+                black_box(bytes),
+                black_box(&index),
+                TokenNormalization::Normalized,
+            );
+            black_box(tokens);
+        });
+}
+
 /// Full single-file pipeline (`Parser::parse` + `QueryIndex::build` + CST metrics + token extraction) on `sample.rs`.
 #[divan::bench]
 #[expect(clippy::expect_used, reason = "Benchmark setup")]
@@ -204,6 +233,32 @@ fn dupes_detect_fixture_tree(bencher: Bencher<'_, '_>) {
     let total_lines = report.lines();
     let total_tokens: usize = files.iter().map(|f| f.tokens().len()).sum();
     let config = DuplicationConfig::default();
+
+    bencher
+        .counter(ItemsCount::new(total_tokens))
+        .bench_local(move || {
+            let inputs: Vec<FileTokenInput<'_>> =
+                files.iter().map(FileMetrics::token_input).collect();
+            let dup = detect_duplicates(black_box(&inputs), total_lines, config);
+            black_box(dup);
+        });
+}
+
+/// `detect_duplicates` with `--normalized` on the frozen fixture tree: an exact pass over
+/// verbatim hashes, then a normalized pass that keeps matches containing a branch.
+#[divan::bench]
+#[expect(clippy::expect_used, reason = "Benchmark setup")]
+fn dupes_detect_fixture_tree_normalized(bencher: Bencher<'_, '_>) {
+    let registry = pack_registry();
+    let root = Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("benches/fixtures/tree");
+    let config = DuplicationConfig::default().with_normalization(TokenNormalization::Normalized);
+    let options = WalkOptions::new(HashSet::new())
+        .with_threads(NonZeroUsize::MIN)
+        .with_duplication(config);
+    let report = analyze_paths(std::slice::from_ref(&root), &registry, &options).expect("walk");
+    let files = report.file_metrics().to_vec();
+    let total_lines = report.lines();
+    let total_tokens: usize = files.iter().map(|f| f.tokens().len()).sum();
 
     bencher
         .counter(ItemsCount::new(total_tokens))
