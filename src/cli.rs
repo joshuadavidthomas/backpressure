@@ -33,6 +33,20 @@ pub enum CommandMode<'a> {
     Report(&'a ReportArgs),
     Diff(&'a DiffArgs),
     Lang(LangCommand),
+    Skill(SkillCommand),
+}
+
+/// `bp skill` subcommand: manage the companion agent skill embedded in `bp`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
+pub enum SkillCommand {
+    /// Install or update the skill for Claude Code and for agents that read `~/.agents/skills`.
+    Install,
+    /// Print the embedded `SKILL.md`.
+    Show,
+    /// Show where the skill is installed and whether it matches this `bp`.
+    Status,
+    /// Remove the skill from every location `bp skill install` writes to.
+    Remove,
 }
 
 /// Resolved `bp lang` subcommand.
@@ -110,6 +124,11 @@ enum Command {
     Lang {
         #[command(subcommand)]
         action: LangSubcommand,
+    },
+    /// Manage the companion agent skill (`install`, `show`, `status`, `remove`).
+    Skill {
+        #[command(subcommand)]
+        action: SkillCommand,
     },
 }
 
@@ -391,6 +410,7 @@ impl Cli {
             Command::Report(args) => CommandMode::Report(args),
             Command::Diff(args) => CommandMode::Diff(args),
             Command::Lang { action } => CommandMode::Lang(action.resolve()),
+            Command::Skill { action } => CommandMode::Skill(*action),
         }
     }
 

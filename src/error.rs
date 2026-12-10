@@ -200,6 +200,12 @@ pub enum Error {
     #[error("could not determine cache directory (set BP_CACHE_DIR or XDG_CACHE_HOME/HOME)")]
     CacheDirUnavailable,
 
+    #[error("could not determine home directory for agent skills (set HOME)")]
+    HomeDirUnavailable,
+
+    #[error("{path} holds a different skill; move it aside to install the backpressure skill")]
+    SkillConflict { path: Utf8PathBuf },
+
     #[error(
         "receipt {path} uses schema v{found}, but this version of bp only supports up to v{supported}; upgrade bp"
     )]

@@ -106,10 +106,12 @@ Install with:
 ```
 <!-- [[[end]]] -->
 
-To let coding agents find `bp` in later sessions, install the [companion skill](skills/backpressure/SKILL.md) with the [skills CLI](https://github.com/vercel-labs/skills) (requires Node.js 22.20 or newer):
+To let coding agents find `bp` in later sessions, install its [companion skill](skills/backpressure/SKILL.md). `bp` embeds the skill, so it matches the installed version; run the same command after upgrading `bp`:
 
 ```sh
-npx skills add joshuadavidthomas/backpressure --skill backpressure -g
+bp skill install   # writes ~/.agents/skills/backpressure, and Claude Code's copy when it is installed
+bp skill status    # shows where it is installed and whether it is current
+bp skill remove
 ```
 
 ## Usage

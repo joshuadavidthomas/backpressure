@@ -22,13 +22,13 @@ This step is done when `bp report` prints an `Overview` table with no `Skipped N
 
 ## 3. Install the companion skill
 
-The skill is a short instruction file that coding agents load when a task involves complexity, so agents in later sessions know `bp` exists. It needs Node.js 22.20 or newer:
+The skill is a short instruction file that coding agents load when a task involves complexity, so agents in later sessions know `bp` exists. `bp` carries it, so it always matches the installed version:
 
 ```sh
-npx skills add joshuadavidthomas/backpressure --skill backpressure -g -y
+bp skill install
 ```
 
-`-g` installs it for the user rather than this repository, and `-y` skips the prompts. It installs into every coding agent it detects on the machine; tell the user which agents it installed into. If `npx` is not available, skip this step and tell the user; `bp --help` carries the same guidance.
+It writes the skill to `~/.agents/skills/backpressure`, which most coding agents read, and to Claude Code's skills directory when Claude Code is installed. Tell the user where it installed. `bp skill status` shows the same locations later.
 
 ## 4. Make checking edits a habit
 
@@ -51,6 +51,6 @@ Unless the user asked for something else, run `bp report --functions --top 5`, r
 - Rust, if step 1 installed it with the user's approval. Remove it with `rustup self uninstall`.
 - The `bp` binary in `~/.cargo/bin`. Remove it with `cargo uninstall backpressure`.
 - Language packs in `~/.local/share/backpressure/langs` and parser sources in `~/.cache/backpressure`. Delete both directories to remove them. `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `BP_LANGS_DIR`, and `BP_CACHE_DIR` move these directories when set.
-- The `backpressure` skill in each detected agent's skills directory. Remove it with `npx skills remove backpressure -g -y`.
+- The `backpressure` skill in `~/.agents/skills` and Claude Code's skills directory. Remove it with `bp skill remove`, before uninstalling `bp`.
 
 Setup changes the user's repository only if they approve the line in step 4.

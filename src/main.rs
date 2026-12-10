@@ -8,6 +8,7 @@ use backpressure::cli::CommandMode;
 use backpressure::cli::DiffArgs;
 use backpressure::cli::LangCommand;
 use backpressure::cli::ReportArgs;
+use backpressure::cli::SkillCommand;
 use backpressure::config::Config;
 use backpressure::config::load_config;
 use backpressure::diff::analyze_diff;
@@ -30,10 +31,14 @@ use backpressure::report::render;
 use backpressure::report::render_diff;
 use backpressure::report::render_languages;
 use backpressure::report::render_pack_list;
+use backpressure::skill::SKILL_MD;
+use backpressure::skill::SkillState;
+use backpressure::skill::skill_locations;
 use backpressure::walk::analyze_paths;
 use camino::Utf8Path;
 use camino::Utf8PathBuf;
 use clap::Parser;
+use tabwriter::TabWriter;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -43,6 +48,7 @@ fn main() -> ExitCode {
     let color = cli.color_preference();
     match cli.command_mode() {
         CommandMode::Lang(cmd) => run_lang(&cmd, color, &mut writer),
+        CommandMode::Skill(cmd) => run_skill(cmd, &mut writer),
         CommandMode::Diff(args) => run_diff(args, color, &mut writer),
         CommandMode::Report(args) => run_report(args, color, &mut writer),
     }
@@ -54,6 +60,55 @@ fn run_lang<W: Write>(command: &LangCommand, color: ColorPreference, writer: &mu
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+fn run_skill<W: Write>(command: SkillCommand, writer: &mut W) -> ExitCode {
+    if let Err(err) =
+        execute_skill_command(command, writer).and_then(|()| writer.flush().map_err(Error::Write))
+    {
+        eprintln!("error: {err}");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
+fn execute_skill_command<W: Write>(command: SkillCommand, writer: &mut W) -> Result<(), Error> {
+    if command == SkillCommand::Show {
+        return write!(writer, "{SKILL_MD}").map_err(Error::Write);
+    }
+    let mut locations = skill_locations()?;
+    if command == SkillCommand::Remove {
+        // `npx skills add` links Claude Code's skill to `~/.agents/skills`; unlink it first.
+        locations.reverse();
+    }
+    let mut table = TabWriter::new(&mut *writer).padding(2);
+    for location in locations {
+        let state = match command {
+            SkillCommand::Install => location.install()?,
+            SkillCommand::Remove => location.remove()?,
+            SkillCommand::Status | SkillCommand::Show => location.state()?,
+        };
+        let line = match (command, state) {
+            (_, SkillState::AgentAbsent) => format!("skipped ({state})"),
+            (SkillCommand::Install, SkillState::Current) => "already up to date".to_owned(),
+            (SkillCommand::Install, SkillState::Missing) => "installed".to_owned(),
+            (SkillCommand::Install, SkillState::Outdated) => "updated".to_owned(),
+            (SkillCommand::Remove, SkillState::Current | SkillState::Outdated) => {
+                "removed".to_owned()
+            }
+            (SkillCommand::Remove, SkillState::Missing) => "not installed".to_owned(),
+            (
+                SkillCommand::Install
+                | SkillCommand::Remove
+                | SkillCommand::Status
+                | SkillCommand::Show,
+                _,
+            ) => state.to_string(),
+        };
+        writeln!(table, "{}\t{line}\t{}", location.target(), location.dir())
+            .map_err(Error::Write)?;
+    }
+    table.flush().map_err(Error::Write)
 }
 
 fn execute_lang_command<W: Write>(
