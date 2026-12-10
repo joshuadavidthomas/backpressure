@@ -1,10 +1,12 @@
 use std::fmt::Write as _;
 use std::sync::LazyLock;
 
+use backpressure::dupes::sais::build_suffix_array_sais;
 use backpressure::error::Error;
 use backpressure::lang::LanguageRegistry;
 use backpressure::lang::LanguageSlug;
 use backpressure::metrics::FileMetrics;
+use backpressure::metrics::RepoReport;
 use backpressure::metrics::analyze_bytes;
 use camino::Utf8Path;
 use num_bigint::BigUint;
@@ -227,5 +229,46 @@ proptest! {
         assert!(nested_fn.cyclomatic() > flat_fn.cyclomatic());
         assert!(nested_fn.nesting() > flat_fn.nesting());
         assert!(nested_fn.npath() >= flat_fn.npath());
+    }
+
+    #[test]
+    fn duplication_invariants_hold_on_arbitrary_rust_pairs(
+        a in prop::collection::vec(any::<u8>(), 0..=400),
+        b in prop::collection::vec(any::<u8>(), 0..=400),
+    ) {
+        let registry = REGISTRY.as_ref().expect("built-in registry should load");
+        let spec = registry.get(&LanguageSlug::new("rust")).expect("rust built-in");
+        let file_a = analyze_bytes(Utf8Path::new("a.rs"), spec, &a).expect("parse a");
+        let file_b = analyze_bytes(Utf8Path::new("b.rs"), spec, &b).expect("parse b");
+        let report = RepoReport::from_files(vec![file_a, file_b]);
+        let dup = report.duplication();
+
+        assert_eq!(dup.clusters_count(), dup.clusters().len());
+        assert!(dup.duplicated_lines() <= report.lines());
+        assert!((0.0..=100.0).contains(&dup.duplication_pct()));
+        for cluster in dup.clusters() {
+            assert!(cluster.occurrences().len() >= 2);
+            assert!(cluster.tokens() > 0);
+            assert_eq!(
+                cluster.duplicated_tokens(),
+                (cluster.occurrences().len() - 1) * cluster.tokens()
+            );
+        }
+    }
+
+    #[test]
+    fn sais_matches_lexicographical_suffix_order_on_arbitrary_streams(
+        alphabet in 1u32..=12,
+        raw in prop::collection::vec(0u32..1000, 1..=300),
+    ) {
+        let stream: Vec<u32> = raw.into_iter().map(|v| (v % alphabet) + 1).collect();
+        let max_val = alphabet as usize;
+        let mut expected: Vec<u32> = (0..u32::try_from(stream.len()).expect("small len")).collect();
+        expected.sort_by(|&a, &b| stream[a as usize..].cmp(&stream[b as usize..]));
+
+        let mut copy = stream.clone();
+        let actual = build_suffix_array_sais(&mut copy, max_val);
+        assert_eq!(copy, stream);
+        assert_eq!(actual, expected);
     }
 }

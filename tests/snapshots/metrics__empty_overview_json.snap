@@ -8,6 +8,11 @@ expression: "render_to_string(&empty, ViewMode::Overview, OutputFormat::Json)"
     "functions": 0,
     "files": 0,
     "lines": 0,
+    "duplication": {
+      "clusters": 0,
+      "duplicated_lines": 0,
+      "duplication_pct": 0.0
+    },
     "languages": []
   },
   "complexity": {

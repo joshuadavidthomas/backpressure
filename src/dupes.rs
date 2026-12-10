@@ -1,0 +1,1361 @@
+pub mod sais;
+
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::collections::HashMap;
+use std::hash::BuildHasher;
+use std::sync::Arc;
+
+use camino::Utf8Path;
+use rustc_hash::FxBuildHasher;
+use rustc_hash::FxHashMap;
+use serde::Serialize;
+use tree_sitter::Tree;
+
+use crate::query::QueryIndex;
+use crate::query::count_merged_rows;
+
+/// Default minimum Tree-sitter leaf-token count for a reported duplicate block.
+pub const DEFAULT_MIN_TOKENS: usize = 35;
+
+/// Default minimum line span for a reported duplicate block.
+pub const DEFAULT_MIN_LINES: usize = 4;
+
+/// Default minimum number of occurrences required to form a duplicate cluster.
+pub const DEFAULT_MIN_OCCURRENCES: usize = 2;
+
+/// Tuning knobs for token-stream duplication detection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DuplicationConfig {
+    tokens: usize,
+    lines: usize,
+    occurrences: usize,
+}
+
+/// Whether per-file token extraction and cross-file duplication detection run during a scan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DuplicationMode {
+    Enabled(DuplicationConfig),
+    Disabled,
+}
+
+impl Default for DuplicationMode {
+    fn default() -> Self {
+        Self::Enabled(DuplicationConfig::default())
+    }
+}
+
+impl Default for DuplicationConfig {
+    fn default() -> Self {
+        Self {
+            tokens: DEFAULT_MIN_TOKENS,
+            lines: DEFAULT_MIN_LINES,
+            occurrences: DEFAULT_MIN_OCCURRENCES,
+        }
+    }
+}
+
+impl DuplicationConfig {
+    #[must_use]
+    pub const fn new(min_tokens: usize, min_lines: usize) -> Self {
+        Self {
+            tokens: min_tokens,
+            lines: min_lines,
+            occurrences: DEFAULT_MIN_OCCURRENCES,
+        }
+    }
+
+    #[must_use]
+    pub const fn with_min_tokens(mut self, min_tokens: usize) -> Self {
+        self.tokens = min_tokens;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_min_lines(mut self, min_lines: usize) -> Self {
+        self.lines = min_lines;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_min_occurrences(mut self, min_occurrences: usize) -> Self {
+        self.occurrences = min_occurrences;
+        self
+    }
+
+    #[must_use]
+    pub const fn min_tokens(&self) -> usize {
+        self.tokens
+    }
+
+    #[must_use]
+    pub const fn min_lines(&self) -> usize {
+        self.lines
+    }
+
+    #[must_use]
+    pub const fn min_occurrences(&self) -> usize {
+        self.occurrences
+    }
+}
+
+/// Compact leaf token extracted from a Tree-sitter CST (comments and whitespace excluded).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourceToken {
+    hash: u64,
+    start_line: u32,
+    end_line: u32,
+}
+
+impl SourceToken {
+    #[must_use]
+    pub const fn hash(&self) -> u64 {
+        self.hash
+    }
+
+    #[must_use]
+    pub const fn start_line(&self) -> usize {
+        self.start_line as usize
+    }
+
+    #[must_use]
+    pub const fn end_line(&self) -> usize {
+        self.end_line as usize
+    }
+}
+
+/// Token stream input for one parsed source file.
+#[derive(Debug, Clone, Copy)]
+pub struct FileTokenInput<'a> {
+    path: &'a Arc<Utf8Path>,
+    language: &'a Arc<str>,
+    language_display: &'a Arc<str>,
+    tokens: &'a [SourceToken],
+}
+
+impl<'a> FileTokenInput<'a> {
+    #[must_use]
+    pub const fn new(
+        path: &'a Arc<Utf8Path>,
+        language: &'a Arc<str>,
+        language_display: &'a Arc<str>,
+        tokens: &'a [SourceToken],
+    ) -> Self {
+        Self {
+            path,
+            language,
+            language_display,
+            tokens,
+        }
+    }
+}
+
+/// A single location where a duplicated token sequence occurs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DuplicateOccurrence {
+    file: Arc<Utf8Path>,
+    start_line: usize,
+    end_line: usize,
+}
+
+impl DuplicateOccurrence {
+    #[must_use]
+    pub fn file(&self) -> &Utf8Path {
+        &self.file
+    }
+
+    #[must_use]
+    pub const fn start_line(&self) -> usize {
+        self.start_line
+    }
+
+    #[must_use]
+    pub const fn end_line(&self) -> usize {
+        self.end_line
+    }
+
+    #[must_use]
+    pub const fn lines(&self) -> usize {
+        self.end_line.saturating_sub(self.start_line) + 1
+    }
+}
+
+/// Group of two or more locations sharing an identical Tree-sitter token sequence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DuplicateCluster {
+    language: Arc<str>,
+    language_display: Arc<str>,
+    tokens: usize,
+    lines: usize,
+    duplicated_tokens: usize,
+    #[serde(skip)]
+    fingerprint: u64,
+    occurrences: Vec<DuplicateOccurrence>,
+}
+
+impl DuplicateCluster {
+    #[must_use]
+    pub fn language(&self) -> &str {
+        &self.language
+    }
+
+    #[must_use]
+    pub fn language_display(&self) -> &str {
+        &self.language_display
+    }
+
+    #[must_use]
+    pub const fn tokens(&self) -> usize {
+        self.tokens
+    }
+
+    #[must_use]
+    pub const fn lines(&self) -> usize {
+        self.lines
+    }
+
+    /// Extra tokens beyond the first occurrence: `(occurrences - 1) * tokens`.
+    #[must_use]
+    pub const fn duplicated_tokens(&self) -> usize {
+        self.duplicated_tokens
+    }
+
+    #[must_use]
+    pub const fn fingerprint(&self) -> u64 {
+        self.fingerprint
+    }
+
+    #[must_use]
+    pub fn occurrences(&self) -> &[DuplicateOccurrence] {
+        &self.occurrences
+    }
+
+    /// Compare two clusters descending by impact (`duplicated_tokens`), breaking ties deterministically.
+    #[must_use]
+    pub fn cmp_by_impact_desc(&self, other: &Self) -> Ordering {
+        other
+            .duplicated_tokens
+            .cmp(&self.duplicated_tokens)
+            .then_with(|| other.tokens.cmp(&self.tokens))
+            .then_with(|| other.occurrences.len().cmp(&self.occurrences.len()))
+            .then_with(|| first_site_key(self).cmp(&first_site_key(other)))
+    }
+}
+
+fn first_site_key(cluster: &DuplicateCluster) -> (&str, usize, usize) {
+    cluster.occurrences.first().map_or(("", 0, 0), |occ| {
+        (occ.file.as_str(), occ.start_line, occ.end_line)
+    })
+}
+
+/// Summary and cluster list for duplication across a set of analyzed files.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct DuplicationReport {
+    clusters_count: usize,
+    duplicated_lines: usize,
+    duplication_pct: f64,
+    clusters: Vec<DuplicateCluster>,
+}
+
+impl DuplicationReport {
+    #[must_use]
+    pub const fn clusters_count(&self) -> usize {
+        self.clusters_count
+    }
+
+    #[must_use]
+    pub const fn duplicated_lines(&self) -> usize {
+        self.duplicated_lines
+    }
+
+    #[must_use]
+    pub const fn duplication_pct(&self) -> f64 {
+        self.duplication_pct
+    }
+
+    #[must_use]
+    pub fn clusters(&self) -> &[DuplicateCluster] {
+        &self.clusters
+    }
+}
+
+/// Extract non-whitespace, non-comment leaf tokens from `tree` in source order.
+///
+/// Uses an iterative `TreeCursor` walk so deeply nested or adversarial inputs never overflow
+/// the call stack.
+#[must_use]
+pub fn extract_tokens(tree: &Tree, source: &[u8], index: &QueryIndex) -> Vec<SourceToken> {
+    let mut tokens = Vec::with_capacity(source.len() / 4);
+    let mut cursor = tree.walk();
+
+    loop {
+        let node = cursor.node();
+        let skip = node.is_extra() || node.is_missing() || index.is_comment(node);
+
+        if !skip && cursor.goto_first_child() {
+            continue;
+        }
+
+        if !skip {
+            push_leaf_token(&mut tokens, node, source);
+        }
+
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return tokens;
+            }
+        }
+    }
+}
+
+fn push_leaf_token(tokens: &mut Vec<SourceToken>, node: tree_sitter::Node<'_>, source: &[u8]) {
+    let Some(bytes) = source.get(node.start_byte()..node.end_byte()) else {
+        return;
+    };
+    let Some(&first) = bytes.first() else {
+        return;
+    };
+    if first.is_ascii_whitespace() && bytes.iter().all(u8::is_ascii_whitespace) {
+        return;
+    }
+
+    let mut newlines = 0u32;
+    let mut h: u64 =
+        (0xcbf2_9ce4_8422_2325 ^ u64::from(node.kind_id())).wrapping_mul(0x0100_0000_01b3);
+    for &byte in bytes {
+        newlines += u32::from(byte == b'\n');
+        h ^= u64::from(byte);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+
+    let start_line = clamp_line(node.start_position().row.saturating_add(1));
+    let end_line = start_line.saturating_add(newlines);
+    tokens.push(SourceToken {
+        hash: fmix64(h),
+        start_line,
+        end_line,
+    });
+}
+
+fn clamp_line(line: usize) -> u32 {
+    u32::try_from(line).unwrap_or(u32::MAX)
+}
+
+const fn fmix64(mut h: u64) -> u64 {
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    h ^ (h >> 33)
+}
+
+fn fingerprint_tokens(hashes: &[u64]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &tok in hashes {
+        h ^= tok;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+        h = h.rotate_left(13);
+    }
+    fmix64(h)
+}
+
+/// Detect maximal duplicated token blocks across `files` grouped by language.
+#[must_use]
+pub fn detect_duplicates(
+    files: &[FileTokenInput<'_>],
+    total_lines: usize,
+    config: DuplicationConfig,
+) -> DuplicationReport {
+    let effective = DuplicationConfig {
+        tokens: config.tokens.max(1),
+        lines: config.lines.max(1),
+        occurrences: config.occurrences.max(2),
+    };
+
+    let mut by_language: BTreeMap<&str, Vec<FileTokenInput<'_>>> = BTreeMap::new();
+    for &file in files {
+        if file.tokens.is_empty() {
+            continue;
+        }
+        by_language
+            .entry(file.language.as_ref())
+            .or_default()
+            .push(file);
+    }
+
+    let mut clusters = Vec::new();
+    for group in by_language.values_mut() {
+        group.sort_by(|a, b| a.path.cmp(b.path));
+        detect_language_duplicates(group, effective, &mut clusters);
+    }
+
+    clusters.sort_by(DuplicateCluster::cmp_by_impact_desc);
+
+    let duplicated_lines = count_unique_duplicated_lines(&clusters).min(total_lines);
+    let duplication_pct = if total_lines == 0 {
+        0.0
+    } else {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "Duplication percentage only needs approximate floating-point precision."
+        )]
+        {
+            (duplicated_lines as f64) * 100.0 / (total_lines as f64)
+        }
+    };
+
+    DuplicationReport {
+        clusters_count: clusters.len(),
+        duplicated_lines,
+        duplication_pct,
+        clusters,
+    }
+}
+
+fn count_unique_duplicated_lines(clusters: &[DuplicateCluster]) -> usize {
+    let mut by_file: FxHashMap<&str, Vec<(usize, usize)>> = FxHashMap::default();
+    for cluster in clusters {
+        for occ in &cluster.occurrences {
+            by_file
+                .entry(occ.file.as_str())
+                .or_default()
+                .push((occ.start_line, occ.end_line));
+        }
+    }
+
+    let mut total = 0usize;
+    for spans in by_file.values_mut() {
+        total += count_merged_rows(spans);
+    }
+    total
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CandidateInterval {
+    lo: u32,
+    hi: u32,
+    len: u32,
+}
+
+impl CandidateInterval {
+    const fn upper_bound_impact(self) -> usize {
+        (self.hi.saturating_sub(self.lo) as usize).saturating_mul(self.len as usize)
+    }
+}
+
+/// A contiguous token slice from one file that survived the rolling-hash repeat pre-filter.
+#[derive(Debug, Clone, Copy)]
+struct ActiveSegment {
+    stream_start: usize,
+    file_idx: u32,
+    token_offset: u32,
+    len: u32,
+}
+
+struct FileLayout<'a> {
+    files: &'a [FileTokenInput<'a>],
+    segments: Vec<ActiveSegment>,
+    file_uncovered: Vec<usize>,
+}
+
+impl FileLayout<'_> {
+    /// Resolve a global stream position to `(file_idx, local_token_offset)` if it points at a
+    /// real token (returns `None` for segment-boundary sentinels).
+    fn locate(&self, pos: usize) -> Option<(usize, usize)> {
+        let next_idx = self.segments.partition_point(|seg| seg.stream_start <= pos);
+        let seg = self.segments.get(next_idx.checked_sub(1)?)?;
+        let offset = pos - seg.stream_start;
+        (offset < seg.len as usize)
+            .then_some((seg.file_idx as usize, seg.token_offset as usize + offset))
+    }
+}
+
+/// Odd 64-bit polynomial base (golden ratio) for wrapping `min_tokens`-window rolling hashes.
+const ROLLING_BASE: u64 = 0x9e37_79b9_7f4a_7c15;
+
+const fn wrapping_pow(mut base: u64, mut exp: usize) -> u64 {
+    let mut acc = 1u64;
+    while exp > 0 {
+        if exp & 1 == 1 {
+            acc = acc.wrapping_mul(base);
+        }
+        base = base.wrapping_mul(base);
+        exp >>= 1;
+    }
+    acc
+}
+
+/// Compact 3-probe Bloom bitset backed by `u64` words.
+struct BloomBits {
+    words: Vec<u64>,
+    mask: usize,
+}
+
+impl BloomBits {
+    fn with_bits(min_bits: usize) -> Self {
+        let bits = min_bits.max(64).next_power_of_two();
+        Self {
+            words: vec![0u64; bits / 64],
+            mask: bits - 1,
+        }
+    }
+
+    fn probes(&self, hash: u64) -> [usize; 3] {
+        let mixed = fmix64(hash);
+        let p0 = usize::try_from(mixed & 0xffff_ffff).unwrap_or(0) & self.mask;
+        let p1 = usize::try_from((mixed >> 21) & 0xffff_ffff).unwrap_or(0) & self.mask;
+        let p2 = usize::try_from((mixed >> 42) & 0xffff_ffff).unwrap_or(0) & self.mask;
+        [p0, p1, p2]
+    }
+
+    fn contains(&self, hash: u64) -> bool {
+        self.probes(hash)
+            .into_iter()
+            .all(|bit| (self.words[bit >> 6] & (1u64 << (bit & 63))) != 0)
+    }
+
+    fn insert(&mut self, hash: u64) {
+        for bit in self.probes(hash) {
+            self.words[bit >> 6] |= 1u64 << (bit & 63);
+        }
+    }
+
+    /// Insert `hash`, returning `true` if all three probe bits were already set.
+    fn insert_and_was_present(&mut self, hash: u64) -> bool {
+        let probes = self.probes(hash);
+        let mut present = true;
+        for bit in probes {
+            let word = &mut self.words[bit >> 6];
+            let mask = 1u64 << (bit & 63);
+            if (*word & mask) == 0 {
+                present = false;
+                *word |= mask;
+            }
+        }
+        present
+    }
+}
+
+fn for_each_window_hash(
+    tokens: &[SourceToken],
+    window: usize,
+    pow_base: u64,
+    mut visit: impl FnMut(usize, u64),
+) {
+    if tokens.len() < window {
+        return;
+    }
+    let mut hash = 0u64;
+    for token in &tokens[..window] {
+        hash = hash.wrapping_mul(ROLLING_BASE).wrapping_add(token.hash);
+    }
+    visit(0, hash);
+
+    for i in 0..(tokens.len() - window) {
+        hash = hash
+            .wrapping_sub(tokens[i].hash.wrapping_mul(pow_base))
+            .wrapping_mul(ROLLING_BASE)
+            .wrapping_add(tokens[i + window].hash);
+        visit(i + 1, hash);
+    }
+}
+
+/// Filter `files` down to contiguous segments covered by at least one repeating `window`-token
+/// rolling hash. Guarantees zero false negatives while discarding unique code before suffix-array
+/// construction.
+fn collect_candidate_segments(
+    files: &[FileTokenInput<'_>],
+    window: usize,
+) -> Vec<(u32, usize, usize)> {
+    let total_windows: usize = files
+        .iter()
+        .map(|f| f.tokens.len().saturating_add(1).saturating_sub(window))
+        .sum();
+    if total_windows < 2 {
+        return Vec::new();
+    }
+
+    let pow_base = wrapping_pow(ROLLING_BASE, window - 1);
+    let bit_count = total_windows.saturating_mul(8);
+    let mut seen = BloomBits::with_bits(bit_count);
+    let mut dup = BloomBits::with_bits(bit_count);
+    let mut any_dup = false;
+
+    for file in files {
+        for_each_window_hash(file.tokens, window, pow_base, |_, hash| {
+            if seen.insert_and_was_present(hash) {
+                dup.insert(hash);
+                any_dup = true;
+            }
+        });
+    }
+    drop(seen);
+
+    if !any_dup {
+        return Vec::new();
+    }
+
+    let mut segments = Vec::new();
+    for (file_idx, file) in files.iter().enumerate() {
+        let file_idx_u32 = u32::try_from(file_idx).unwrap_or(u32::MAX);
+        let mut active: Option<(usize, usize)> = None;
+        for_each_window_hash(file.tokens, window, pow_base, |pos, hash| {
+            if !dup.contains(hash) {
+                return;
+            }
+            let end = pos + window;
+            match active {
+                Some((start, cur_end)) if pos <= cur_end => active = Some((start, end)),
+                Some((start, cur_end)) => {
+                    segments.push((file_idx_u32, start, cur_end));
+                    active = Some((pos, end));
+                }
+                None => active = Some((pos, end)),
+            }
+        });
+        if let Some((start, end)) = active {
+            segments.push((file_idx_u32, start, end));
+        }
+    }
+    segments
+}
+
+fn build_segmented_stream<'a>(
+    files: &'a [FileTokenInput<'a>],
+    raw_segments: &[(u32, usize, usize)],
+) -> (Vec<u32>, FileLayout<'a>, usize, usize) {
+    let active_tokens: usize = raw_segments.iter().map(|&(_, s, e)| e - s).sum();
+    let total_len = active_tokens + raw_segments.len();
+
+    let mut intern: FxHashMap<u64, u32> =
+        FxHashMap::with_capacity_and_hasher((active_tokens / 4).min(65_536), FxBuildHasher);
+    // Reserve +1 slot for SA-IS's temporary trailing `0` sentinel so `push(0)` never reallocates.
+    let mut stream = Vec::with_capacity(total_len + 1);
+    let mut segments = Vec::with_capacity(raw_segments.len());
+    let mut file_uncovered = vec![0usize; files.len()];
+    let mut next_id: u32 = 1;
+
+    for &(file_idx, start, end) in raw_segments {
+        let stream_start = stream.len();
+        let slice = &files[file_idx as usize].tokens[start..end];
+        file_uncovered[file_idx as usize] += slice.len();
+        for token in slice {
+            let id = *intern.entry(token.hash).or_insert_with(|| {
+                let assigned = next_id;
+                next_id = next_id.saturating_add(1);
+                assigned
+            });
+            stream.push(id);
+        }
+        // Placeholder patched below once `vocab_size` (`next_id - 1`) is known, keeping the
+        // initial alphabet compact (`vocab_size + segments.len()`).
+        stream.push(0);
+        segments.push(ActiveSegment {
+            stream_start,
+            file_idx,
+            token_offset: u32::try_from(start).unwrap_or(u32::MAX),
+            len: u32::try_from(slice.len()).unwrap_or(u32::MAX),
+        });
+    }
+
+    let mut max_val = next_id.saturating_sub(1);
+    for (idx, seg) in segments.iter().enumerate() {
+        let sentinel = next_id.saturating_add(u32::try_from(idx).unwrap_or(0));
+        stream[seg.stream_start + seg.len as usize] = sentinel;
+        max_val = max_val.max(sentinel);
+    }
+
+    let layout = FileLayout {
+        files,
+        segments,
+        file_uncovered,
+    };
+    (stream, layout, max_val as usize, active_tokens)
+}
+
+fn detect_language_duplicates(
+    files: &[FileTokenInput<'_>],
+    config: DuplicationConfig,
+    out: &mut Vec<DuplicateCluster>,
+) {
+    let total_tokens: usize = files.iter().map(|f| f.tokens.len()).sum();
+    if total_tokens < config.tokens.saturating_mul(config.occurrences) {
+        return;
+    }
+
+    let raw_segments = collect_candidate_segments(files, config.tokens);
+    if raw_segments.is_empty() {
+        return;
+    }
+
+    let (mut stream, mut layout, max_val, active_tokens) =
+        build_segmented_stream(files, &raw_segments);
+    let n = stream.len();
+    if n < 2 {
+        return;
+    }
+
+    let sa = sais::build_suffix_array_sais(&mut stream, max_val);
+    let lcp = build_lcp(&stream, &sa);
+    let prev_diff = build_prev_diff_prefix(&stream, &sa);
+    // Drop `stream` before candidate collection/acceptance so peak memory stays minimal.
+    drop(stream);
+
+    let mut candidates = collect_candidate_intervals(&lcp, &prev_diff, config.tokens);
+    drop(lcp);
+    drop(prev_diff);
+
+    if candidates.is_empty() {
+        return;
+    }
+
+    candidates.sort_by(|a, b| {
+        b.upper_bound_impact()
+            .cmp(&a.upper_bound_impact())
+            .then_with(|| b.len.cmp(&a.len))
+            .then_with(|| a.lo.cmp(&b.lo))
+    });
+
+    let mut state = AcceptanceState::new(n);
+    let mut scratch = AcceptanceScratch::default();
+
+    for candidate in candidates {
+        if state.total_covered >= active_tokens {
+            break;
+        }
+        try_accept_candidate(
+            candidate,
+            &sa,
+            &mut layout,
+            &mut state,
+            config,
+            &mut scratch,
+            out,
+        );
+    }
+}
+
+#[derive(Default)]
+struct AcceptanceScratch {
+    positions: Vec<usize>,
+    kept: Vec<KeptOccurrence>,
+    covered: Vec<KeptOccurrence>,
+    hashes: Vec<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TokenCoverage {
+    Uncovered,
+    Covered,
+}
+
+struct AcceptanceState {
+    covered: Vec<TokenCoverage>,
+    bit: FenwickTree,
+    next_live_sa: Vec<u32>,
+    total_covered: usize,
+}
+
+impl AcceptanceState {
+    fn new(n: usize) -> Self {
+        let next_live_sa = (0..=n)
+            .map(|i| u32::try_from(i).unwrap_or(u32::MAX))
+            .collect();
+        Self {
+            covered: vec![TokenCoverage::Uncovered; n],
+            bit: FenwickTree::new(n),
+            next_live_sa,
+            total_covered: 0,
+        }
+    }
+
+    fn find_live(&mut self, mut idx: usize) -> usize {
+        let mut root = idx;
+        while root < self.next_live_sa.len() && self.next_live_sa[root] as usize != root {
+            root = self.next_live_sa[root] as usize;
+        }
+        let root_u32 = u32::try_from(root).unwrap_or(u32::MAX);
+        while idx != root {
+            let next = self.next_live_sa[idx] as usize;
+            self.next_live_sa[idx] = root_u32;
+            idx = next;
+        }
+        root
+    }
+
+    fn retire_sa_index(&mut self, idx: usize) {
+        let next = self.find_live(idx + 1);
+        self.next_live_sa[idx] = u32::try_from(next).unwrap_or(u32::MAX);
+    }
+
+    fn mark_range(
+        &mut self,
+        pos: usize,
+        len: usize,
+        file_idx: usize,
+        file_uncovered: &mut [usize],
+    ) {
+        let mut newly_covered = 0usize;
+        let end = pos.saturating_add(len);
+        for offset in pos..end {
+            if self.covered[offset] == TokenCoverage::Uncovered {
+                self.covered[offset] = TokenCoverage::Covered;
+                self.bit.add(offset, 1);
+                newly_covered += 1;
+            }
+        }
+        self.total_covered += newly_covered;
+        if let Some(remaining) = file_uncovered.get_mut(file_idx) {
+            *remaining = remaining.saturating_sub(newly_covered);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct KeptOccurrence {
+    pos: usize,
+    file_idx: usize,
+    local_offset: usize,
+}
+
+fn try_accept_candidate(
+    candidate: CandidateInterval,
+    sa: &[u32],
+    layout: &mut FileLayout<'_>,
+    state: &mut AcceptanceState,
+    config: DuplicationConfig,
+    scratch: &mut AcceptanceScratch,
+    out: &mut Vec<DuplicateCluster>,
+) {
+    let lo = candidate.lo as usize;
+    let hi = candidate.hi as usize;
+    let len = candidate.len as usize;
+
+    if !has_fresh_file_in_interval(lo, hi, sa, layout, state, config.tokens) {
+        return;
+    }
+
+    scratch.positions.clear();
+    scratch
+        .positions
+        .extend(sa[lo..=hi].iter().map(|&p| p as usize));
+    if scratch.positions.len() < config.occurrences {
+        return;
+    }
+
+    scratch.positions.sort_unstable();
+    filter_non_overlapping(
+        &scratch.positions,
+        len,
+        layout,
+        config.lines,
+        &mut scratch.kept,
+    );
+    if scratch.kept.len() < config.occurrences {
+        return;
+    }
+
+    if !select_cluster_occurrences(
+        &mut scratch.kept,
+        len,
+        &state.bit,
+        config,
+        &mut scratch.covered,
+    ) {
+        return;
+    }
+
+    let cluster = accept_cluster(&scratch.kept, len, layout, state, &mut scratch.hashes);
+    out.push(cluster);
+}
+
+/// Fast-path check: whether at least one suffix in `[lo..=hi]` lives in a file that still has
+/// enough uncovered tokens to form a fresh occurrence. When present, we still scan all
+/// `lo..=hi` so an already-covered file can partner with a brand-new duplicate elsewhere.
+fn has_fresh_file_in_interval(
+    lo: usize,
+    hi: usize,
+    sa: &[u32],
+    layout: &FileLayout<'_>,
+    state: &mut AcceptanceState,
+    min_tokens: usize,
+) -> bool {
+    let mut probe = state.find_live(lo);
+    while probe <= hi {
+        let pos = sa[probe] as usize;
+        let file_has_room = layout
+            .locate(pos)
+            .and_then(|(file_idx, _)| layout.file_uncovered.get(file_idx))
+            .is_some_and(|&rem| rem >= min_tokens);
+        if file_has_room {
+            return true;
+        }
+        state.retire_sa_index(probe);
+        probe = state.find_live(probe);
+    }
+    false
+}
+
+/// Partition `kept` into majority-uncovered ("fresh") sites and already-covered sites, retaining
+/// all fresh sites plus at most `config.occurrences - 1` canonical covered partners.
+///
+/// Capping covered partners prevents shifted sub-slices of an already-reported block from echoing
+/// dozens of covered sites back into the top results, while still letting a new copy pair with a
+/// covered block and keeping cluster counts strictly monotonic as fresh copies are added.
+fn select_cluster_occurrences(
+    kept: &mut Vec<KeptOccurrence>,
+    len: usize,
+    bit: &FenwickTree,
+    config: DuplicationConfig,
+    covered_scratch: &mut Vec<KeptOccurrence>,
+) -> bool {
+    covered_scratch.clear();
+    let mut fresh_len = 0usize;
+    let mut total_fresh_tokens = 0usize;
+
+    for i in 0..kept.len() {
+        let occ = kept[i];
+        let uncovered = len.saturating_sub(bit.range_sum(occ.pos, occ.pos + len));
+        if uncovered.saturating_mul(2) >= len {
+            total_fresh_tokens += uncovered;
+            kept[fresh_len] = occ;
+            fresh_len += 1;
+        } else {
+            covered_scratch.push(occ);
+        }
+    }
+    kept.truncate(fresh_len);
+
+    if fresh_len == 0 || total_fresh_tokens < config.tokens {
+        return false;
+    }
+
+    let partner_cap = config.occurrences.saturating_sub(1);
+    let partners_to_take = covered_scratch.len().min(partner_cap);
+    if fresh_len + partners_to_take < config.occurrences {
+        return false;
+    }
+
+    append_canonical_partners(kept, covered_scratch, partners_to_take);
+    true
+}
+
+/// Append up to `count` deterministic covered partners, preferring files not already in `kept`.
+fn append_canonical_partners(
+    kept: &mut Vec<KeptOccurrence>,
+    covered: &[KeptOccurrence],
+    count: usize,
+) {
+    if count == 0 {
+        return;
+    }
+    let fresh_count = kept.len();
+    let mut added = 0usize;
+
+    for &partner in covered {
+        if added == count {
+            return;
+        }
+        if !kept[..fresh_count]
+            .iter()
+            .any(|occ| occ.file_idx == partner.file_idx)
+        {
+            kept.push(partner);
+            added += 1;
+        }
+    }
+
+    for &partner in covered {
+        if added == count {
+            return;
+        }
+        if kept[..fresh_count]
+            .iter()
+            .any(|occ| occ.file_idx == partner.file_idx)
+        {
+            kept.push(partner);
+            added += 1;
+        }
+    }
+}
+
+fn accept_cluster(
+    kept: &[KeptOccurrence],
+    len: usize,
+    layout: &mut FileLayout<'_>,
+    state: &mut AcceptanceState,
+    hash_buf: &mut Vec<u64>,
+) -> DuplicateCluster {
+    let mut occurrences = Vec::with_capacity(kept.len());
+    for occ in kept {
+        state.mark_range(occ.pos, len, occ.file_idx, &mut layout.file_uncovered);
+        let file = layout.files[occ.file_idx];
+        let first_tok = file.tokens[occ.local_offset];
+        let last_tok = file.tokens[occ.local_offset + len - 1];
+        occurrences.push(DuplicateOccurrence {
+            file: Arc::clone(file.path),
+            start_line: first_tok.start_line as usize,
+            end_line: last_tok.end_line as usize,
+        });
+    }
+
+    let sample = kept[0];
+    let sample_tokens =
+        &layout.files[sample.file_idx].tokens[sample.local_offset..sample.local_offset + len];
+    hash_buf.clear();
+    hash_buf.extend(sample_tokens.iter().map(SourceToken::hash));
+    let fingerprint = fingerprint_tokens(hash_buf);
+
+    occurrences.sort_by(|a, b| {
+        a.file
+            .cmp(&b.file)
+            .then_with(|| a.start_line.cmp(&b.start_line))
+            .then_with(|| a.end_line.cmp(&b.end_line))
+    });
+
+    let first_file = layout.files[0];
+    let lines = occurrences.first().map_or(0, DuplicateOccurrence::lines);
+    let duplicated_tokens = occurrences.len().saturating_sub(1).saturating_mul(len);
+
+    DuplicateCluster {
+        language: Arc::clone(first_file.language),
+        language_display: Arc::clone(first_file.language_display),
+        tokens: len,
+        lines,
+        duplicated_tokens,
+        fingerprint,
+        occurrences,
+    }
+}
+
+fn filter_non_overlapping(
+    sorted_positions: &[usize],
+    len: usize,
+    layout: &FileLayout<'_>,
+    min_lines: usize,
+    out: &mut Vec<KeptOccurrence>,
+) {
+    out.clear();
+    let mut next_allowed = 0usize;
+    for &pos in sorted_positions {
+        if pos < next_allowed {
+            continue;
+        }
+        let Some((file_idx, local_offset)) = layout.locate(pos) else {
+            continue;
+        };
+        let tokens = layout.files[file_idx].tokens;
+        let Some(last_tok) = tokens.get(local_offset + len - 1) else {
+            continue;
+        };
+        let first_tok = tokens[local_offset];
+        let line_span =
+            (last_tok.end_line as usize).saturating_sub(first_tok.start_line as usize) + 1;
+        if line_span < min_lines {
+            continue;
+        }
+        out.push(KeptOccurrence {
+            pos,
+            file_idx,
+            local_offset,
+        });
+        next_allowed = pos + len;
+    }
+}
+
+fn build_prev_diff_prefix(stream: &[u32], sa: &[u32]) -> Vec<u32> {
+    let n = sa.len();
+    let mut prefix = vec![0u32; n];
+    let prev_sym = |pos: u32| -> u32 {
+        if pos == 0 {
+            0
+        } else {
+            stream[(pos - 1) as usize]
+        }
+    };
+    for i in 1..n {
+        let diff = u32::from(prev_sym(sa[i]) != prev_sym(sa[i - 1]));
+        prefix[i] = prefix[i - 1] + diff;
+    }
+    prefix
+}
+
+fn collect_candidate_intervals(
+    lcp: &[u32],
+    prev_diff: &[u32],
+    min_tokens: usize,
+) -> Vec<CandidateInterval> {
+    let n = lcp.len();
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    let mut candidates = Vec::new();
+
+    for i in 1..=n {
+        let cur_lcp = lcp.get(i).copied().unwrap_or(0) as usize;
+        let mut start = i - 1;
+        while let Some(&(lo, len)) = stack.last() {
+            if len <= cur_lcp {
+                break;
+            }
+            stack.pop();
+            let hi = i - 1;
+            if len >= min_tokens && prev_diff[hi] > prev_diff[lo] {
+                candidates.push(CandidateInterval {
+                    lo: u32::try_from(lo).unwrap_or(u32::MAX),
+                    hi: u32::try_from(hi).unwrap_or(u32::MAX),
+                    len: u32::try_from(len).unwrap_or(u32::MAX),
+                });
+            }
+            start = lo;
+        }
+        if cur_lcp >= min_tokens && stack.last().is_none_or(|&(_, top_len)| top_len < cur_lcp) {
+            stack.push((start, cur_lcp));
+        }
+    }
+
+    candidates
+}
+
+/// Build the Kasai LCP array in `O(n)`: `lcp[i] = LCP(sa[i - 1], sa[i])`, `lcp[0] = 0`.
+fn build_lcp(stream: &[u32], sa: &[u32]) -> Vec<u32> {
+    let n = stream.len();
+    let mut inv = vec![0u32; n];
+    for (rank, &pos) in sa.iter().enumerate() {
+        inv[pos as usize] = u32::try_from(rank).unwrap_or(u32::MAX);
+    }
+
+    let mut lcp = vec![0u32; n];
+    let mut matched = 0usize;
+    for pos in 0..n {
+        let rank = inv[pos] as usize;
+        if rank == 0 {
+            matched = 0;
+            continue;
+        }
+        let prev = sa[rank - 1] as usize;
+        while pos + matched < n
+            && prev + matched < n
+            && stream[pos + matched] == stream[prev + matched]
+        {
+            matched += 1;
+        }
+        lcp[rank] = u32::try_from(matched).unwrap_or(u32::MAX);
+        matched = matched.saturating_sub(1);
+    }
+    lcp
+}
+
+struct FenwickTree(Vec<u32>);
+
+impl FenwickTree {
+    fn new(n: usize) -> Self {
+        Self(vec![0; n + 1])
+    }
+
+    fn add(&mut self, index: usize, delta: u32) {
+        let mut i = index + 1;
+        while i < self.0.len() {
+            self.0[i] += delta;
+            i += i.isolate_lowest_one();
+        }
+    }
+
+    fn prefix_sum(&self, count: usize) -> usize {
+        let mut sum = 0u32;
+        let mut i = count;
+        while i > 0 {
+            sum += self.0[i];
+            i -= i.isolate_lowest_one();
+        }
+        sum as usize
+    }
+
+    fn range_sum(&self, start: usize, end: usize) -> usize {
+        self.prefix_sum(end).saturating_sub(self.prefix_sum(start))
+    }
+}
+
+/// 1-indexed inclusive line range modified or added in a diff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineRange {
+    start: usize,
+    end: usize,
+}
+
+impl LineRange {
+    #[must_use]
+    pub const fn new(start: usize, end: usize) -> Self {
+        Self { start, end }
+    }
+
+    #[must_use]
+    pub const fn overlaps(self, start: usize, end: usize) -> bool {
+        self.start <= end && start <= self.end
+    }
+}
+
+/// Per-language Bloom filter seeded with every `min_tokens` window in changed files that
+/// overlaps a modified or added line range.
+///
+/// Lets `bp diff` scan untouched repository files in parallel and immediately discard any file
+/// that cannot possibly share a duplicate with the diff.
+pub struct DiffWindowFilter {
+    window: usize,
+    pow_base: u64,
+    by_language: FxHashMap<String, BloomBits>,
+}
+
+impl DiffWindowFilter {
+    /// Build a filter from the working-tree `after_files` and their changed line ranges.
+    #[must_use]
+    pub fn build<S: BuildHasher>(
+        after_files: &[FileTokenInput<'_>],
+        changed_lines: &HashMap<String, Vec<LineRange>, S>,
+        config: DuplicationConfig,
+    ) -> Self {
+        let window = config.tokens.max(1);
+        let pow_base = wrapping_pow(ROLLING_BASE, window - 1);
+
+        let mut counts_by_lang: FxHashMap<&str, usize> = FxHashMap::default();
+        for &file in after_files {
+            if file.tokens.len() < window {
+                continue;
+            }
+            if changed_lines.contains_key(file.path.as_str()) {
+                *counts_by_lang.entry(file.language.as_ref()).or_insert(0) +=
+                    file.tokens.len() + 1 - window;
+            }
+        }
+
+        let mut by_language: FxHashMap<String, BloomBits> = FxHashMap::default();
+        for &file in after_files {
+            if file.tokens.len() < window {
+                continue;
+            }
+            let Some(ranges) = changed_lines.get(file.path.as_str()) else {
+                continue;
+            };
+            if ranges.is_empty() {
+                continue;
+            }
+
+            let est_windows = counts_by_lang
+                .get(file.language.as_ref())
+                .copied()
+                .unwrap_or(1);
+
+            for_each_window_hash(file.tokens, window, pow_base, |pos, hash| {
+                let start_line = file.tokens[pos].start_line as usize;
+                let end_line = file.tokens[pos + window - 1].end_line as usize;
+                if !ranges.iter().any(|r| r.overlaps(start_line, end_line)) {
+                    return;
+                }
+                let bloom = by_language
+                    .entry(file.language.to_string())
+                    .or_insert_with(|| BloomBits::with_bits(est_windows.saturating_mul(16)));
+                bloom.insert(hash);
+            });
+        }
+
+        Self {
+            window,
+            pow_base,
+            by_language,
+        }
+    }
+
+    /// True when no changed-line window in any modified/added file meets `min_tokens`.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.by_language.is_empty()
+    }
+
+    /// Whether `slug` has any seeded changed-line windows worth checking untouched files against.
+    #[must_use]
+    pub fn wants_language(&self, slug: &str) -> bool {
+        self.by_language.contains_key(slug)
+    }
+
+    /// Return `true` if `tokens` contains at least one `min_tokens` window hitting the filter
+    /// for `language`.
+    #[must_use]
+    pub fn matches_tokens(&self, language: &str, tokens: &[SourceToken]) -> bool {
+        let Some(bloom) = self.by_language.get(language) else {
+            return false;
+        };
+        if tokens.len() < self.window {
+            return false;
+        }
+        let mut hash = 0u64;
+        for token in &tokens[..self.window] {
+            hash = hash.wrapping_mul(ROLLING_BASE).wrapping_add(token.hash);
+        }
+        if bloom.contains(hash) {
+            return true;
+        }
+        for i in 0..(tokens.len() - self.window) {
+            hash = hash
+                .wrapping_sub(tokens[i].hash.wrapping_mul(self.pow_base))
+                .wrapping_mul(ROLLING_BASE)
+                .wrapping_add(tokens[i + self.window].hash);
+            if bloom.contains(hash) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Filter `after` duplicate clusters to those introduced or expanded by a diff.
+///
+/// A cluster qualifies when at least one occurrence overlaps a changed line range AND either its
+/// token sequence did not appear as a duplicate in `before` or its copy count grew.
+#[must_use]
+pub fn filter_diff_duplicates<S: BuildHasher>(
+    before: &DuplicationReport,
+    after: &DuplicationReport,
+    changed_lines: &HashMap<String, Vec<LineRange>, S>,
+) -> Vec<DuplicateCluster> {
+    let mut before_counts: FxHashMap<u64, usize> = FxHashMap::default();
+    for cluster in before.clusters() {
+        let entry = before_counts.entry(cluster.fingerprint()).or_insert(0);
+        *entry = (*entry).max(cluster.occurrences().len());
+    }
+
+    let mut introduced: Vec<DuplicateCluster> = after
+        .clusters()
+        .iter()
+        .filter(|cluster| {
+            let touches_diff = cluster.occurrences().iter().any(|occ| {
+                changed_lines
+                    .get(occ.file().as_str())
+                    .is_some_and(|ranges| {
+                        ranges
+                            .iter()
+                            .any(|range| range.overlaps(occ.start_line(), occ.end_line()))
+                    })
+            });
+            if !touches_diff {
+                return false;
+            }
+            let prev = before_counts
+                .get(&cluster.fingerprint())
+                .copied()
+                .unwrap_or(0);
+            cluster.occurrences().len() > prev
+        })
+        .cloned()
+        .collect();
+
+    introduced.sort_by(DuplicateCluster::cmp_by_impact_desc);
+    introduced
+}
+
+/// Deduplicated sorted list of unique file paths referenced by `clusters`.
+#[must_use]
+pub fn unique_files(clusters: &[DuplicateCluster]) -> BTreeSet<&str> {
+    clusters
+        .iter()
+        .flat_map(|c| c.occurrences.iter().map(|o| o.file.as_str()))
+        .collect()
+}

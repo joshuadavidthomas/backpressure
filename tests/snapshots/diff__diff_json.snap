@@ -89,5 +89,6 @@ expression: "render_to_string(OutputFormat::Json)"
       "exits_delta": 1,
       "lines_delta": -5
     }
-  ]
+  ],
+  "duplicates": []
 }

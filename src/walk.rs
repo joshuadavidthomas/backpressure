@@ -12,6 +12,8 @@ use ignore::overrides::Override;
 use ignore::overrides::OverrideBuilder;
 use rustc_hash::FxHashMap;
 
+use crate::dupes::DuplicationConfig;
+use crate::dupes::DuplicationMode;
 use crate::error::Error;
 use crate::lang::LanguageRegistry;
 use crate::lang::LanguageSlug;
@@ -19,8 +21,9 @@ use crate::lang::LanguageSpec;
 use crate::lang::is_ignored_bundle;
 use crate::metrics::FileMetrics;
 use crate::metrics::RepoReport;
+use crate::metrics::TokenExtraction;
 use crate::metrics::UninstalledPackHint;
-use crate::metrics::analyze_bytes;
+use crate::metrics::analyze_bytes_with_tokens;
 use crate::pack::Catalog;
 
 /// Whether a path names a file or a directory, for excludes that match only directories.
@@ -30,12 +33,13 @@ pub enum PathKind {
     Directory,
 }
 
-/// Options controlling file discovery and glob overrides.
+/// Options controlling file discovery, glob overrides, and duplication thresholds.
 #[derive(Debug, Clone)]
 pub struct WalkOptions {
     languages: HashSet<LanguageSlug>,
     globs: Vec<String>,
     excludes: Vec<Gitignore>,
+    duplication: DuplicationMode,
     threads: Option<NonZeroUsize>,
 }
 
@@ -46,6 +50,10 @@ impl WalkOptions {
             languages,
             globs: Vec::new(),
             excludes: Vec::new(),
+            duplication: DuplicationMode::Enabled(DuplicationConfig::new(
+                crate::dupes::DEFAULT_MIN_TOKENS,
+                crate::dupes::DEFAULT_MIN_LINES,
+            )),
             threads: None,
         }
     }
@@ -70,6 +78,10 @@ impl WalkOptions {
         is_excluded(&self.excludes, path.as_std_path(), kind)
     }
 
+    pub(crate) fn excludes(&self) -> &[Gitignore] {
+        &self.excludes
+    }
+
     /// Walk directories with exactly `threads` workers instead of one per available core.
     #[must_use]
     pub const fn with_threads(mut self, threads: NonZeroUsize) -> Self {
@@ -81,6 +93,26 @@ impl WalkOptions {
     #[must_use]
     pub const fn threads(&self) -> Option<NonZeroUsize> {
         self.threads
+    }
+
+    /// Configure token/line thresholds for duplication detection.
+    #[must_use]
+    pub const fn with_duplication(mut self, duplication: DuplicationConfig) -> Self {
+        self.duplication = DuplicationMode::Enabled(duplication);
+        self
+    }
+
+    /// Skip per-file token extraction and cross-file duplication detection.
+    #[must_use]
+    pub const fn without_duplication(mut self) -> Self {
+        self.duplication = DuplicationMode::Disabled;
+        self
+    }
+
+    /// Active duplication detection mode.
+    #[must_use]
+    pub const fn duplication_mode(&self) -> DuplicationMode {
+        self.duplication
     }
 
     #[must_use]
@@ -212,7 +244,10 @@ pub fn analyze_paths(
     }
 
     let hints = accumulator.skipped.into_hints();
-    Ok(RepoReport::from_files(files).with_uninstalled_packs(hints))
+    Ok(
+        RepoReport::from_files_with_mode(files, options.duplication_mode())
+            .with_uninstalled_packs(hints),
+    )
 }
 
 struct ThreadBatch<'a> {
@@ -314,7 +349,16 @@ fn try_analyze_file(
             return None;
         }
         let display_path = display_relative_to(root, disk_path);
-        return Some(read_and_analyze(disk_path, &display_path, spec));
+        let token_extraction = match options.duplication_mode() {
+            DuplicationMode::Enabled(_) => TokenExtraction::Collect,
+            DuplicationMode::Disabled => TokenExtraction::Skip,
+        };
+        return Some(read_and_analyze(
+            disk_path,
+            &display_path,
+            spec,
+            token_extraction,
+        ));
     }
 
     if !options.has_language_filter() {
@@ -343,12 +387,13 @@ fn read_and_analyze(
     disk_path: &Utf8Path,
     display_path: &Utf8Path,
     spec: &LanguageSpec,
+    token_extraction: TokenExtraction,
 ) -> Result<FileMetrics, Error> {
     let bytes = std::fs::read(disk_path).map_err(|err| Error::ReadFile {
         path: display_path.to_owned(),
         source: err,
     })?;
-    analyze_bytes(display_path, spec, &bytes)
+    analyze_bytes_with_tokens(display_path, spec, &bytes, token_extraction)
 }
 
 fn display_relative_to(root: &Utf8Path, path: &Utf8Path) -> Utf8PathBuf {

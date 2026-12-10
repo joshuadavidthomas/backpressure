@@ -8,6 +8,11 @@ expression: "render_to_string(&report, ViewMode::Functions, OutputFormat::Json)"
     "functions": 1,
     "files": 1,
     "lines": 9,
+    "duplication": {
+      "clusters": 0,
+      "duplicated_lines": 0,
+      "duplication_pct": 0.0
+    },
     "languages": [
       {
         "language": "rust",

@@ -16,6 +16,7 @@ use crate::diff::DiffReport;
 use crate::diff::FunctionChange;
 use crate::diff::FunctionDiff;
 use crate::diff::MetricSnapshot;
+use crate::dupes::DuplicateCluster;
 use crate::error::Error;
 use crate::lang::LanguageOrigin;
 use crate::lang::LanguageRegistry;
@@ -34,6 +35,7 @@ pub enum ViewMode {
     Overview,
     Files,
     Functions,
+    Duplicates,
 }
 
 /// Output encoding format.
@@ -124,6 +126,7 @@ pub fn render<W: Write>(
                 ViewMode::Overview => render_overview(report, color, writer),
                 ViewMode::Files => render_files(report, options, color, writer),
                 ViewMode::Functions => render_functions(report, options, color, writer),
+                ViewMode::Duplicates => render_duplicates(report, options, color, writer),
             }
         }
     }
@@ -302,6 +305,8 @@ struct JsonEnvelope<'a> {
     files: Option<Vec<FileRow<'a>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     functions: Option<Vec<&'a FunctionMetrics>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    duplicates: Option<Vec<&'a DuplicateCluster>>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     uninstalled_packs: &'a [UninstalledPackHint],
 }
@@ -311,7 +316,15 @@ struct JsonOverview<'a> {
     functions: usize,
     files: usize,
     lines: usize,
+    duplication: JsonDuplication,
     languages: &'a [crate::metrics::LanguageSummary],
+}
+
+#[derive(Serialize)]
+struct JsonDuplication {
+    clusters: usize,
+    duplicated_lines: usize,
+    duplication_pct: f64,
 }
 
 #[derive(Serialize)]
@@ -347,7 +360,7 @@ fn render_json<W: Write>(
 ) -> Result<(), Error> {
     let files = match options.view {
         ViewMode::Files => Some(build_file_rows(report, options)),
-        ViewMode::Overview | ViewMode::Functions => None,
+        ViewMode::Overview | ViewMode::Functions | ViewMode::Duplicates => None,
     };
 
     let functions = match options.view {
@@ -358,15 +371,32 @@ fn render_json<W: Write>(
             }
             Some(list)
         }
-        ViewMode::Overview | ViewMode::Files => None,
+        ViewMode::Overview | ViewMode::Files | ViewMode::Duplicates => None,
     };
 
+    let duplicates = match options.view {
+        ViewMode::Duplicates => {
+            let mut list: Vec<&DuplicateCluster> = report.duplication().clusters().iter().collect();
+            if let Some(limit) = options.top {
+                list.truncate(limit);
+            }
+            Some(list)
+        }
+        ViewMode::Overview | ViewMode::Files | ViewMode::Functions => None,
+    };
+
+    let dup = report.duplication();
     let envelope = JsonEnvelope {
         schema_version: 2,
         overview: JsonOverview {
             functions: report.functions(),
             files: report.files(),
             lines: report.lines(),
+            duplication: JsonDuplication {
+                clusters: dup.clusters_count(),
+                duplicated_lines: dup.duplicated_lines(),
+                duplication_pct: dup.duplication_pct(),
+            },
             languages: report.languages(),
         },
         complexity: JsonComplexity {
@@ -378,6 +408,7 @@ fn render_json<W: Write>(
         },
         files,
         functions,
+        duplicates,
         uninstalled_packs: report.uninstalled_packs(),
     };
 
@@ -403,7 +434,7 @@ fn render_overview<W: Write>(
     let mut hint = new_buffer(color);
     write_dim(
         &mut hint,
-        "More detail: --files, --functions [PATHS...], --json, or bp diff [REF]\n",
+        "More detail: --files, --functions, --duplicates [PATHS...], --json, or bp diff [REF]\n",
     )?;
     writer.write_all(hint.as_slice()).map_err(Error::Write)?;
 
@@ -495,6 +526,27 @@ fn render_overview_counts<W: Write>(
         write!(table, "  {label}\t").map_err(Error::Write)?;
         write_commas_usize(&mut table, value)?;
         writeln!(table).map_err(Error::Write)?;
+    }
+
+    let dup = report.duplication();
+    write!(table, "  duplicates\t").map_err(Error::Write)?;
+    if dup.clusters_count() == 0 {
+        writeln!(table, "0").map_err(Error::Write)?;
+    } else {
+        let cluster_noun = if dup.clusters_count() == 1 {
+            "cluster"
+        } else {
+            "clusters"
+        };
+        let line_noun = if dup.duplicated_lines() == 1 {
+            "line"
+        } else {
+            "lines"
+        };
+        write_commas_usize(&mut table, dup.clusters_count())?;
+        write!(table, " {cluster_noun} (").map_err(Error::Write)?;
+        write_commas_usize(&mut table, dup.duplicated_lines())?;
+        writeln!(table, " {line_noun}, {:.1}%)", dup.duplication_pct()).map_err(Error::Write)?;
     }
     flush_aligned_table(&table, writer)
 }
@@ -644,6 +696,59 @@ fn render_functions<W: Write>(
     flush_aligned_table(&table, writer)
 }
 
+fn render_duplicates<W: Write>(
+    report: &RepoReport,
+    options: RenderOptions,
+    color: ResolvedColor,
+    writer: &mut W,
+) -> Result<(), Error> {
+    let clusters = report.duplication().clusters();
+    if clusters.is_empty() {
+        writeln!(writer, "No duplicate blocks found.").map_err(Error::Write)?;
+        return Ok(());
+    }
+    let slice = match options.top {
+        Some(limit) => &clusters[..limit.min(clusters.len())],
+        None => clusters,
+    };
+    render_duplicate_clusters(slice, color, writer)
+}
+
+fn render_duplicate_clusters<W: Write>(
+    clusters: &[DuplicateCluster],
+    color: ResolvedColor,
+    writer: &mut W,
+) -> Result<(), Error> {
+    let mut buf = new_buffer(color);
+    for (idx, cluster) in clusters.iter().enumerate() {
+        if idx > 0 {
+            writeln!(buf).map_err(Error::Write)?;
+        }
+        let line_noun = if cluster.lines() == 1 {
+            "line"
+        } else {
+            "lines"
+        };
+        write!(buf, "  ").map_err(Error::Write)?;
+        write_cyan(&mut buf, &format!("{}x", cluster.occurrences().len()))?;
+        write!(buf, "  ").map_err(Error::Write)?;
+        write_commas_usize(&mut buf, cluster.tokens())?;
+        write!(buf, " tokens  ").map_err(Error::Write)?;
+        write_commas_usize(&mut buf, cluster.lines())?;
+        write!(buf, " {line_noun}  ").map_err(Error::Write)?;
+        write_dim(&mut buf, &format!("({})\n", cluster.language_display()))?;
+
+        for occ in cluster.occurrences() {
+            write!(buf, "      ").map_err(Error::Write)?;
+            write_dim(
+                &mut buf,
+                &format!("{}:{}-{}\n", occ.file(), occ.start_line(), occ.end_line()),
+            )?;
+        }
+    }
+    writer.write_all(buf.as_slice()).map_err(Error::Write)
+}
+
 fn build_file_rows(report: &RepoReport, options: RenderOptions) -> Vec<FileRow<'_>> {
     let mut rows: Vec<(FileRow<'_>, BigUint)> = report
         .file_metrics()
@@ -717,6 +822,7 @@ struct DiffJsonEnvelope<'a> {
     base_ref: &'a str,
     summary: &'a crate::diff::DiffSummary,
     functions: Vec<&'a FunctionDiff>,
+    duplicates: Vec<&'a DuplicateCluster>,
 }
 
 fn render_diff_json<W: Write>(
@@ -725,14 +831,17 @@ fn render_diff_json<W: Write>(
     writer: &mut W,
 ) -> Result<(), Error> {
     let mut funcs = report.sorted_functions(options.sort);
+    let mut duplicates: Vec<&DuplicateCluster> = report.duplicates().iter().collect();
     if let Some(limit) = options.top {
         funcs.truncate(limit);
+        duplicates.truncate(limit);
     }
     let envelope = DiffJsonEnvelope {
         schema_version: 1,
         base_ref: report.base_ref(),
         summary: report.summary(),
         functions: funcs,
+        duplicates,
     };
     serde_json::to_writer_pretty(&mut *writer, &envelope)?;
     writeln!(writer).map_err(Error::Write)?;
@@ -747,16 +856,48 @@ fn render_diff_text<W: Write>(
 ) -> Result<(), Error> {
     let summary = report.summary();
     let total_fns = summary.added() + summary.changed() + summary.removed();
-    if total_fns == 0 {
+    let dupes = report.duplicates();
+    if total_fns == 0 && dupes.is_empty() {
         writeln!(
             writer,
-            "Diff vs {}: no complexity changes.",
+            "Diff vs {}: no complexity or duplication changes.",
             report.base_ref()
         )
         .map_err(Error::Write)?;
         return Ok(());
     }
 
+    if total_fns > 0 {
+        render_diff_functions(report, total_fns, options, color, writer)?;
+    }
+
+    if !dupes.is_empty() {
+        let position = if total_fns > 0 {
+            DiffSectionPosition::AfterFunctions
+        } else {
+            DiffSectionPosition::Standalone
+        };
+        render_diff_duplicates(
+            report.base_ref(),
+            dupes,
+            position,
+            options.top,
+            color,
+            writer,
+        )?;
+    }
+
+    Ok(())
+}
+
+fn render_diff_functions<W: Write>(
+    report: &DiffReport,
+    total_fns: usize,
+    options: RenderOptions,
+    color: ResolvedColor,
+    writer: &mut W,
+) -> Result<(), Error> {
+    let summary = report.summary();
     let mut header = new_buffer(color);
     write_heading_fmt(
         &mut header,
@@ -804,12 +945,45 @@ fn render_diff_text<W: Write>(
         &mut table,
         "  status\tcog\tcyc\tnest\tnpath\tlines\tfunction\tlocation\n",
     )?;
-
     for diff in funcs {
         write_diff_row(&mut table, diff)?;
     }
-
     flush_aligned_table(&table, writer)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiffSectionPosition {
+    Standalone,
+    AfterFunctions,
+}
+
+fn render_diff_duplicates<W: Write>(
+    base_ref: &str,
+    dupes: &[DuplicateCluster],
+    position: DiffSectionPosition,
+    top: Option<usize>,
+    color: ResolvedColor,
+    writer: &mut W,
+) -> Result<(), Error> {
+    let mut heading = new_buffer(color);
+    match position {
+        DiffSectionPosition::Standalone => {
+            write_heading_fmt(
+                &mut heading,
+                format_args!("Diff vs {base_ref} — Duplicates introduced\n"),
+            )?;
+        }
+        DiffSectionPosition::AfterFunctions => {
+            writeln!(writer).map_err(Error::Write)?;
+            write_heading(&mut heading, "Duplicates introduced\n")?;
+        }
+    }
+    writer.write_all(heading.as_slice()).map_err(Error::Write)?;
+    let slice = match top {
+        Some(limit) => &dupes[..limit.min(dupes.len())],
+        None => dupes,
+    };
+    render_duplicate_clusters(slice, color, writer)
 }
 
 fn write_diff_row(table: &mut Buffer, diff: &FunctionDiff) -> Result<(), Error> {

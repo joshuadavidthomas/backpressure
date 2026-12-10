@@ -1,7 +1,14 @@
+use std::collections::HashSet;
 use std::fmt::Write as _;
+use std::num::NonZeroUsize;
 
+use backpressure::dupes::DuplicationConfig;
+use backpressure::dupes::FileTokenInput;
+use backpressure::dupes::detect_duplicates;
+use backpressure::dupes::extract_tokens;
 use backpressure::lang::LanguageRegistry;
 use backpressure::lang::LanguageSlug;
+use backpressure::metrics::FileMetrics;
 use backpressure::metrics::MetricKind;
 use backpressure::metrics::RepoReport;
 use backpressure::metrics::analyze_bytes;
@@ -11,11 +18,15 @@ use backpressure::report::OutputFormat;
 use backpressure::report::RenderOptions;
 use backpressure::report::ViewMode;
 use backpressure::report::render;
+use backpressure::walk::WalkOptions;
+use backpressure::walk::analyze_paths;
 use camino::Utf8Path;
+use camino::Utf8PathBuf;
 use divan::AllocProfiler;
 use divan::Bencher;
 use divan::black_box;
 use divan::counter::BytesCount;
+use divan::counter::ItemsCount;
 use tree_sitter::Parser;
 
 #[path = "../tests/support/registry.rs"]
@@ -90,7 +101,30 @@ fn stage_2_query_index(bencher: Bencher<'_, '_>) {
         });
 }
 
-/// Full single-file pipeline (`Parser::parse` + `QueryIndex::build` + CST metrics) on `sample.rs`.
+/// Isolate Tree-sitter leaf-token extraction on a pre-parsed tree + `QueryIndex`.
+#[divan::bench]
+#[expect(clippy::expect_used, reason = "Benchmark setup")]
+fn stage_2b_extract_tokens(bencher: Bencher<'_, '_>) {
+    let registry = pack_registry();
+    let spec = registry.get(&LanguageSlug::new("rust")).expect("rust");
+    let compiled = spec.compiled().expect("compiled rust");
+    let bytes = RUST_SAMPLE.as_bytes();
+    let mut parser = Parser::new();
+    parser
+        .set_language(compiled.ts_language())
+        .expect("set lang");
+    let tree = parser.parse(bytes, None).expect("parse");
+    let index = QueryIndex::build(compiled, &tree, bytes);
+
+    bencher
+        .counter(BytesCount::of_slice(bytes))
+        .bench_local(move || {
+            let tokens = extract_tokens(black_box(&tree), black_box(bytes), black_box(&index));
+            black_box(tokens);
+        });
+}
+
+/// Full single-file pipeline (`Parser::parse` + `QueryIndex::build` + CST metrics + token extraction) on `sample.rs`.
 #[divan::bench]
 #[expect(clippy::expect_used, reason = "Benchmark setup")]
 fn stage_3_analyze_rust_large(bencher: Bencher<'_, '_>) {
@@ -149,6 +183,135 @@ fn npath_biguint_chain(bencher: Bencher<'_, '_>, branch_count: usize) {
         .bench_local(move || {
             let metrics = analyze_bytes(path, spec, black_box(bytes)).expect("analyze");
             black_box(metrics);
+        });
+}
+
+/// Benchmark `detect_duplicates` alone on the pre-parsed frozen multi-language fixture tree.
+#[divan::bench]
+#[expect(clippy::expect_used, reason = "Benchmark setup")]
+fn dupes_detect_fixture_tree(bencher: Bencher<'_, '_>) {
+    let registry = pack_registry();
+    let root = Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("benches/fixtures/tree");
+    let options = WalkOptions::new(HashSet::new()).with_threads(NonZeroUsize::MIN);
+    let report = analyze_paths(std::slice::from_ref(&root), &registry, &options).expect("walk");
+    let files = report.file_metrics().to_vec();
+    let total_lines = report.lines();
+    let total_tokens: usize = files.iter().map(|f| f.tokens().len()).sum();
+    let config = DuplicationConfig::default();
+
+    bencher
+        .counter(ItemsCount::new(total_tokens))
+        .bench_local(move || {
+            let inputs: Vec<FileTokenInput<'_>> =
+                files.iter().map(FileMetrics::token_input).collect();
+            let dup = detect_duplicates(black_box(&inputs), total_lines, config);
+            black_box(dup);
+        });
+}
+
+#[expect(clippy::expect_used, reason = "Benchmark fixture builder")]
+fn synth_rust_corpus(file_count: usize, registry: &LanguageRegistry) -> (Vec<FileMetrics>, usize) {
+    let spec = registry.get(&LanguageSlug::new("rust")).expect("rust");
+    let mut files = Vec::with_capacity(file_count);
+    let mut total_lines = 0usize;
+
+    for file_idx in 0..file_count {
+        let mut src = String::with_capacity(2048);
+        // Unique functions per file plus a shared block every 5th file to exercise realistic clustering.
+        for fn_idx in 0..8 {
+            let tag = file_idx * 100 + fn_idx;
+            writeln!(
+                src,
+                "fn compute_{tag}(input_{tag}: i64, limit_{tag}: i64) -> i64 {{\n\
+                 \x20   let mut total_{tag} = input_{tag} + {tag};\n\
+                 \x20   for step_{tag} in 0..limit_{tag} {{\n\
+                 \x20       if step_{tag} % 3 == 0 {{\n\
+                 \x20           total_{tag} += step_{tag} * {tag};\n\
+                 \x20       }} else {{\n\
+                 \x20           total_{tag} -= step_{tag};\n\
+                 \x20       }}\n\
+                 \x20   }}\n\
+                 \x20   total_{tag}\n\
+                 }}\n"
+            )
+            .expect("write");
+        }
+        if file_idx % 5 == 0 {
+            let group = file_idx % 3;
+            writeln!(
+                src,
+                "fn shared_setup_{group}(req: &Request, cfg: &Config) -> Option<String> {{\n\
+                 \x20   let profile = req.user_profile().or_else(|| cfg.default_profile())?;\n\
+                 \x20   let client_id = profile.client_id().filter(|id| !id.is_empty())?;\n\
+                 \x20   let scope = call_context(CallSource::Interactive, client_id.to_string());\n\
+                 \x20   scope.enter();\n\
+                 \x20   Some(client_id.to_owned())\n\
+                 }}\n"
+            )
+            .expect("write");
+        }
+        let path = Utf8PathBuf::from(format!("src/mod_{file_idx:03}.rs"));
+        let metrics = analyze_bytes(&path, spec, src.as_bytes()).expect("analyze");
+        total_lines += metrics.lines();
+        files.push(metrics);
+    }
+
+    (files, total_lines)
+}
+
+/// Measure suffix-array + LCP + clustering scaling across 10, 50, and 200 single-language files.
+#[divan::bench(args = [10, 50, 200])]
+fn dupes_scale_files(bencher: Bencher<'_, '_>, file_count: usize) {
+    let registry = pack_registry();
+    let (files, total_lines) = synth_rust_corpus(file_count, &registry);
+    let total_tokens: usize = files.iter().map(|f| f.tokens().len()).sum();
+    let config = DuplicationConfig::default();
+
+    bencher
+        .counter(ItemsCount::new(total_tokens))
+        .bench_local(move || {
+            let inputs: Vec<FileTokenInput<'_>> =
+                files.iter().map(FileMetrics::token_input).collect();
+            let dup = detect_duplicates(black_box(&inputs), total_lines, config);
+            black_box(dup);
+        });
+}
+
+/// Stress test duplication detection on pathological patterns: heavy cross-file clones and
+/// highly periodic single-file repetition.
+#[divan::bench(args = ["heavy_clones", "periodic"])]
+#[expect(clippy::expect_used, reason = "Benchmark setup")]
+fn dupes_stress(bencher: Bencher<'_, '_>, pattern: &str) {
+    let registry = pack_registry();
+    let spec = registry.get(&LanguageSlug::new("rust")).expect("rust");
+    let files: Vec<FileMetrics> = if pattern == "heavy_clones" {
+        (0..25)
+            .map(|idx| {
+                let path = Utf8PathBuf::from(format!("src/copy_{idx:02}.rs"));
+                analyze_bytes(&path, spec, RUST_SAMPLE.as_bytes()).expect("analyze")
+            })
+            .collect()
+    } else {
+        let mut src = String::from("fn periodic() {\n");
+        for _ in 0..1_000 {
+            src.push_str("    let x = compute_value(1, 2, 3);\n");
+        }
+        src.push_str("}\n");
+        vec![
+            analyze_bytes(Utf8Path::new("src/periodic.rs"), spec, src.as_bytes()).expect("analyze"),
+        ]
+    };
+    let total_lines: usize = files.iter().map(FileMetrics::lines).sum();
+    let total_tokens: usize = files.iter().map(|f| f.tokens().len()).sum();
+    let config = DuplicationConfig::default();
+
+    bencher
+        .counter(ItemsCount::new(total_tokens))
+        .bench_local(move || {
+            let inputs: Vec<FileTokenInput<'_>> =
+                files.iter().map(FileMetrics::token_input).collect();
+            let dup = detect_duplicates(black_box(&inputs), total_lines, config);
+            black_box(dup);
         });
 }
 
