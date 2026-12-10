@@ -70,7 +70,21 @@ uvx harbor run -p evals/tasks -a nop -o evals/results --job-name smoke-nop
 
 ## Running in GitHub Actions
 
-The dispatch-only [.github/workflows/evals.yml](../.github/workflows/evals.yml) workflow runs under the `evals` GitHub Environment. Configure the secret for your chosen agent in the `evals` environment (`OPENAI_API_KEY` for `codex`, or `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN` for `claude-code` API-key vs. subscription auth), then trigger the `evals` workflow manually with your chosen `agent`, `model`, `samples`, `concurrency`, and space-separated `arms` (default: `control prose-skill bp-skill`). The job writes the comparison table to the workflow summary and uploads the full run output as the `bp-evals-<run_id>` artifact.
+The dispatch-only [.github/workflows/evals.yml](../.github/workflows/evals.yml) workflow runs under the `evals` GitHub Environment and supports multi-model matrices via a comma-separated `targets` input (`agent:model[:effort]`, for example `claude-code:anthropic/claude-sonnet-5-5,claude-code:anthropic/claude-opus-5-5:medium,codex:openai/gpt-6.1-sol:high`). Configure the secret for your chosen agent(s) in the `evals` environment (`OPENAI_API_KEY` for `codex`, or `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN` for `claude-code` API-key vs. subscription auth), then trigger the `evals` workflow manually. Each matrix job writes its comparison table to the workflow summary and uploads the full run output plus a ready-to-check-in `recorded/*.json` summary as `bp-evals-<run_id>-<slug>`.
+
+## Recorded runs
+
+Save compact run summaries into `evals/data/runs/` (via `--record-dir evals/data/runs` on `run-comparison.py`, `run-slopcodebench.py`, or `summarize.py`, or by copying `recorded/*.json` from a CI artifact) and run `just cog` to refresh the tables below and in the root [README.md](../README.md).
+
+<!-- [[[cog
+import os, sys
+root = os.path.abspath(os.path.join(os.path.dirname(cog.inFile), ".."))
+sys.path.insert(0, os.path.join(root, "evals", "scripts"))
+import cog_evals
+cog.outl(cog_evals.render_evals_detail(root))
+]]] -->
+No eval runs are checked into `evals/data/runs/` yet. After running `./evals/scripts/run-comparison.py --samples 3 --record-dir evals/data/runs` (or copying a `recorded/*.json` file from a GitHub Actions `evals` artifact into `evals/data/runs/`), run `just cog` to regenerate this section and the summary table in the root [README.md](../README.md).
+<!-- [[[end]]] -->
 
 ## Reading the results
 

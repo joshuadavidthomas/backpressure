@@ -279,6 +279,17 @@ Config layers load in order; later layers override earlier language definitions,
 | `CC` | C compiler used to build grammars (fallback order: `cc`, `clang`, `gcc`). |
 | `NO_COLOR` | Disables ANSI color output when set to a non-empty value (`--color` overrides). |
 
+## Evals
+
+<!-- [[[cog
+import os, sys
+sys.path.insert(0, os.path.join(root, "evals", "scripts"))
+import cog_evals
+cog.outl(cog_evals.render_readme_summary(root))
+]]] -->
+No multi-sample (`k >= 3`) eval runs are recorded yet. See [evals/README.md](evals/README.md) for the 3-arm Harbor harness (`control` vs. `prose-skill` vs. `bp-skill`), or save recorded run JSON files under `evals/data/runs/` and run `just cog` to populate this table.
+<!-- [[[end]]] -->
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup (`devenv`, `just check`, `prek`) and pack authoring, and [ROADMAP.md](ROADMAP.md) for planned work.

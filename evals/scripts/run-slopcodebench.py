@@ -74,6 +74,7 @@ class AgentSpec(BaseModel):
     resume_trajectory: bool = False
     skills: list[str] = Field(default_factory=list)
     env: dict[str, str] = Field(default_factory=dict)
+    kwargs: dict[str, Any] = Field(default_factory=dict)
 
 
 class DatasetSpec(BaseModel):
@@ -110,6 +111,7 @@ def build_arm_config(
     jobs_dir: Path,
     agent: str,
     model: str | None,
+    effort: str | None,
     samples: int,
     concurrency: int,
     base_image: str,
@@ -126,6 +128,9 @@ def build_arm_config(
         raise typer.BadParameter(f"Missing bp wrapper script at {wrapper_path}")
 
     normalized_tasks = [normalize_task_name(t) for t in task_names] if task_names else None
+    agent_kwargs: dict[str, Any] = {}
+    if effort and effort != "default":
+        agent_kwargs["reasoning_effort"] = effort
 
     return HarborJobConfig(
         job_name=arm,
@@ -156,6 +161,7 @@ def build_arm_config(
                 model_name=model or None,
                 skills=[str((REPO_ROOT / s).resolve()) for s in skills],
                 env={"BP_EVAL_ENABLED": bp_enabled},
+                kwargs=agent_kwargs,
             )
         ],
         extra_instructions=extra_instructions,
@@ -174,6 +180,10 @@ def run(
     model: Annotated[
         str, typer.Option("-m", "--model", help="Model identifier.")
     ] = "openai/gpt-6.1-sol",
+    effort: Annotated[
+        str | None,
+        typer.Option("-e", "--effort", help="Optional reasoning effort level."),
+    ] = None,
     samples: Annotated[int, typer.Option("-k", "--samples", min=1)] = 1,
     concurrency: Annotated[int, typer.Option("-n", "--concurrency", min=1)] = 3,
     tasks: Annotated[
@@ -195,6 +205,10 @@ def run(
     jobs_dir: Annotated[
         Path | None,
         typer.Option("-o", "--jobs-dir", help="Output directory for job results."),
+    ] = None,
+    record_dir: Annotated[
+        Path | None,
+        typer.Option("--record-dir", help="Optional directory to save a dated RunRecord JSON."),
     ] = None,
     base_image: Annotated[
         str,
@@ -221,6 +235,7 @@ def run(
             jobs_dir=out_dir,
             agent=agent,
             model=model,
+            effort=effort,
             samples=samples,
             concurrency=concurrency,
             base_image=base_image,
@@ -252,9 +267,21 @@ def run(
     summary_cmd = [
         str(REPO_ROOT / "evals" / "scripts" / "summarize.py"),
         *arm_flags,
+        "--agent",
+        agent,
+        "--model",
+        model,
+        "--samples",
+        str(samples),
+        "--suite",
+        "slopcodebench",
         "--json-out",
         str(out_dir / "summary.json"),
     ]
+    if effort and effort != "default":
+        summary_cmd.extend(["--effort", effort])
+    if record_dir is not None:
+        summary_cmd.extend(["--record-dir", str(record_dir.resolve())])
     proc = subprocess.run(
         summary_cmd,
         cwd=str(REPO_ROOT),

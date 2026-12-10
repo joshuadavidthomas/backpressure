@@ -42,6 +42,7 @@ class AgentTemplate(BaseModel):
     resume_trajectory: bool = True
     skills: list[str] = Field(default_factory=list)
     env: dict[str, str] = Field(default_factory=dict)
+    kwargs: dict[str, Any] = Field(default_factory=dict)
 
 
 class JobTemplate(BaseModel):
@@ -65,6 +66,7 @@ def patch_arm_config(
     jobs_dir: Path,
     agent: str,
     model: str,
+    effort: str | None,
     samples: int,
     concurrency: int,
 ) -> dict[str, Any]:
@@ -77,10 +79,24 @@ def patch_arm_config(
     if not template.agents:
         raise typer.BadParameter(f"Arm config {template_path} defines no agents")
 
-    patched_agents = [
-        a.model_copy(update={"name": agent, "model_name": model or None})
-        for a in template.agents
-    ]
+    normalized_effort = effort.strip() if effort else None
+    if normalized_effort in (None, "", "default"):
+        normalized_effort = None
+
+    patched_agents: list[AgentTemplate] = []
+    for a in template.agents:
+        agent_kwargs = dict(a.kwargs)
+        if normalized_effort is not None:
+            agent_kwargs["reasoning_effort"] = normalized_effort
+        patched_agents.append(
+            a.model_copy(
+                update={
+                    "name": agent,
+                    "model_name": model or None,
+                    "kwargs": agent_kwargs,
+                }
+            )
+        )
     patched = template.model_copy(
         update={
             "job_name": arm,
@@ -103,6 +119,15 @@ def run(
         str,
         typer.Option("-m", "--model", envvar="MODEL", help="Model identifier."),
     ] = "openai/gpt-6.1-sol",
+    effort: Annotated[
+        str | None,
+        typer.Option(
+            "-e",
+            "--effort",
+            envvar="EFFORT",
+            help="Optional reasoning effort level (e.g. low, medium, high, xhigh).",
+        ),
+    ] = None,
     samples: Annotated[
         int,
         typer.Option("-k", "--samples", envvar="SAMPLES", min=1, help="Trials per task per arm."),
@@ -124,6 +149,14 @@ def run(
             "--jobs-dir",
             envvar="JOBS_DIR",
             help="Output directory (default: evals/results/<timestamp>).",
+        ),
+    ] = None,
+    record_dir: Annotated[
+        Path | None,
+        typer.Option(
+            "--record-dir",
+            envvar="RECORD_DIR",
+            help="Optional directory (e.g. evals/data/runs) to also write a dated RunRecord JSON.",
         ),
     ] = None,
     arms: Annotated[
@@ -157,6 +190,7 @@ def run(
             jobs_dir=out_dir,
             agent=agent,
             model=model,
+            effort=effort,
             samples=samples,
             concurrency=concurrency,
         )
@@ -172,7 +206,10 @@ def run(
                 raise typer.Exit(code=proc.returncode)
             continue
 
-        typer.echo(f"=== Running arm: {arm} (agent={agent}, model={model}, k={samples}) ===")
+        effort_note = f", effort={effort}" if effort and effort != "default" else ""
+        typer.echo(
+            f"=== Running arm: {arm} (agent={agent}, model={model}{effort_note}, k={samples}) ==="
+        )
         proc = subprocess.run(cmd, cwd=str(REPO_ROOT), check=False)
         if proc.returncode != 0:
             raise typer.Exit(code=proc.returncode)
@@ -185,9 +222,21 @@ def run(
     summary_cmd = [
         str(REPO_ROOT / "evals" / "scripts" / "summarize.py"),
         *arm_flags,
+        "--agent",
+        agent,
+        "--model",
+        model,
+        "--samples",
+        str(samples),
+        "--suite",
+        "local-5",
         "--json-out",
         str(out_dir / "summary.json"),
     ]
+    if effort and effort != "default":
+        summary_cmd.extend(["--effort", effort])
+    if record_dir is not None:
+        summary_cmd.extend(["--record-dir", str(record_dir.resolve())])
     proc = subprocess.run(
         summary_cmd,
         cwd=str(REPO_ROOT),

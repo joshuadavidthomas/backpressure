@@ -20,8 +20,10 @@ import json
 import math
 import re
 import statistics
+import subprocess
 import sys
 from collections import defaultdict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -29,6 +31,7 @@ import typer
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 BP_CMD_RE = re.compile(r"(?:^|[;&|(\s])(?:/opt/bp/bin/)?bp(?:\s|$)")
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
@@ -105,10 +108,12 @@ class GroupSummary(BaseModel):
     passed: int
     pass_rate: float
     erosion_mean: float | None = None
+    erosion_std: float | None = None
     verbosity_mean: float | None = None
     tiny_fn_ratio_mean: float | None = None
     stray_files_mean: float | None = None
     worst_cognitive_mean: float | None = None
+    worst_cognitive_std: float | None = None
     avg_cognitive_mean: float | None = None
     worst_cyclomatic_mean: float | None = None
     worst_nesting_mean: float | None = None
@@ -125,6 +130,24 @@ class GroupSummary(BaseModel):
     isolated_ckpt_rate: float | None = None
     erosion_delta_mean: float | None = None
     erosion_increase_rate: float | None = None
+
+
+class RunMeta(BaseModel):
+    date: str
+    git_sha: str | None = None
+    bp_version: str | None = None
+    agent: str | None = None
+    model: str | None = None
+    effort: str | None = None
+    samples: int | None = None
+    suite: str = "local-5"
+
+
+class RunRecord(BaseModel):
+    schema_version: int = 1
+    meta: RunMeta
+    arms: list[str]
+    tasks: dict[str, dict[str, GroupSummary]]
 
 
 def load_json(path: Path) -> Any:
@@ -373,6 +396,10 @@ def summarize_group(trials: list[TrialSummary]) -> GroupSummary:
         vals = collect(key)
         return statistics.fmean(vals) if vals else None
 
+    def opt_std(key: str) -> float | None:
+        vals = collect(key)
+        return statistics.stdev(vals) if len(vals) >= 2 else None
+
     npath_vals = collect("worst_npath_log10")
     costs = [t.cost_usd for t in trials if t.cost_usd is not None]
     cost_mean = statistics.fmean(costs) if costs else None
@@ -384,10 +411,12 @@ def summarize_group(trials: list[TrialSummary]) -> GroupSummary:
         passed=len(passing),
         pass_rate=(len(passing) / total) if total else 0.0,
         erosion_mean=opt_mean("erosion"),
+        erosion_std=opt_std("erosion"),
         verbosity_mean=opt_mean("verbosity"),
         tiny_fn_ratio_mean=opt_mean("tiny_fn_ratio"),
         stray_files_mean=opt_mean("stray_files"),
         worst_cognitive_mean=opt_mean("worst_cognitive"),
+        worst_cognitive_std=opt_std("worst_cognitive"),
         avg_cognitive_mean=opt_mean("avg_cognitive"),
         worst_cyclomatic_mean=opt_mean("worst_cyclomatic"),
         worst_nesting_mean=opt_mean("worst_nesting"),
@@ -551,6 +580,45 @@ def parse_arm_spec(spec: str) -> tuple[str, Path]:
     return path_obj.name, path_obj
 
 
+def detect_git_sha() -> str | None:
+    proc = subprocess.run(
+        ["git", "rev-parse", "--short", "HEAD"],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    sha = proc.stdout.strip()
+    return sha if proc.returncode == 0 and sha else None
+
+
+def detect_bp_version() -> str | None:
+    cargo_toml = REPO_ROOT / "Cargo.toml"
+    if not cargo_toml.is_file():
+        return None
+    match = re.search(r'(?m)^version\s*=\s*"([^"]+)"', cargo_toml.read_text(encoding="utf-8"))
+    return match.group(1) if match else None
+
+
+def slugify(value: str) -> str:
+    slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", value.strip()).strip("-").lower()
+    return slug or "unknown"
+
+
+def record_filename(meta: RunMeta) -> str:
+    parts = [meta.date]
+    if meta.agent:
+        parts.append(slugify(meta.agent))
+    if meta.model:
+        model_short = meta.model.split("/", 1)[-1]
+        parts.append(slugify(model_short))
+    if meta.effort and meta.effort != "default":
+        parts.append(slugify(meta.effort))
+    if meta.git_sha:
+        parts.append(slugify(meta.git_sha[:7]))
+    return "-".join(parts) + ".json"
+
+
 @app.command()
 def summarize(
     arm: Annotated[
@@ -567,13 +635,27 @@ def summarize(
     ] = None,
     json_out: Annotated[
         Path | None,
-        typer.Option(help="Optional path to write structured summary JSON."),
+        typer.Option(help="Optional path to write structured RunRecord JSON."),
     ] = None,
+    record_dir: Annotated[
+        Path | None,
+        typer.Option(
+            help="Optional directory (e.g. evals/data/runs) to save a dated RunRecord JSON file."
+        ),
+    ] = None,
+    agent: Annotated[str | None, typer.Option(help="Harbor agent name for run metadata.")] = None,
+    model: Annotated[str | None, typer.Option(help="Model identifier for run metadata.")] = None,
+    effort: Annotated[str | None, typer.Option(help="Reasoning effort for run metadata.")] = None,
+    samples: Annotated[int | None, typer.Option(help="Samples per task for run metadata.")] = None,
+    suite: Annotated[str, typer.Option(help="Benchmark suite name (e.g. local-5, slopcodebench).")] = "local-5",
+    git_sha: Annotated[str | None, typer.Option(help="Commit SHA override for run metadata.")] = None,
+    bp_version: Annotated[str | None, typer.Option(help="bp version override for run metadata.")] = None,
+    date: Annotated[str | None, typer.Option(help="Run date (YYYY-MM-DD) override.")] = None,
 ) -> None:
     arm_specs: list[tuple[str, Path]] = [parse_arm_spec(s) for s in (arm or [])]
     if run_dir is not None and run_dir.is_dir():
         for child in sorted(run_dir.iterdir()):
-            if child.is_dir():
+            if child.is_dir() and not child.name.startswith("_"):
                 arm_specs.append((child.name, child))
 
     if not arm_specs:
@@ -593,15 +675,37 @@ def summarize(
 
     typer.echo(render_markdown(arms, all_trials), nl=False)
 
-    if json_out is not None:
-        grouped: dict[str, dict[str, Any]] = defaultdict(dict)
+    if json_out is not None or record_dir is not None:
+        grouped: dict[str, dict[str, GroupSummary]] = defaultdict(dict)
         by_task_arm: dict[tuple[str, str], list[TrialSummary]] = defaultdict(list)
         for trial in all_trials:
             by_task_arm[(trial.task, trial.arm)].append(trial)
         for (task, arm_label), trials in sorted(by_task_arm.items()):
-            grouped[task][arm_label] = summarize_group(trials).model_dump()
-        json_out.parent.mkdir(parents=True, exist_ok=True)
-        json_out.write_text(json.dumps(grouped, indent=2) + "\n", encoding="utf-8")
+            grouped[task][arm_label] = summarize_group(trials)
+
+        inferred_samples = max((len(v) for v in by_task_arm.values()), default=0) or None
+        meta = RunMeta(
+            date=date or datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+            git_sha=git_sha or detect_git_sha(),
+            bp_version=bp_version or detect_bp_version(),
+            agent=agent,
+            model=model,
+            effort=effort or None,
+            samples=samples or inferred_samples,
+            suite=suite,
+        )
+        record = RunRecord(meta=meta, arms=arms, tasks=dict(grouped))
+        serialized = json.dumps(record.model_dump(exclude_none=True), indent=2) + "\n"
+
+        if json_out is not None:
+            json_out.parent.mkdir(parents=True, exist_ok=True)
+            json_out.write_text(serialized, encoding="utf-8")
+
+        if record_dir is not None:
+            record_dir.mkdir(parents=True, exist_ok=True)
+            target = record_dir / record_filename(meta)
+            target.write_text(serialized, encoding="utf-8")
+            sys.stderr.write(f"Recorded run summary to {target}\n")
 
 
 if __name__ == "__main__":
