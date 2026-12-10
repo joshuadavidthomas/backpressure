@@ -1,14 +1,10 @@
 # backpressure (`bp`)
 
-Code complexity backpressure for coding agents and developers, modeled on Boundary's `baml codequality`. `bp` parses source files with [Tree-sitter](https://tree-sitter.github.io/tree-sitter/) and reports per-function cognitive complexity, cyclomatic complexity, nesting depth, NPath complexity, and exit count so agents can inspect hotspots (`file:line`) and check complexity deltas on their own diffs as they work.
+Fast, Tree-sitter-backed code complexity metrics for coding agents and developers.
 
-**Set it up:** paste this into Claude Code, Codex, Cursor, Amp, or any other coding agent, from your repository:
+Tests and type checkers tell a coding agent whether its code works, so it keeps iterating until everything passes. They do not flag a working change that adds deep nesting or sprawling conditionals. Usually you only spot that when you read the diff and ask the agent to simplify it.
 
-```text
-Set up backpressure (bp) for me (open source, github.com/joshuadavidthomas/backpressure): read https://raw.githubusercontent.com/joshuadavidthomas/backpressure/main/SETUP.md and follow it.
-```
-
-Your agent installs `bp`, the language packs your code needs, and a skill that tells agents when to use `bp`. It offers to add a line to your `AGENTS.md` so it checks complexity after every edit, then shows you the five most complex functions in your repository.
+`bp` gives agents a local structural feedback loop modeled on Boundary's [`baml codequality`](https://boundaryml.com/blog/teaching-agents-to-write-maintainable-code) (featured in [AI That Works #83: Agentic Backpressure at Scale](https://boundaryml.com/podcast/2026-12-01-agentic-backpressure-at-scale)), brought to any language with a [Tree-sitter](https://tree-sitter.github.io/tree-sitter/) grammar. It computes per-function cognitive complexity, cyclomatic complexity, nesting depth, NPath complexity, and exit count across 24 official language packs, so an agent can locate hotspots (`file:line`) and check complexity deltas on its own diffs as it works. `bp` always exits `0` when analysis succeeds; the numbers are advisory signals for deciding which functions to read.
 
 <!-- [[[cog
 # Sample output: `just cog` regenerates it, `just cog --check` verifies it.
@@ -75,9 +71,19 @@ More detail: --files, --functions [PATHS...], --json, or bp diff [REF]
 
 ## Installation
 
-**Let your agent do it:** paste the prompt at the [top of this page](#backpressure-bp). Your agent follows [SETUP.md](SETUP.md), which also lists everything setup changes and how to undo it.
+### With a coding agent
 
-**Or do it yourself:** building from source requires Rust Edition 2024 ([rust-toolchain.toml](rust-toolchain.toml) pins `1.99.1`). Installing language packs with `bp lang add` requires `git` and a C compiler (`cc`, `clang`, or `gcc`) on `PATH`.
+Paste this into Claude Code, Codex, Cursor, Amp, or any other coding agent from your repository:
+
+```text
+Set up backpressure (bp) for me: read https://raw.githubusercontent.com/joshuadavidthomas/backpressure/main/SETUP.md and follow it.
+```
+
+Your agent follows [SETUP.md](SETUP.md) to build `bp` from source (using Rust, `git`, and a C compiler), install the language packs your repository uses, install the companion agent skill so coding agents know `bp` exists, and offer to add a reminder line to your `AGENTS.md` or `CLAUDE.md`, then shows the five most complex functions in your codebase. [SETUP.md](SETUP.md) also lists every file setup touches and how to undo it.
+
+### Manual installation
+
+`bp` builds from source and requires Rust Edition 2024 ([rust-toolchain.toml](rust-toolchain.toml) pins `1.99.1`), plus `git` and a C compiler (`cc`, `clang`, or `gcc`) on `PATH` for `bp lang add`.
 
 ```sh
 cargo install --git https://github.com/joshuadavidthomas/backpressure
@@ -106,17 +112,25 @@ Install with:
 ```
 <!-- [[[end]]] -->
 
-To let coding agents find `bp` in later sessions, install its [companion skill](skills/backpressure/SKILL.md). `bp` embeds the skill, so it matches the installed version; run the same command after upgrading `bp`:
+To let coding agents discover `bp`, install the embedded [companion skill](skills/backpressure/SKILL.md) (rerun `bp skill install` after upgrading `bp`):
 
 ```sh
-bp skill install   # writes ~/.agents/skills/backpressure, and Claude Code's copy when it is installed
+bp skill install   # writes ~/.agents/skills/backpressure, plus Claude Code's skills directory when Claude Code is installed
 bp skill status    # shows where it is installed and whether it is current
 bp skill remove
 ```
 
+Agents run `bp` after edits more reliably when your repository instructions name it explicitly. Add this line to your `AGENTS.md` or `CLAUDE.md`:
+
+```markdown
+Run `bp diff` after editing code. When a function's complexity jumps, simplify it or tell me why the increase is worth it. `bp --help` explains the metrics.
+```
+
+`bp --help` (or running `bp` with no arguments) carries the full triage workflow, metric definitions, and refactoring moves, so any agent with `bp` installed can read them directly.
+
 ## Usage
 
-`bp` is built for a coding agent's edit loop, and you can run the same commands yourself:
+`bp` fits into a coding agent's edit loop, and you can run the same commands yourself:
 
 1. Orient on a codebase or directory with `bp report` and `bp report --functions --top 20`.
 2. Make edits, then run `bp diff` (or `bp diff --json`) to see whether complexity increased on the functions you touched.
@@ -134,16 +148,6 @@ $ bp report --functions --top 5
 ```
 <!-- [[[end]]] -->
 
-The skill lets agents discover `bp`, but they use it more reliably when your instructions name it. To make step 2 a habit, add this line to your repository's `AGENTS.md` or `CLAUDE.md`:
-
-```markdown
-Run `bp diff` after editing code. When a function's complexity jumps, simplify it or tell me why the increase is worth it. `bp --help` explains the metrics.
-```
-
-`bp --help` carries the full triage workflow, metric definitions, and refactoring moves, so any agent with `bp` installed can discover them directly. Running `bp` with no arguments prints help.
-
-`bp` exits `0` whenever analysis succeeds. Metrics are advisory signals for deciding which functions to inspect; parsers and state machines often score high even when written cleanly, and splitting straightforward linear code into tiny wrappers to lower a number usually hurts readability.
-
 ### Drill into files or functions
 
 ```sh
@@ -154,11 +158,11 @@ bp report --lang rust --exclude 'vendor/**' --exclude 'generated/**'
 bp report -g 'src/**' --functions
 ```
 
-`--sort` accepts `cognitive` (default), `cyclomatic`, `nesting`, `npath`, `exits`, or `lines`. Test functions are counted separately and excluded from complexity totals unless you pass `--include-tests`. `bp` analyzes files in parallel with a thread count chosen from your CPU cores; `-j N` (`--threads N`) sets it explicitly.
+`bp report` accepts one or more file or directory paths (defaulting to `.`), respects `.gitignore`, skips hidden directories, and filters files with ripgrep-style `-g`/`--glob` patterns (prefix with `!` to exclude). `--sort` accepts `cognitive` (default), `cyclomatic`, `nesting`, `npath`, `exits`, or `lines`. Test functions (identified by each language pack's test-file patterns and test markers) are counted separately and excluded from complexity totals unless you pass `--include-tests`. `bp` analyzes files in parallel with a thread count chosen from your CPU cores; `-j N` (`--threads N`) sets it explicitly.
 
 ### Check complexity deltas against git
 
-Compare your working tree against `HEAD` or another git ref to see per-function deltas for added, modified, and removed functions:
+Compare your working tree (including untracked non-ignored files) against `HEAD` or another git ref to see per-function deltas for added, modified, and removed functions:
 
 ```sh
 bp diff                  # working tree vs HEAD
@@ -171,9 +175,21 @@ bp diff --json           # structured JSON
 
 Pass `--json` to `bp report` (with or without `--files`/`--functions`) or `bp diff` for structured output. ANSI color defaults to `auto` (disabled when piped or when `NO_COLOR` is set) and can be controlled with `--color auto|always|never`.
 
+## Metrics
+
+| Metric | Definition |
+| --- | --- |
+| `cognitive` | Sonar-style cognitive complexity: control-flow increments weighted by nesting depth, with `else if` chains counted flat and logical operator runs counted when the operator changes. |
+| `cyclomatic` | Decision-point count starting at `1` per function (`1` plus branches, loops, cases, catches, and logical operators). |
+| `nesting` | Maximum control-flow nesting depth inside a function. |
+| `npath` | Acyclic execution path count using arbitrary-precision integers so path counts never overflow. |
+| `exits` | Count of `return`, `throw`, `raise`, and similar exit statements (minimum `1` per function). |
+
+Parsers and state machines often score high even when written cleanly, and splitting straightforward linear code into tiny wrappers to lower a number usually hurts readability.
+
 ## Language packs
 
-A **language pack** is a directory containing a `pack.toml` manifest, one or more Tree-sitter `.scm` query files, and a compiled grammar shared library (`.dylib`, `.so`, or `.dll`). Keeping grammars in external packs keeps the `bp` binary small, lets every language use the same mechanism, and keeps normal analysis runs local and read-only (`git` fetches and C compilation happen only during `bp lang add` and `bp lang update`).
+A **language pack** is a directory containing a `pack.toml` manifest, one or more Tree-sitter `.scm` query files, and a compiled grammar shared library (`.dylib`, `.so`, or `.dll`). Keeping grammars in external packs keeps the `bp` binary small and keeps normal analysis runs local and read-only (`git` fetches and C compilation happen only during `bp lang add` and `bp lang update`).
 
 ### Official catalog
 
@@ -208,7 +224,7 @@ All 24 official packs live under [langs/](langs/) and are indexed in [langs/cata
 
 ### Managing packs
 
-Install official packs by name, a local pack directory with `--path`, or a third-party pack from a git repository with `--git`. Multiple packs install in parallel and skip rebuilding when the installed receipt already matches the manifest:
+Install official packs by name, a local pack directory with `--path`, or a third-party pack from a git repository with `--git`. Multiple packs install in parallel and skip rebuilding when the installed pack already matches the manifest:
 
 ```sh
 bp lang list --available
@@ -218,10 +234,10 @@ bp lang add --reinstall rust
 bp lang add --git https://github.com/user/bp-pack-example
 
 bp lang list
-bp lang update
+bp lang update          # refresh installed packs against their sources
 bp lang remove python
-bp lang cache prune
-bp lang cache clean
+bp lang cache prune     # remove stale cached grammar checkouts
+bp lang cache clean     # clear the entire git grammar cache
 ```
 
 ### Authoring and submitting a pack
@@ -235,39 +251,41 @@ bp lang add --path ./my-lang
 
 See [src/query.rs](src/query.rs) for the capture vocabulary (`@function`, `@branch`, `@branch.elif`, `@loop`, `@switch`, `@logical`, `@exit`, and more) and [langs/exact/](langs/exact/) for a pack containing two languages (`contract.scm` and `forma.scm`). You can share a custom pack from any git repository and install it with `bp lang add --git <url>` without adding it to the official catalog.
 
-To submit a pack to the official catalog, open a pull request adding `langs/<name>/pack.toml` (pinned to a tag or commit SHA with committed `src/parser.c`), `langs/<name>/<name>.scm`, and an entry in [langs/catalog.toml](langs/catalog.toml), then run `just check` to compile and validate all catalog packs. See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup and conventions.
+To submit a pack to the official catalog, open a pull request adding `langs/<name>/pack.toml` (pinned to a tag or commit SHA whose upstream grammar repo commits `src/parser.c`), `langs/<name>/<name>.scm`, and an entry in [langs/catalog.toml](langs/catalog.toml), then run `just check` to compile and validate all catalog packs. See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup (`just`, `devenv`) and pack conventions.
 
 ## Configuration
 
-For per-project overrides or standalone Tree-sitter shared libraries without installing a pack, add a `.bp.toml` in your repository or `~/.config/backpressure/config.toml` globally:
+Add a `.bp.toml` in your repository or `~/.config/backpressure/config.toml` globally to exclude paths or configure standalone Tree-sitter languages without installing a pack.
+
+To keep code that is not yours out of `bp report` and `bp diff`, such as vendored, generated, or fixture files, list it under top-level `exclude` (place `exclude` above any `[languages.*]` table). Patterns use `.gitignore` syntax relative to the config file's directory, and a path passed on the command line is analyzed even when a pattern excludes it:
+
+```toml
+exclude = ["vendor/", "src/generated/**"]
+```
+
+To define a standalone Tree-sitter language or override an installed pack's query:
 
 ```toml
 [languages.mylang]
 name = "MyLang"
 extensions = ["mlg"]
-aliases = ["ml"]
-test_files = ["*.test.mlg"]
+aliases = ["ml"]                                            # optional; extra names accepted by --lang
+test_files = ["*.test.mlg"]                                 # optional; filename globs treated as test files
 grammar = "../tree-sitter-mylang/libtree-sitter-mylang.dylib"
-symbol = "tree_sitter_mylang" # optional; defaults to tree_sitter_<key>
+symbol = "tree_sitter_mylang"                               # optional; defaults to tree_sitter_<key>
 query = "../tree-sitter-mylang/queries/backpressure.scm"
 ```
 
-Omit `grammar` to override only the `.scm` query for an already-installed pack. Inspect active languages loaded from packs and config files with:
+Relative `grammar` and `query` paths resolve against the config file's directory. Omit `grammar` to override only the `.scm` query for an already-installed pack. Inspect active languages loaded from packs and config files with:
 
 ```sh
 bp lang list --active
 bp lang list --active --config .bp.toml
 ```
 
-To keep code that is not yours out of `bp report` and `bp diff`, such as vendored, generated, or fixture files, list it under `exclude`. Patterns use `.gitignore` syntax relative to the config file's directory, and every config layer's patterns apply. A path you pass on the command line is analyzed even when a pattern excludes it:
-
-```toml
-exclude = ["vendor/", "src/generated/**"]
-```
-
 ### Precedence
 
-Later sources override earlier language definitions:
+Config layers load in order; later layers override earlier language definitions, while `exclude` patterns accumulate across every loaded layer (including `--config <FILE>`):
 
 1. Installed language packs (`$XDG_DATA_HOME/backpressure/langs`, or `BP_LANGS_DIR`)
 2. User config (`$XDG_CONFIG_HOME/backpressure/config.toml`, or `~/.config/backpressure/config.toml`)
@@ -280,19 +298,9 @@ Later sources override earlier language definitions:
 | --- | --- |
 | `BP_LANGS_DIR` | Installed language packs directory (default: `$XDG_DATA_HOME/backpressure/langs` or `~/.local/share/backpressure/langs`). |
 | `BP_CACHE_DIR` | Git grammar cache directory (default: `$XDG_CACHE_HOME/backpressure` or `~/.cache/backpressure`). |
-| `BP_LANG_REGISTRY` | Official pack registry git URL or local directory path. |
+| `BP_LANG_REGISTRY` | Overrides the official pack catalog with a custom git URL or local directory path. |
 | `CC` | C compiler used to build grammars (fallback order: `cc`, `clang`, `gcc`). |
 | `NO_COLOR` | Disables ANSI color output when set to a non-empty value (`--color` overrides). |
-
-## Metrics
-
-| Metric | Definition |
-| --- | --- |
-| `cognitive` | Sonar-style cognitive complexity: control-flow increments weighted by nesting depth, with `else if` chains counted flat and logical operator runs counted when the operator changes. |
-| `cyclomatic` | Decision-point count starting at `1` per function (`1` plus branches, loops, cases, catches, and logical operators). |
-| `nesting` | Maximum control-flow nesting depth inside a function. |
-| `npath` | Acyclic execution path count using arbitrary-precision integers (`BigUint`). |
-| `exits` | Count of `return`, `throw`, `raise`, and similar exit statements (minimum `1` per function). |
 
 ## Contributing
 
