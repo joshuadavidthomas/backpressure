@@ -6,6 +6,7 @@ use backpressure::cli::AnalysisArgs;
 use backpressure::cli::Cli;
 use backpressure::cli::CommandMode;
 use backpressure::cli::DiffArgs;
+use backpressure::cli::ExplainArgs;
 use backpressure::cli::LangCommand;
 use backpressure::cli::ReportArgs;
 use backpressure::cli::SkillCommand;
@@ -14,6 +15,8 @@ use backpressure::config::load_config;
 use backpressure::diff::analyze_diff;
 use backpressure::error::Error;
 use backpressure::error::InvalidPackNameReason;
+use backpressure::explain::ExplainTarget;
+use backpressure::explain::explain_target;
 use backpressure::pack::PackName;
 use backpressure::pack::cache_dir;
 use backpressure::pack::inspect_installed_packs;
@@ -29,6 +32,7 @@ use backpressure::report::ColorPreference;
 use backpressure::report::ViewMode;
 use backpressure::report::render;
 use backpressure::report::render_diff;
+use backpressure::report::render_explain;
 use backpressure::report::render_languages;
 use backpressure::report::render_pack_list;
 use backpressure::skill::SKILL_MD;
@@ -50,6 +54,7 @@ fn main() -> ExitCode {
         CommandMode::Lang(cmd) => run_lang(&cmd, color, &mut writer),
         CommandMode::Skill(cmd) => run_skill(cmd, &mut writer),
         CommandMode::Diff(args) => run_diff(args, color, &mut writer),
+        CommandMode::Explain(args) => run_explain(args, color, &mut writer),
         CommandMode::Report(args) => run_report(args, color, &mut writer),
     }
 }
@@ -253,6 +258,40 @@ fn run_diff<W: Write>(args: &DiffArgs, color: ColorPreference, writer: &mut W) -
     };
     let options = analysis.render_options(ViewMode::Overview, color);
     if let Err(err) = render_diff(&diff_report, options, writer) {
+        eprintln!("error: {err}");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
+fn run_explain<W: Write>(args: &ExplainArgs, color: ColorPreference, writer: &mut W) -> ExitCode {
+    let target = match ExplainTarget::parse(args.target()) {
+        Ok(target) => target,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::from(2);
+        }
+    };
+    let config = match load_config(target.path(), args.config_path()) {
+        Ok(config) => config,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let options = args.explain_options();
+    let explanation = match explain_target(&target, config.registry(), &options) {
+        Ok(explanation) => explanation,
+        Err(err @ Error::UnknownLanguage { .. }) => {
+            eprintln!("error: {err}");
+            return ExitCode::from(2);
+        }
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Err(err) = render_explain(&explanation, args.render_options(color), writer) {
         eprintln!("error: {err}");
         return ExitCode::FAILURE;
     }

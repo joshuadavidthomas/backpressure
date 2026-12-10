@@ -13,6 +13,7 @@ use clap::builder::TypedValueParser;
 
 use crate::config::Config;
 use crate::error::Error;
+use crate::explain::ExplainOptions;
 use crate::metrics::MetricKind;
 use crate::pack::Catalog;
 use crate::pack::PackName;
@@ -32,6 +33,7 @@ use crate::walk::WalkOptions;
 pub enum CommandMode<'a> {
     Report(&'a ReportArgs),
     Diff(&'a DiffArgs),
+    Explain(&'a ExplainArgs),
     Lang(LangCommand),
     Skill(SkillCommand),
 }
@@ -86,7 +88,7 @@ bp is triage, not a score to chase: judge clarity from the code itself. Inherent
 
 const AFTER_LONG_HELP: &str = "\
 Workflow:
-  1. Triage (when auditing or refactoring): `bp report` shows where complexity and duplication concentrate, and its views narrow that to directories, files, functions, one metric's distribution, or duplicate clusters. Read the flagged code to separate accidental complexity or duplication from inherent structure.
+  1. Triage (when auditing or refactoring): `bp report` shows where complexity and duplication concentrate, and its views narrow that to directories, files, functions, one metric's distribution, or duplicate clusters. Read the flagged code, using `bp explain` to see which lines drive a function's score, to separate accidental complexity or duplication from inherent structure.
   2. Simplify accidental complexity and consolidate repeated blocks using the moves below.
   3. Verify as you go (after each refactor, feature, or optimization): `bp diff` shows how the functions you touched changed and which duplicates you introduced. Every touched function with a sharp complexity jump or newly introduced duplicate cluster is either simplified or surfaced to the user with the tradeoff.
 
@@ -130,6 +132,24 @@ Examples:
   bp report --duplicates --top 10
   bp report -g 'src/**' --exclude 'src/generated/**'";
 
+const EXPLAIN_AFTER_LONG_HELP: &str = "\
+TARGET is a file, or `FILE:LINE` to explain the innermost function spanning that line. A file alone explains every function in it, sorted by --sort; --function NAME selects functions by name.
+
+Output:
+  Each function prints its location and metric totals, then one row per line that contributes to them:
+  cog     Cognitive increment. `+N (1+P)` is 1 for the construct plus P for the nesting around it; `-` adds nothing.
+  cyc     Cyclomatic increment, or `-`.
+  depth   Control-flow nesting depth of the construct; `(peak)` marks the deepest level, which is the function's nesting score.
+  role    The construct as written in the source: if, else, match, case, for, catch, &&, return, and so on.
+  source  The line's code, truncated to 100 characters.
+  The cog column sums to the function's cognitive score and the cyc column to its cyclomatic score minus 1. Return, throw, and similar rows make up the exits count, which is at least 1. NPath is reported as a total only.
+
+Examples:
+  bp explain src/metrics.rs:780
+  bp explain src/metrics.rs --top 5
+  bp explain src/metrics.rs --function walk_flow
+  bp explain script --lang rust --json";
+
 const DIFF_AFTER_LONG_HELP: &str = "\
 Compares the working tree, including untracked files that are not ignored, against REF (default: HEAD). Pass PATHs after `--` to limit the comparison.
 
@@ -169,6 +189,9 @@ enum Command {
     /// Compare the working tree against a git ref, showing per-function complexity deltas and new duplicates.
     #[command(after_long_help = DIFF_AFTER_LONG_HELP)]
     Diff(DiffArgs),
+    /// Attribute complexity metrics line by line for a file or function (`<FILE>` or `<FILE>:<LINE>`).
+    #[command(after_long_help = EXPLAIN_AFTER_LONG_HELP)]
+    Explain(ExplainArgs),
     /// Manage language packs (`add`, `list`, `remove`, `update`, `init`, `cache`).
     Lang {
         #[command(subcommand)]
@@ -275,6 +298,43 @@ pub struct DiffArgs {
 
     #[command(flatten)]
     analysis: AnalysisArgs,
+}
+
+/// Arguments for `bp explain`.
+#[derive(Debug, Args)]
+pub struct ExplainArgs {
+    /// File (`<FILE>`) or file with 1-indexed line (`<FILE>:<LINE>`) to explain.
+    #[arg(value_name = "TARGET")]
+    target: String,
+
+    /// Filter to specific function name(s); repeatable.
+    #[arg(short = 'f', long = "function", value_name = "NAME")]
+    functions: Vec<String>,
+
+    /// Path to a backpressure TOML config defining external languages.
+    #[arg(long, value_name = "FILE")]
+    config: Option<Utf8PathBuf>,
+
+    /// Override language detection for `<TARGET>` (canonical slug or alias).
+    #[arg(long = "lang", value_name = "LANG")]
+    language: Option<String>,
+
+    /// Sort key when explaining multiple functions in a file.
+    #[arg(long, value_enum, default_value_t = SortKey::Cognitive)]
+    sort: SortKey,
+
+    /// Limit number of functions shown.
+    #[arg(long, value_name = "N")]
+    top: Option<usize>,
+
+    /// Output machine-readable JSON.
+    #[arg(
+        long,
+        action = ArgAction::SetTrue,
+        overrides_with = "json",
+        value_parser = flag(OutputFormat::Json, OutputFormat::Text)
+    )]
+    json: OutputFormat,
 }
 
 /// Discovery, filtering, and output options shared by `bp report` and `bp diff`.
@@ -507,6 +567,7 @@ impl Cli {
         match &self.command {
             Command::Report(args) => CommandMode::Report(args),
             Command::Diff(args) => CommandMode::Diff(args),
+            Command::Explain(args) => CommandMode::Explain(args),
             Command::Lang { action } => CommandMode::Lang(action.resolve()),
             Command::Skill { action } => CommandMode::Skill(*action),
         }
@@ -686,6 +747,35 @@ impl DiffArgs {
     #[must_use]
     pub const fn analysis(&self) -> &AnalysisArgs {
         &self.analysis
+    }
+}
+
+impl ExplainArgs {
+    /// Raw `<FILE>` or `<FILE>:<LINE>` target string.
+    #[must_use]
+    pub fn target(&self) -> &str {
+        &self.target
+    }
+
+    /// Optional explicit `--config` path.
+    #[must_use]
+    pub fn config_path(&self) -> Option<&Utf8Path> {
+        self.config.as_deref()
+    }
+
+    /// Language override and `--function` filter options.
+    #[must_use]
+    pub fn explain_options(&self) -> ExplainOptions {
+        ExplainOptions::new()
+            .with_language(self.language.clone())
+            .with_functions(self.functions.clone())
+    }
+
+    /// Build output rendering options for `bp explain`.
+    #[must_use]
+    pub fn render_options(&self, color: ColorPreference) -> RenderOptions {
+        RenderOptions::new(ViewMode::Functions, self.json, self.sort.into(), self.top)
+            .with_color(color)
     }
 }
 

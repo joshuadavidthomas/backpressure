@@ -17,6 +17,7 @@ Rust Edition 2024 CLI providing Tree-sitter-backed, language-agnostic code quali
 - `src/config.rs`: layers installed packs, user config, nearest `.bp.toml`, and `--config <FILE>`.
 - `src/query.rs`: executes a language's pre-compiled `.scm` query once per file into a `QueryIndex` of shared `ControlRole` captures.
 - `src/metrics.rs`: 100% grammar-agnostic single-pass CST metric engine (`cognitive`, `cyclomatic`, `nesting`, `BigUint` `npath`, `exits`).
+- `src/explain.rs`: per-function line-by-line complexity attribution engine powering `bp explain <FILE>` and `bp explain <FILE>:<LINE>`.
 - `src/dupes.rs` + `src/dupes/sais.rs`: language-agnostic Tree-sitter leaf-token duplication engine (rolling-hash Bloom pre-filter + SA-IS suffix array + Kasai LCP maximal repeats, diff-aware filtering against changed and untouched repo files).
 - Follow strict Clippy (`clippy.toml` + `[lints.clippy]`) and `ast-grep-rules` (prefer enums over `bool` fields/params, `thiserror` error enums, private struct fields, no `mod.rs` files).
 
