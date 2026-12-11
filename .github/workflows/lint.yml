@@ -4,12 +4,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  # The release workflow reruns this on the tag that triggered it.
   workflow_call:
-    inputs:
-      ref:
-        description: Git ref to check out (defaults to the caller's ref)
-        required: false
-        type: string
 
 concurrency:
   group: lint-${{ github.head_ref || github.ref }}
@@ -31,7 +27,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
           persist-credentials: false
 
       - uses: $/.github/actions/setup-devenv
@@ -57,7 +52,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -94,7 +88,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
           persist-credentials: false
 
       - uses: $/.github/actions/setup-devenv
@@ -113,7 +106,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
           persist-credentials: false
 
       - uses: $/.github/actions/setup-devenv

@@ -20,10 +20,6 @@ on:
       - .github/workflows/build.yml
   workflow_call:
     inputs:
-      ref:
-        description: Git ref to build (defaults to the caller's ref)
-        required: false
-        type: string
       version:
         description: Release tag (vX.Y.Z or vX.Y.Z-rcN) to package; empty builds and checks only
         required: false
@@ -36,7 +32,7 @@ on:
         type: string
 
 concurrency:
-  group: build-${{ inputs.ref || github.head_ref || github.ref }}
+  group: build-${{ github.head_ref || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions: {}
@@ -67,7 +63,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
           persist-credentials: false
 
       # Release builds start clean, so nothing a pull request cached can end up in a release.
