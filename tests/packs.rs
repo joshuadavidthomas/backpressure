@@ -113,6 +113,23 @@ fn embedded_catalog_and_official_pack_manifests_are_valid() {
     }
 
     let packs_root = Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("langs");
+    let mut pack_dirs: Vec<String> = std::fs::read_dir(&packs_root)
+        .expect("read langs/")
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().join(PACK_MANIFEST_FILE).is_file())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    pack_dirs.sort();
+    let catalog_names: Vec<&str> = catalog
+        .packs()
+        .iter()
+        .map(backpressure::pack::CatalogPack::name)
+        .collect();
+    assert_eq!(
+        catalog_names, pack_dirs,
+        "every pack under langs/ should parse into the embedded catalog"
+    );
+
     for entry in catalog.packs() {
         let pack_dir = packs_root.join(entry.name());
         let manifest_path = pack_dir.join(PACK_MANIFEST_FILE);
@@ -128,6 +145,33 @@ fn embedded_catalog_and_official_pack_manifests_are_valid() {
             );
         }
     }
+}
+
+#[test]
+fn catalog_derives_display_and_extension_order_from_manifests() {
+    let catalog = Catalog::embedded();
+    for (name, display) in [
+        ("rust", "Rust"),
+        ("typescript", "TypeScript"),
+        ("cpp", "C++"),
+        ("csharp", "C#"),
+        ("exact", "Exact"),
+    ] {
+        assert_eq!(
+            catalog
+                .find(name)
+                .map(backpressure::pack::CatalogPack::display),
+            Some(display),
+            "pack `{name}` should display as `{display}`"
+        );
+    }
+    assert_eq!(
+        catalog
+            .find("typescript")
+            .map(backpressure::pack::CatalogPack::extensions),
+        Some(["ts", "mts", "cts", "tsx"].map(String::from).as_slice()),
+        "the primary language's extensions come first"
+    );
 }
 
 #[test]

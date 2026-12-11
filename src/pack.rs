@@ -38,7 +38,15 @@ pub const CACHE_DIR_ENV: &str = "BP_CACHE_DIR";
 /// Environment variable overriding the official pack registry URL or local directory.
 pub const PACK_REGISTRY_ENV: &str = "BP_LANG_REGISTRY";
 
-const EMBEDDED_CATALOG_TOML: &str = include_str!("../langs/catalog.toml");
+/// Git repository that hosts the official language packs.
+const OFFICIAL_REGISTRY_REPO: &str = "https://github.com/joshuadavidthomas/backpressure";
+
+/// Directory inside [`OFFICIAL_REGISTRY_REPO`] holding one subdirectory per official pack.
+const OFFICIAL_REGISTRY_SUBDIR: &str = "langs";
+
+/// `(name, pack.toml contents)` for every official pack under `langs/`, embedded by `build.rs`.
+const OFFICIAL_PACK_MANIFESTS: &[(&str, &str)] =
+    include!(concat!(env!("OUT_DIR"), "/official_packs.rs"));
 
 /// Host OS + architecture key for in-process `dlopen` compatibility.
 #[must_use]
@@ -47,18 +55,56 @@ pub fn host_target() -> String {
 }
 
 /// Metadata describing an official language pack in the embedded catalog.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct CatalogPack {
     name: String,
     display: String,
     description: String,
-    #[serde(default)]
     extensions: Vec<String>,
-    #[serde(default)]
     aliases: Vec<String>,
 }
 
 impl CatalogPack {
+    /// Summarize a pack manifest: the primary language (the one whose slug matches the pack
+    /// name) comes first, and every other language's slug is an alias for the pack.
+    fn from_manifest(manifest: &PackManifest) -> Self {
+        let name = manifest.metadata().name().as_str().to_owned();
+        let mut languages: Vec<_> = manifest.languages().iter().collect();
+        languages.sort_by_key(|(slug, _)| slug.as_str() != name);
+
+        let display = manifest.metadata().display().map_or_else(
+            || {
+                languages
+                    .first()
+                    .filter(|(slug, _)| slug.as_str() == name)
+                    .map_or_else(|| name.clone(), |(slug, lang)| lang.display_name(slug))
+            },
+            str::to_owned,
+        );
+
+        let mut extensions = Vec::new();
+        let mut aliases = Vec::new();
+        for (slug, lang) in languages {
+            if slug.as_str() != name {
+                push_unique(&mut aliases, slug.as_str());
+            }
+            for alias in lang.aliases() {
+                push_unique(&mut aliases, alias);
+            }
+            for ext in lang.extensions() {
+                push_unique(&mut extensions, ext);
+            }
+        }
+
+        Self {
+            name,
+            display,
+            description: manifest.metadata().description().to_owned(),
+            extensions,
+            aliases,
+        }
+    }
+
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
@@ -85,24 +131,16 @@ impl CatalogPack {
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct CatalogRegistry {
-    repo: String,
-    subdir: String,
+fn push_unique(values: &mut Vec<String>, value: &str) {
+    if !values.iter().any(|existing| existing == value) {
+        values.push(value.to_owned());
+    }
 }
 
-#[derive(Debug, Deserialize)]
-struct CatalogFile {
-    registry: CatalogRegistry,
-    #[serde(default)]
-    packs: Vec<CatalogPack>,
-}
-
-/// Embedded catalog of official language packs used for `bp lang add` and scan-and-suggest.
+/// Catalog of official language packs, built from the `pack.toml` of every pack under `langs/`
+/// embedded at compile time, used for `bp lang add` and scan-and-suggest.
 #[derive(Debug)]
 pub struct Catalog {
-    registry_repo: String,
-    registry_subdir: String,
     packs: Vec<CatalogPack>,
     by_extension: FxHashMap<String, usize>,
     by_alias: FxHashMap<String, usize>,
@@ -117,20 +155,23 @@ impl Catalog {
         &EMBEDDED_CATALOG
     }
 
+    /// Parse every embedded official manifest. A manifest that fails to parse is left out;
+    /// the test suite asserts that every pack under `langs/` makes it into the catalog.
     fn parse_embedded() -> Self {
-        let Ok(file) = toml::from_str::<CatalogFile>(EMBEDDED_CATALOG_TOML) else {
-            return Self {
-                registry_repo: String::new(),
-                registry_subdir: String::new(),
-                packs: Vec::new(),
-                by_extension: FxHashMap::default(),
-                by_alias: FxHashMap::default(),
-            };
-        };
+        let packs: Vec<CatalogPack> = OFFICIAL_PACK_MANIFESTS
+            .iter()
+            .filter_map(|(name, raw)| {
+                let path = Utf8PathBuf::from(format!(
+                    "{OFFICIAL_REGISTRY_SUBDIR}/{name}/{PACK_MANIFEST_FILE}"
+                ));
+                PackManifest::parse(raw, &path).ok()
+            })
+            .map(|manifest| CatalogPack::from_manifest(&manifest))
+            .collect();
 
         let mut by_extension = FxHashMap::default();
         let mut by_alias = FxHashMap::default();
-        for (idx, pack) in file.packs.iter().enumerate() {
+        for (idx, pack) in packs.iter().enumerate() {
             by_alias.insert(pack.name.to_ascii_lowercase(), idx);
             for alias in &pack.aliases {
                 by_alias.insert(alias.to_ascii_lowercase(), idx);
@@ -141,22 +182,10 @@ impl Catalog {
         }
 
         Self {
-            registry_repo: file.registry.repo,
-            registry_subdir: file.registry.subdir,
-            packs: file.packs,
+            packs,
             by_extension,
             by_alias,
         }
-    }
-
-    #[must_use]
-    pub fn registry_repo(&self) -> &str {
-        &self.registry_repo
-    }
-
-    #[must_use]
-    pub fn registry_subdir(&self) -> &str {
-        &self.registry_subdir
     }
 
     #[must_use]
@@ -226,7 +255,12 @@ impl PackManifest {
             path: path.to_owned(),
             source: err,
         })?;
-        let wire: PackManifestWire = toml::from_str(&raw).map_err(|err| Error::ParseConfig {
+        Self::parse(&raw, path)
+    }
+
+    /// Parse and validate `pack.toml` contents; `path` names the manifest in errors.
+    fn parse(raw: &str, path: &Utf8Path) -> Result<Self, Error> {
+        let wire: PackManifestWire = toml::from_str(raw).map_err(|err| Error::ParseConfig {
             path: path.to_owned(),
             source: err,
         })?;
@@ -248,6 +282,8 @@ impl PackManifest {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PackMetadata {
     name: PackName,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    display: Option<String>,
     version: String,
     #[serde(default)]
     description: String,
@@ -257,6 +293,13 @@ impl PackMetadata {
     #[must_use]
     pub const fn name(&self) -> &PackName {
         &self.name
+    }
+
+    /// Display name shown for the pack; when unset, the catalog uses the name of the language
+    /// whose slug matches the pack name, or the pack name itself.
+    #[must_use]
+    pub fn display(&self) -> Option<&str> {
+        self.display.as_deref()
     }
 
     #[must_use]

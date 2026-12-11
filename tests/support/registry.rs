@@ -48,7 +48,7 @@ pub fn pack_registry(pack_names: &[&str]) -> Result<LanguageRegistry, Error> {
     Ok(registry)
 }
 
-/// Ensure every official pack in `langs/catalog.toml` is installed and loaded into a
+/// Ensure every official pack under `langs/` is installed and loaded into a
 /// [`LanguageRegistry`].
 pub fn all_packs_registry() -> Result<LanguageRegistry, Error> {
     let names: Vec<&str> = Catalog::embedded()

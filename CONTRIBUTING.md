@@ -51,5 +51,5 @@ You can also point `.bp.toml` directly at a prebuilt `.dylib`/`.so` and `.scm` f
 
 ### Adding to the Official Pack Catalog
 1. Add `langs/<name>/pack.toml` (pinned to a tag or full commit SHA with committed `src/parser.c`) and `langs/<name>/<name>.scm`.
-2. Add the pack entry to `langs/catalog.toml` and update the table in `README.md`.
-3. Run `just check` (which compiles, ABI-checks, query-validates, and property-fuzzes every pack in `langs/catalog.toml`) and verify `bp report --functions` on representative sample code for the language.
+2. Update the table in `README.md`. The binary builds its catalog from every `langs/*/pack.toml`, so there is no separate index to edit; set `display` under `[pack]` if no language's slug matches the pack name.
+3. Run `just check` (which compiles, ABI-checks, query-validates, and property-fuzzes every pack under `langs/`) and verify `bp report --functions` on representative sample code for the language.
