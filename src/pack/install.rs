@@ -26,6 +26,7 @@ use crate::pack::INSTALL_META_FILE;
 use crate::pack::InstallMetadata;
 use crate::pack::InstalledLanguageRecord;
 use crate::pack::InstalledPackSummary;
+use crate::pack::OFFICIAL_PACK_REF;
 use crate::pack::OFFICIAL_REGISTRY_REPO;
 use crate::pack::OFFICIAL_REGISTRY_SUBDIR;
 use crate::pack::PACK_MANIFEST_FILE;
@@ -461,7 +462,8 @@ fn fetch_catalog_pack(name: &str, scratch: &Utf8Path) -> Result<Utf8PathBuf, Err
         if local_candidate.join(PACK_MANIFEST_FILE).is_file() {
             return Ok(local_candidate);
         }
-        let dir = sparse_fetch_pack(&override_reg, "langs", name, scratch)?;
+        // A registry override follows its default branch; only official packs are pinned.
+        let dir = sparse_fetch_pack(&override_reg, "langs", name, "", scratch)?;
         if !dir.join(PACK_MANIFEST_FILE).is_file() {
             return Err(Error::UnknownPack {
                 name: name.to_owned(),
@@ -474,8 +476,20 @@ fn fetch_catalog_pack(name: &str, scratch: &Utf8Path) -> Result<Utf8PathBuf, Err
         OFFICIAL_REGISTRY_REPO,
         OFFICIAL_REGISTRY_SUBDIR,
         name,
+        OFFICIAL_PACK_REF,
         scratch,
-    )?;
+    )
+    .map_err(|err| {
+        if let Error::GitCommand { detail, .. } = err {
+            Error::PackRefUnavailable {
+                name: name.to_owned(),
+                pack_ref: OFFICIAL_PACK_REF,
+                detail,
+            }
+        } else {
+            err
+        }
+    })?;
     if !dir.join(PACK_MANIFEST_FILE).is_file() {
         return Err(Error::UnknownPack {
             name: name.to_owned(),

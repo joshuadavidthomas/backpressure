@@ -184,6 +184,27 @@ Examples:
   bp hotspots --sort churn src
   bp hotspots --since 2026-01-01 --json";
 
+const LANG_ADD_AFTER_LONG_HELP: &str = "\
+Official packs come from the backpressure repository at the release or commit this bp was built from, so they always match this version of bp (`bp --version` names the commit when it is not a release). Installing fetches the pack with git and compiles its grammar with a C compiler (CC, or cc, clang, or gcc); analysis runs afterwards stay offline.
+
+--path and --git install a pack from a directory or git repository instead. Setting BP_LANG_REGISTRY to a directory or git URL makes official pack names install from there; a git URL is read at its default branch.
+
+Examples:
+  bp lang add rust typescript
+  bp lang add --path ./my-lang
+  bp lang add --git https://github.com/me/my-lang-pack
+  bp lang add --reinstall python";
+
+const LANG_UPDATE_AFTER_LONG_HELP: &str = "\
+Reinstalls each pack from where it was installed: official packs from the release or commit this bp was built from, --path packs from their directory, and --git packs from their repository. After upgrading bp, run it to get the packs that match the new version.
+
+A pack whose manifest, query, and grammar are unchanged is skipped; --reinstall rebuilds it anyway.
+
+Examples:
+  bp lang update
+  bp lang update rust python
+  bp lang update --reinstall";
+
 const LANG_INIT_AFTER_LONG_HELP: &str = "\
 Writes two files into DIR: `pack.toml`, the manifest, and `<name>.scm`, the Tree-sitter query that marks the nodes bp measures. Edit both, then install the pack with `bp lang add --path DIR`, which compiles the grammar and checks the query.
 
@@ -234,7 +255,7 @@ Examples:
 #[derive(Debug, Parser)]
 #[command(
     name = "bp",
-    version,
+    version = env!("BP_LONG_VERSION"),
     about = "Code complexity backpressure via Tree-sitter",
     long_about = LONG_ABOUT,
     after_long_help = AFTER_LONG_HELP,
@@ -528,6 +549,7 @@ pub struct AnalysisArgs {
 #[derive(Debug, Subcommand)]
 enum LangSubcommand {
     /// Install official language packs by name, or a pack from a local directory or git repository.
+    #[command(after_long_help = LANG_ADD_AFTER_LONG_HELP)]
     Add {
         /// Official pack names or aliases (see `bp lang list --available`).
         #[arg(
@@ -581,6 +603,7 @@ enum LangSubcommand {
         names: Vec<PackName>,
     },
     /// Update installed language packs (all if none specified).
+    #[command(after_long_help = LANG_UPDATE_AFTER_LONG_HELP)]
     Update {
         #[arg(value_name = "NAME")]
         names: Vec<PackName>,
