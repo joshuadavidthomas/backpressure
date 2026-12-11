@@ -6,17 +6,27 @@ on:
       targets:
         description: >-
           Comma-separated agent:model[:effort] targets
-          (e.g. claude-code:anthropic/claude-sonnet-5-5,codex:openai/gpt-6.1-sol:high)
+          (e.g. claude-code:anthropic/claude-opus-5-5,antigravity-cli:gemini/gemini-4-neon)
         type: string
-        default: claude-code:anthropic/claude-sonnet-5-5
+        default: claude-code:anthropic/claude-opus-5-5
+      smoke:
+        description: Run the smoke checklist (one round of the multi-step task) instead of the full comparison
+        type: boolean
+        default: true
+      billing:
+        description: >-
+          How Claude Code is billed: subscription (CLAUDE_CODE_OAUTH_TOKEN) or api (ANTHROPIC_API_KEY)
+        type: choice
+        options: [subscription, api]
+        default: subscription
       samples:
-        description: Trials per task per arm
+        description: Rounds (trials per task per arm); ignored for smoke runs
         type: number
         default: 3
       concurrency:
-        description: Concurrent Docker trials per target job
+        description: Concurrent Docker trials per Harbor job
         type: number
-        default: 4
+        default: 2
       arms:
         description: Space-separated eval arms to run
         type: string
@@ -45,7 +55,7 @@ jobs:
           if not entries:
               sys.exit("targets input must list at least one agent:model[:effort] entry")
 
-          valid_agents = {"codex", "claude-code"}
+          valid_agents = {"claude-code", "antigravity-cli", "codex"}
           matrix = []
           for entry in entries:
               parts = entry.split(":")
@@ -76,7 +86,7 @@ jobs:
     needs: plan
     runs-on: ubuntu-latest
     environment: evals
-    timeout-minutes: 120
+    timeout-minutes: 360
     permissions:
       contents: read
     strategy:
@@ -101,13 +111,20 @@ jobs:
           SAMPLES: ${{ inputs.samples }}
           CONCURRENCY: ${{ inputs.concurrency }}
           ARMS: ${{ inputs.arms }}
+          SMOKE: ${{ inputs.smoke }}
+          BILLING: ${{ inputs.billing }}
           JOBS_DIR: evals/results/ci
           RECORD_DIR: evals/results/ci/recorded
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          # Only API billing gets the key: Claude Code prefers it over the subscription token.
+          ANTHROPIC_API_KEY: ${{ inputs.billing == 'api' && secrets.ANTHROPIC_API_KEY || '' }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: |
-          ./evals/scripts/run-comparison.py
+          args=()
+          if [ "${SMOKE}" = "true" ]; then args+=(--smoke); fi
+          if [ "${BILLING}" = "subscription" ] && [ "${AGENT}" = "claude-code" ]; then args+=(--subscription); fi
+          ./evals/scripts/run-comparison.py "${args[@]}"
           if [ -f evals/results/ci/summary.md ]; then
             {
               echo "## ${MODEL} (${AGENT}, effort: ${EFFORT})"
