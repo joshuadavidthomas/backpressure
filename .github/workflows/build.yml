@@ -77,6 +77,9 @@ jobs:
         env:
           # build.rs fetches official packs from this ref; empty means the checked-out commit.
           BP_PACK_REF: ${{ inputs.version }}
+          # Strip symbols from the shipped binary only. Cargo.toml's release profile keeps them,
+          # because the bench profile inherits it and CodSpeed needs symbols.
+          CARGO_PROFILE_RELEASE_STRIP: "true"
         run: cargo build --release --locked
 
       - name: Check the binary

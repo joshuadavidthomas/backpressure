@@ -91,10 +91,6 @@ wildcard_enum_match_arm = "warn"
 [profile.bench]
 debug = 2
 
-[profile.release]
-# Release archives and `cargo install` builds ship without symbol tables.
-strip = true
-
 [profile.dev]
 debug = "line-tables-only"
 
