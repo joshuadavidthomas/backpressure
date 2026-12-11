@@ -165,7 +165,7 @@ A **language pack** is a directory containing a `pack.toml` manifest, one or mor
 
 ### Official catalog
 
-All 24 official packs live under [langs/](langs/). Run `bp lang list --available` to browse them from the CLI.
+All 24 official packs live under [langs/](langs/). `bp lang add` installs them from the same release or commit `bp` was built from, so they always match your `bp`. Run `bp lang list --available` to browse them from the CLI.
 
 | Pack | Extensions |
 | --- | --- |
@@ -275,7 +275,7 @@ Config layers load in order; later layers override earlier language definitions,
 | --- | --- |
 | `BP_LANGS_DIR` | Installed language packs directory (default: `$XDG_DATA_HOME/backpressure/langs` or `~/.local/share/backpressure/langs`). |
 | `BP_CACHE_DIR` | Git grammar cache directory (default: `$XDG_CACHE_HOME/backpressure` or `~/.cache/backpressure`). |
-| `BP_LANG_REGISTRY` | Overrides the official pack catalog with a custom git URL or local directory path. |
+| `BP_LANG_REGISTRY` | Installs official pack names from a custom git URL (at its default branch) or local directory instead. |
 | `CC` | C compiler used to build grammars (fallback order: `cc`, `clang`, `gcc`). |
 | `NO_COLOR` | Disables ANSI color output when set to a non-empty value (`--color` overrides). |
 

@@ -31,6 +31,7 @@ Initial release! 🎉
 - Added duplicate detection over Tree-sitter tokens. `--normalized` also matches copies that differ only in names or literal values.
 - Added `--json` output to `report`, `diff`, `explain`, and `hotspots`.
 - Added language packs, installed with `bp lang add` from the official catalog, a local directory, or a git repository. Grammars are compiled locally on install.
+- Official packs installed by `bp lang add` and `bp lang update` come from the release or commit `bp` was built from, so they always match the `bp` installing them. `bp --version` names the commit when it is not a release.
 - Added a `format` field to language pack manifests. `bp` refuses a pack written for a newer format than it understands, and a query that uses a capture name outside its vocabulary.
 - Added 24 official language packs: Bash, BAML, C, C++, C#, Dart, Elixir, Exact, Go, Haskell, Java, JavaScript, Julia, Kotlin, Lua, OCaml, PHP, Python, Ruby, Rust, Scala, Swift, TypeScript, and Zig.
 - Added `.bp.toml` and user-level config for excluding paths, tuning duplicate detection, and defining languages without a pack.

@@ -180,11 +180,15 @@ pub fn fetch_and_checkout_cached(
     Ok((checkout_dir, oid))
 }
 
-/// Sparse-fetch a single pack subdirectory from a registry git repository into `scratch`.
+/// Fetch only `<subdir>/<name>` from `repo` at `rev` into `<scratch>/registry` and return its path.
+///
+/// `rev` is a full commit SHA (fetched directly, which GitHub allows for any commit reachable
+/// from a branch or tag), a tag or branch name, or empty / `HEAD` for the default branch.
 pub fn sparse_fetch_pack(
     repo: &str,
     subdir: &str,
     name: &str,
+    rev: &str,
     scratch: &Utf8Path,
 ) -> Result<Utf8PathBuf, Error> {
     let checkout_dir = scratch.join("registry");
@@ -194,25 +198,60 @@ pub fn sparse_fetch_pack(
         format!("{subdir}/{name}")
     };
 
-    run_git_capture(
-        None,
-        &[
+    let branch = match GitRefKind::classify(rev) {
+        GitRefKind::FullCommit(sha) => {
+            run_git_capture(None, &["init", "-q", checkout_dir.as_str()], None)?;
+            run_git_capture(
+                Some(&checkout_dir),
+                &[
+                    "fetch",
+                    "-q",
+                    "--depth",
+                    "1",
+                    "--filter=blob:none",
+                    repo,
+                    sha,
+                ],
+                Some(repo),
+            )?;
+            None
+        }
+        GitRefKind::DefaultBranch => Some(None),
+        GitRefKind::NamedRef(named) => Some(Some(
+            named
+                .strip_prefix("refs/tags/")
+                .or_else(|| named.strip_prefix("refs/heads/"))
+                .unwrap_or(named),
+        )),
+        GitRefKind::AmbiguousHex(named) | GitRefKind::BranchOrTag(named) => Some(Some(named)),
+    };
+    // `None`: a commit was fetched into a fresh repository; `Some(branch)`: clone instead.
+    let checkout_target = if let Some(branch) = branch {
+        let mut args = vec![
             "clone",
+            "-q",
             "--depth",
             "1",
             "--filter=blob:none",
             "--no-checkout",
-            repo,
-            checkout_dir.as_str(),
-        ],
-        Some(repo),
-    )?;
+        ];
+        if let Some(branch) = branch {
+            args.extend(["--branch", branch]);
+        }
+        args.extend([repo, checkout_dir.as_str()]);
+        run_git_capture(None, &args, Some(repo))?;
+        None
+    } else {
+        Some("FETCH_HEAD")
+    };
     run_git_capture(
         Some(&checkout_dir),
         &["sparse-checkout", "set", "--cone", rel_pack.as_str()],
         Some(repo),
     )?;
-    run_git_capture(Some(&checkout_dir), &["checkout"], Some(repo))?;
+    let mut checkout = vec!["checkout", "-q"];
+    checkout.extend(checkout_target);
+    run_git_capture(Some(&checkout_dir), &checkout, Some(repo))?;
 
     Ok(checkout_dir.join(&rel_pack))
 }

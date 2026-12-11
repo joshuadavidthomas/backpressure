@@ -1,5 +1,7 @@
 pub mod git;
 pub mod install;
+#[cfg(test)]
+mod pack_ref;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -49,6 +51,10 @@ const OFFICIAL_REGISTRY_REPO: &str = "https://github.com/joshuadavidthomas/backp
 
 /// Directory inside [`OFFICIAL_REGISTRY_REPO`] holding one subdirectory per official pack.
 const OFFICIAL_REGISTRY_SUBDIR: &str = "langs";
+
+/// Git ref of [`OFFICIAL_REGISTRY_REPO`] that official packs are fetched from: the commit or
+/// release tag this bp was built from, chosen by `build.rs`, so the packs match this build.
+pub const OFFICIAL_PACK_REF: &str = env!("BP_PACK_REF");
 
 /// `(name, pack.toml contents)` for every official pack under `langs/`, embedded by `build.rs`.
 const OFFICIAL_PACK_MANIFESTS: &[(&str, &str)] =

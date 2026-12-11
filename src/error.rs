@@ -191,6 +191,16 @@ pub enum Error {
     // ast-grep-ignore: rust-no-string-error-variant — raw CLI pack target or alias at external boundary
     UnknownPack { name: String },
 
+    #[error(
+        "could not fetch official pack `{name}` at `{pack_ref}`, the source this bp was built from ({detail}); if that commit was never pushed, install from a checkout with `bp lang add --path langs/{name}`"
+    )]
+    // ast-grep-ignore: rust-no-string-error-variant — raw CLI pack name at external boundary
+    PackRefUnavailable {
+        name: String,
+        pack_ref: &'static str,
+        detail: String,
+    },
+
     #[error("`{name}` is not a pack name; to install from it, pass `{flag} {name}`")]
     PackNameIsSource { name: String, flag: &'static str },
 
