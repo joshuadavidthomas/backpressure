@@ -85,7 +85,17 @@ Prerequisites: Docker and `uv`.
    - Antigravity with Gemini: `--agent antigravity-cli --model gemini/gemini-4-neon`, with `GEMINI_API_KEY` set. Harbor's Antigravity agent supports API keys (or enterprise credentials), not a consumer subscription.
    - OpenCode Go through Claude Code (unverified until a smoke run passes): `--model anthropic/glm-5.3 --agent-env ANTHROPIC_BASE_URL=https://opencode.ai/inference/go --agent-env ANTHROPIC_AUTH_TOKEN=<OpenCode API key>`. Model IDs come from `https://opencode.ai/inference/go/v1/models`.
 
-5. If a usage limit cuts a run short, those trials are marked invalid. Rerun them once the window resets:
+5. Review the code blind. `prepare` pairs one prose-skill and one `bp`-skill solution per task and round (valid trials only), labels the sides A and B at random, and writes each pair's task, starting code, both final trees, and diffs to `evals/results/<run>/_review/`. `review` asks which you'd rather review and maintain, one pair at a time, and saves as you go. `reveal` unblinds the picks and runs a sign test. The answer key is `_review/key.json`; leave it closed until you reveal.
+
+   ```bash
+   ./evals/scripts/blind-review.py prepare evals/results/<run>
+   ./evals/scripts/blind-review.py review evals/results/<run>
+   ./evals/scripts/blind-review.py reveal evals/results/<run>
+   ```
+
+   `--arms control,bp-skill` compares a different pair of arms. Reveal also lists pairs whose code mentions words like "complexity", which may have hinted at the arm.
+
+6. If a usage limit cuts a run short, those trials are marked invalid. Rerun them once the window resets:
 
    ```bash
    uvx harbor job resume -p evals/results/<run>/<arm>/<arm>-r<N> -f ApiUsageLimitError -f ApiRateLimitError
