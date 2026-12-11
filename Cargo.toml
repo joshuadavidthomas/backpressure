@@ -7,6 +7,17 @@ license = "MIT"
 readme = "README.md"
 repository = "https://github.com/joshuadavidthomas/backpressure"
 homepage = "https://github.com/joshuadavidthomas/backpressure"
+# The crate ships only what building `bp` needs: build.rs reads every pack manifest, and
+# src/skill.rs embeds the agent skill. Packs themselves are fetched from git at install time.
+include = [
+  "/build.rs",
+  "/CHANGELOG.md",
+  "/langs/*/pack.toml",
+  "/LICENSE",
+  "/README.md",
+  "/skills/backpressure/SKILL.md",
+  "/src/**",
+]
 
 [[bin]]
 name = "bp"
@@ -79,6 +90,10 @@ wildcard_enum_match_arm = "warn"
 
 [profile.bench]
 debug = 2
+
+[profile.release]
+# Release archives and `cargo install` builds ship without symbol tables.
+strip = true
 
 [profile.dev]
 debug = "line-tables-only"
