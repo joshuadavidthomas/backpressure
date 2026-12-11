@@ -184,6 +184,32 @@ Examples:
   bp hotspots --sort churn src
   bp hotspots --since 2026-01-01 --json";
 
+const LANG_INIT_AFTER_LONG_HELP: &str = "\
+Writes two files into DIR: `pack.toml`, the manifest, and `<name>.scm`, the Tree-sitter query that marks the nodes bp measures. Edit both, then install the pack with `bp lang add --path DIR`, which compiles the grammar and checks the query.
+
+pack.toml:
+  [pack] format   The pack format the manifest and query are written for. bp refuses a pack whose format is newer than it understands, and says to upgrade bp. Keep the value the scaffold writes.
+  [pack] version  The pack's own version. Change it when you change the pack; `bp lang update` reinstalls a pack whose manifest or query changed.
+  [languages.<slug>]  One table per language: its extensions, aliases, query file, and grammar (a prebuilt shared library, or a grammar repository and rev to compile).
+
+Query captures:
+  @function, @function.name   A function and its name.
+  @lambda                     An anonymous function.
+  @branch.if, @branch.elif, @branch.else
+  @branch.switch, @branch.arm, @branch.arm.default
+  @branch.ternary, @branch.catch
+  @loop                       Any loop.
+  @logical.and, @logical.or   Boolean operators.
+  @exit                       return, throw, and other early exits.
+  @jump.labeled               break or continue to a label.
+  @comment                    Comments.
+A capture whose name starts with `_` is a helper (for example, one a predicate tests) and is ignored. Any other name is an error when the pack is installed.
+
+Examples:
+  bp lang init ./my-lang
+  bp lang init ./grammars/forma --name forma
+  bp lang add --path ./my-lang";
+
 const DIFF_AFTER_LONG_HELP: &str = "\
 What is compared:
   REF           The working tree, including untracked files that are not ignored, against REF (default: HEAD).
@@ -569,6 +595,7 @@ enum LangSubcommand {
         reinstall: ReinstallMode,
     },
     /// Scaffold a starter language pack directory (`pack.toml` + `.scm` query).
+    #[command(after_long_help = LANG_INIT_AFTER_LONG_HELP)]
     Init {
         /// Directory to create the pack in.
         #[arg(value_name = "DIR")]

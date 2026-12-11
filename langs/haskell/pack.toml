@@ -1,6 +1,7 @@
 [pack]
 name = "haskell"
 version = "0.1.0"
+format = 1
 description = "Haskell complexity metrics"
 
 [languages.haskell]

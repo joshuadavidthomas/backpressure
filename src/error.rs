@@ -179,6 +179,11 @@ pub enum Error {
         source: tree_sitter::QueryError,
     },
 
+    #[error(
+        "the `{language}` query uses unknown capture `@{capture}`; use a capture from backpressure's vocabulary, or start a helper capture's name with `_`"
+    )]
+    UnknownCapture { language: String, capture: String },
+
     #[error("failed to parse {path} as `{language}`")]
     ParseFailed { path: Utf8PathBuf, language: String },
 
@@ -241,6 +246,16 @@ pub enum Error {
         format_batch_failures(failures)
     )]
     BatchPack { failures: Vec<BatchPackFailure> },
+
+    #[error(
+        "pack `{pack}` ({path}) uses pack format {found}, but this version of bp supports formats 1 to {supported}; upgrade bp"
+    )]
+    UnsupportedPackFormat {
+        pack: PackName,
+        path: Utf8PathBuf,
+        found: u32,
+        supported: u32,
+    },
 
     #[error("pack `{pack}` manifest {path} is invalid: {detail}")]
     InvalidPackManifest {

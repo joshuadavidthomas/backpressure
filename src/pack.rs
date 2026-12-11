@@ -29,6 +29,12 @@ pub const INSTALL_META_FILE: &str = "installed.toml";
 /// Current receipt schema version written to `installed.toml`.
 pub const CURRENT_RECEIPT_SCHEMA: u32 = 1;
 
+/// Newest `format` in a manifest's `[pack]` table that this version of bp understands.
+///
+/// The format covers the manifest layout and the query capture vocabulary
+/// ([`crate::query::CaptureKind`]). Raise it only for a change an older bp would misread.
+pub const SUPPORTED_PACK_FORMAT: u32 = 1;
+
 /// Environment variable overriding the default installed-languages directory.
 pub const PACKS_DIR_ENV: &str = "BP_LANGS_DIR";
 
@@ -219,6 +225,21 @@ struct PackManifestWire {
 
 impl PackManifestWire {
     fn into_manifest(self, path: &Utf8Path) -> Result<PackManifest, Error> {
+        if self.pack.format == 0 {
+            return Err(Error::InvalidPackManifest {
+                pack: self.pack.name.to_string(),
+                path: path.to_owned(),
+                detail: String::from("`format` must be 1 or higher"),
+            });
+        }
+        if self.pack.format > SUPPORTED_PACK_FORMAT {
+            return Err(Error::UnsupportedPackFormat {
+                pack: self.pack.name,
+                path: path.to_owned(),
+                found: self.pack.format,
+                supported: SUPPORTED_PACK_FORMAT,
+            });
+        }
         if self.languages.is_empty() {
             return Err(Error::InvalidPackManifest {
                 pack: self.pack.name.to_string(),
@@ -285,6 +306,8 @@ pub struct PackMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     display: Option<String>,
     version: String,
+    /// Pack format the manifest and its queries are written for; see [`SUPPORTED_PACK_FORMAT`].
+    format: u32,
     #[serde(default)]
     description: String,
 }
@@ -305,6 +328,11 @@ impl PackMetadata {
     #[must_use]
     pub fn version(&self) -> &str {
         &self.version
+    }
+
+    #[must_use]
+    pub const fn format(&self) -> u32 {
+        self.format
     }
 
     #[must_use]

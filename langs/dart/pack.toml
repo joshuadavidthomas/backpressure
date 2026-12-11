@@ -1,6 +1,7 @@
 [pack]
 name = "dart"
 version = "0.1.0"
+format = 1
 description = "Dart complexity metrics"
 
 [languages.dart]

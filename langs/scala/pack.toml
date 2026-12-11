@@ -1,6 +1,7 @@
 [pack]
 name = "scala"
 version = "0.1.0"
+format = 1
 description = "Scala complexity metrics"
 
 [languages.scala]

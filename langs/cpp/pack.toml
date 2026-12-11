@@ -1,6 +1,7 @@
 [pack]
 name = "cpp"
 version = "0.1.0"
+format = 1
 description = "C++ complexity metrics"
 
 [languages.cpp]

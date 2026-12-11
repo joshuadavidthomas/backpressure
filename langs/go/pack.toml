@@ -1,6 +1,7 @@
 [pack]
 name = "go"
 version = "0.1.0"
+format = 1
 description = "Go complexity metrics"
 
 [languages.go]
