@@ -1,0 +1,42 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+and this project attempts to adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+<!--
+## [${version}]
+### Added - for new features
+### Changed - for changes in existing functionality
+### Deprecated - for soon-to-be removed features
+### Removed - for now removed features
+### Fixed - for any bug fixes
+### Security - in case of vulnerabilities
+[${version}]: https://github.com/joshuadavidthomas/backpressure/releases/tag/v${version}
+-->
+
+## [Unreleased]
+
+Initial release! 🎉
+
+### Added
+
+- Added `bp`, a CLI that reports code complexity and duplication for any language with a Tree-sitter grammar.
+- Added five per-function metrics: `cognitive`, `cyclomatic`, `nesting`, `npath`, and `exits`.
+- Added `bp report` for an overview of a codebase, with views per directory, file, function, metric, or duplicate cluster.
+- Added `bp diff` to show how changed functions' complexity moved and which duplicates a change added, against a ref, a `BASE..HEAD` range, or a `BASE...HEAD` merge base.
+- Added `bp explain` to show which lines drive a function's score.
+- Added `bp hotspots` to rank files by git churn times their highest cognitive complexity.
+- Added duplicate detection over Tree-sitter tokens. `--normalized` also matches copies that differ only in names or literal values.
+- Added `--json` output to `report`, `diff`, `explain`, and `hotspots`.
+- Added language packs, installed with `bp lang add` from the official catalog, a local directory, or a git repository. Grammars are compiled locally on install.
+- Added 24 official language packs: Bash, BAML, C, C++, C#, Dart, Elixir, Exact, Go, Haskell, Java, JavaScript, Julia, Kotlin, Lua, OCaml, PHP, Python, Ruby, Rust, Scala, Swift, TypeScript, and Zig.
+- Added `.bp.toml` and user-level config for excluding paths, tuning duplicate detection, and defining languages without a pack.
+- Added a companion agent skill, installed with `bp skill install`.
+
+### New Contributors
+
+- Josh Thomas <josh@joshthomas.dev> (maintainer)
+
+[unreleased]: https://github.com/joshuadavidthomas/backpressure/commits/main
