@@ -1,5 +1,6 @@
 [pack]
 name = "exact"
+display = "Exact"
 version = "0.1.0"
 description = "Exact (.contract and .forma) complexity metrics"
 

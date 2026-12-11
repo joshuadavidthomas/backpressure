@@ -165,7 +165,7 @@ A **language pack** is a directory containing a `pack.toml` manifest, one or mor
 
 ### Official catalog
 
-All 24 official packs live under [langs/](langs/) and are indexed in [langs/catalog.toml](langs/catalog.toml). Run `bp lang list --available` to browse them from the CLI.
+All 24 official packs live under [langs/](langs/). Run `bp lang list --available` to browse them from the CLI.
 
 | Pack | Extensions |
 | --- | --- |
@@ -223,7 +223,7 @@ bp lang add --path ./my-lang
 
 See [src/query.rs](src/query.rs) for the capture vocabulary (`@function`, `@branch`, `@branch.elif`, `@loop`, `@switch`, `@logical`, `@exit`, and more) and [langs/exact/](langs/exact/) for a pack containing two languages (`contract.scm` and `forma.scm`). You can share a custom pack from any git repository and install it with `bp lang add --git <url>` without adding it to the official catalog.
 
-To submit a pack to the official catalog, open a pull request adding `langs/<name>/pack.toml` (pinned to a tag or commit SHA whose upstream grammar repo commits `src/parser.c`), `langs/<name>/<name>.scm`, and an entry in [langs/catalog.toml](langs/catalog.toml), then run `just check` to compile and validate all catalog packs. See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup (`just`, `devenv`) and pack conventions.
+To submit a pack to the official catalog, open a pull request adding `langs/<name>/pack.toml` (pinned to a tag or commit SHA whose upstream grammar repo commits `src/parser.c`) and `langs/<name>/<name>.scm`, then run `just check` to compile and validate all catalog packs. See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup (`just`, `devenv`) and pack conventions.
 
 ## Configuration
 

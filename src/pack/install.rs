@@ -21,12 +21,13 @@ use crate::fs::write_atomic;
 use crate::lang::LanguageSlug;
 use crate::lang::load_grammar;
 use crate::pack::CURRENT_RECEIPT_SCHEMA;
-use crate::pack::Catalog;
 use crate::pack::GrammarBuildSpec;
 use crate::pack::INSTALL_META_FILE;
 use crate::pack::InstallMetadata;
 use crate::pack::InstalledLanguageRecord;
 use crate::pack::InstalledPackSummary;
+use crate::pack::OFFICIAL_REGISTRY_REPO;
+use crate::pack::OFFICIAL_REGISTRY_SUBDIR;
 use crate::pack::PACK_MANIFEST_FILE;
 use crate::pack::PACK_REGISTRY_ENV;
 use crate::pack::PackGrammarSource;
@@ -456,10 +457,9 @@ fn fetch_catalog_pack(name: &str, scratch: &Utf8Path) -> Result<Utf8PathBuf, Err
         return Ok(dir);
     }
 
-    let catalog = Catalog::embedded();
     let dir = sparse_fetch_pack(
-        catalog.registry_repo(),
-        catalog.registry_subdir(),
+        OFFICIAL_REGISTRY_REPO,
+        OFFICIAL_REGISTRY_SUBDIR,
         name,
         scratch,
     )?;
