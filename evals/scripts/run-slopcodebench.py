@@ -10,7 +10,7 @@
 """Run the 3 backpressure eval arms against a slice of SlopCodeBench in Harbor.
 
 Mounts the compiled `bp` binary and Tree-sitter packs from `bp-eval-base:local`
-into unmodified `gabeorlanski/slopcodebench` containers (with `BP_EVAL_ENABLED`
+into unmodified `gabeorlanski/slopcodebench` containers (with `BP_ENABLED`
 toggling `/usr/local/bin/bp` per arm) and summarizes the resulting trials.
 """
 
@@ -160,7 +160,7 @@ def build_arm_config(
                 name=agent,
                 model_name=model or None,
                 skills=[str((REPO_ROOT / s).resolve()) for s in skills],
-                env={"BP_EVAL_ENABLED": bp_enabled},
+                env={"BP_ENABLED": "1"} if bp_enabled == "1" else {},
                 kwargs=agent_kwargs,
             )
         ],
@@ -176,10 +176,10 @@ def write_yaml(path: Path, payload: dict[str, Any]) -> None:
 
 @app.command()
 def run(
-    agent: Annotated[str, typer.Option("-a", "--agent", help="Harbor agent name.")] = "codex",
+    agent: Annotated[str, typer.Option("-a", "--agent", help="Harbor agent name.")] = "claude-code",
     model: Annotated[
         str, typer.Option("-m", "--model", help="Model identifier.")
-    ] = "openai/gpt-6.1-sol",
+    ] = "anthropic/claude-opus-5-5",
     effort: Annotated[
         str | None,
         typer.Option("-e", "--effort", help="Optional reasoning effort level."),

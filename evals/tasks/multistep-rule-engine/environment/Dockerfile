@@ -5,5 +5,5 @@ COPY app/ /app/
 
 RUN git init -q \
     && git add -A \
-    && git commit -q -m "Initial v1 rule engine skeleton" \
-    && git tag bp-eval-baseline
+    && git commit -q -m "Initial commit" \
+    && git tag start

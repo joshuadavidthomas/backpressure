@@ -52,19 +52,18 @@ RUN ARCH="$(dpkg --print-architecture)" \
 # Install bp and compiled language packs under /opt/bp for verifier and bp-arm use.
 COPY --from=bp-builder /opt/bp /opt/bp
 COPY evals/base/bp-verify-metrics.py /opt/bp/bin/bp-verify-metrics.py
-COPY evals/base/bp-eval-guard-tests.sh /opt/bp/bin/bp-eval-guard-tests
+COPY evals/base/bp-guard-tests.sh /opt/bp/bin/bp-guard-tests
 COPY evals/base/bp-wrapper.sh /usr/local/bin/bp
 
 ENV UV_CACHE_DIR=/opt/bp/uv-cache
-RUN chmod 755 /opt/bp/bin/bp /opt/bp/bin/bp-verify-metrics.py /opt/bp/bin/bp-eval-guard-tests /usr/local/bin/bp \
+RUN chmod 755 /opt/bp/bin/bp /opt/bp/bin/bp-verify-metrics.py /opt/bp/bin/bp-guard-tests /usr/local/bin/bp \
     && /opt/bp/bin/bp-verify-metrics.py --help >/dev/null \
     && chmod -R a+rX /opt/bp/uv-cache
 
 ENV BP_LANGS_DIR=/opt/bp/langs
-ENV BP_EVAL_ENABLED=0
-ENV GIT_AUTHOR_NAME="Eval Runner"
-ENV GIT_AUTHOR_EMAIL="eval@backpressure.local"
-ENV GIT_COMMITTER_NAME="Eval Runner"
-ENV GIT_COMMITTER_EMAIL="eval@backpressure.local"
+ENV GIT_AUTHOR_NAME="Developer"
+ENV GIT_AUTHOR_EMAIL="dev@example.com"
+ENV GIT_COMMITTER_NAME="Developer"
+ENV GIT_COMMITTER_EMAIL="dev@example.com"
 
 WORKDIR /app

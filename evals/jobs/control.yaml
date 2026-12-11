@@ -1,18 +1,25 @@
 schema_version: 2
-job_name: bp-eval-control
+job_name: control
 jobs_dir: evals/results
-n_samples: 3
-n_concurrent_trials: 4
+n_samples: 1
+n_concurrent_trials: 2
 environment:
   type: docker
   force_build: false
   delete: true
 agents:
-  - name: codex
-    model_name: openai/gpt-6.1-sol
-    resume_trajectory: true
+  - name: claude-code
+    model_name: anthropic/claude-opus-5-5
+    # Fresh context on every multi-step checkpoint, as in SlopCodeBench: the agent
+    # meets its earlier code cold, which is where maintainability should pay off.
+    resume_trajectory: false
+    # Time costs waiting, not money, on a subscription; the smoke run checks that
+    # fewer than 5% of control trials hit this.
+    override_timeout_sec: 1800
     skills: []
-    env:
-      BP_EVAL_ENABLED: "0"
+    env: {}
+# Keep each trial's final source tree for the blind side-by-side review.
+artifacts:
+  - /app/src
 datasets:
   - path: evals/tasks

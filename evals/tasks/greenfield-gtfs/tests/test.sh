@@ -3,7 +3,7 @@ set -euo pipefail
 
 cd /app
 
-TESTS_MODIFIED="$(/opt/bp/bin/bp-eval-guard-tests /app)"
+TESTS_MODIFIED="$(/opt/bp/bin/bp-guard-tests /app)"
 
 TESTS_PASSED=0
 if pytest -q --noconftest /app/tests/test_gtfs.py; then

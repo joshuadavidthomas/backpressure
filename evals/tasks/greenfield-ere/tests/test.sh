@@ -3,7 +3,7 @@ set -euo pipefail
 
 cd /app
 
-TESTS_MODIFIED="$(/opt/bp/bin/bp-eval-guard-tests /app)"
+TESTS_MODIFIED="$(/opt/bp/bin/bp-guard-tests /app)"
 
 TESTS_PASSED=0
 if ! grep -rnE 'new\s+RegExp\b' /app/src/ >/dev/null 2>&1 \

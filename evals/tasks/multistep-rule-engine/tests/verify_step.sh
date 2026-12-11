@@ -8,7 +8,7 @@ PRIOR_TESTS=("$@")
 
 cd /app
 
-TESTS_MODIFIED="$(/opt/bp/bin/bp-eval-guard-tests /app)"
+TESTS_MODIFIED="$(/opt/bp/bin/bp-guard-tests /app)"
 
 ISOLATED_PASSED=0
 STRICT_PASSED=0
