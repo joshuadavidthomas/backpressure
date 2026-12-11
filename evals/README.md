@@ -2,7 +2,7 @@
 
 A [Harbor](https://docs.harborframework.com/) eval suite for one question: does giving a coding agent `bp` and its [companion skill](../skills/backpressure/SKILL.md) make the code it writes better to maintain?
 
-It is built to measure that question, not to confirm it. The `bp` arm is told to lower `bp`'s numbers, so a `bp` win on those numbers proves little. The main measure is a blind side-by-side read of the code (which version would you rather review and maintain?). `bp`'s own metrics serve only as a manipulation check that the `bp` arm actually used `bp`.
+It is built to measure that question, not to confirm it. The `bp` arm is told to lower `bp`'s numbers, so a `bp` win on those numbers proves little. The main measure is reading each arm's patch and judging which you'd rather review and maintain. `bp`'s own metrics serve only as a manipulation check that the `bp` arm actually used `bp`.
 
 ## Tiers
 
@@ -12,7 +12,7 @@ Each tier answers a different question. Read a result only for the question its 
 | --- | --- | --- | --- |
 | Harness check | Every change to `evals/`, `src/`, `langs/`, or `skills/` (CI, no model) | Harbor's `oracle` and `nop` agents, plus checks on the base image | The tasks are solvable, the tests are not vacuous, and the test guard and `bp` wrapper work. Nothing about code quality. |
 | Smoke | When the skill, `bp --help`, or eval code changes | Each arm once on the multi-step task (3 trials) | The `bp` arm ran `bp` and `bp diff`, the other arms never ran `bp`, and nothing crashed, leaked, or hit a usage limit. Safe to spend more. |
-| Experiment | Now and then, after a meaningful change | Three arms × the tasks × a few rounds, then a blind review of the code | Whether `bp` makes a clear difference for the agent and model tested. |
+| Experiment | Now and then, after a meaningful change | Three arms × the tasks × a few rounds, then a read of each arm's patch | Whether `bp` makes a clear difference for the agent and model tested. |
 
 Results only apply to the agent and model tested: the skill can land differently in Claude Code, Antigravity, or OpenCode, and on different models.
 
@@ -85,15 +85,11 @@ Prerequisites: Docker and `uv`.
    - Antigravity with Gemini: `--agent antigravity-cli --model gemini/gemini-4-neon`, with `GEMINI_API_KEY` set. Harbor's Antigravity agent supports API keys (or enterprise credentials), not a consumer subscription.
    - OpenCode Go through Claude Code (unverified until a smoke run passes): `--model anthropic/glm-5.3 --agent-env ANTHROPIC_BASE_URL=https://opencode.ai/inference/go --agent-env ANTHROPIC_AUTH_TOKEN=<OpenCode API key>`. Model IDs come from `https://opencode.ai/inference/go/v1/models`.
 
-5. Review the code blind. `prepare` pairs one prose-skill and one `bp`-skill solution per task and round (valid trials only), labels the sides A and B at random, and writes each pair's task, starting code, both final trees, and diffs to `evals/results/<run>/_review/`. `review` asks which you'd rather review and maintain, one pair at a time, and saves as you go. `reveal` unblinds the picks and runs a sign test. The answer key is `_review/key.json`; leave it closed until you reveal.
+5. Read what each arm wrote. `patches.py` writes each trial's change from the task's starting code to `evals/results/<run>/patches/<task>/<arm>-<round>.patch` and opens a task's patches in `delta`:
 
    ```bash
-   ./evals/scripts/blind-review.py prepare evals/results/<run>
-   ./evals/scripts/blind-review.py review evals/results/<run>
-   ./evals/scripts/blind-review.py reveal evals/results/<run>
+   ./evals/scripts/patches.py evals/results/<run> --task rule-engine
    ```
-
-   `--arms control,bp-skill` compares a different pair of arms. Reveal also lists pairs whose code mentions words like "complexity", which may have hinted at the arm.
 
 6. If a usage limit cuts a run short, those trials are marked invalid. Rerun them once the window resets:
 
