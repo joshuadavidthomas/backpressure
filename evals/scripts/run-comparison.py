@@ -7,7 +7,7 @@
 #   "typer>=0.15",
 # ]
 # ///
-"""Run the three-arm backpressure eval (control vs. prose-skill vs. bp-skill).
+"""Run the three-arm backpressure eval (control vs. standards vs. standards-bp).
 
 Each arm's template lives in `evals/jobs/<arm>.yaml`; this script patches only the
 agent, model, effort, task filter, and extra environment, keeping each arm's
@@ -202,7 +202,7 @@ def run(
         Path | None,
         typer.Option("--record-dir", envvar="RECORD_DIR", help="Also save a RunRecord here (e.g. evals/data/runs)."),
     ] = None,
-    arms: Annotated[str, typer.Option("--arms", envvar="ARMS", help="Space-separated arms.")] = "control prose-skill bp-skill",
+    arms: Annotated[str, typer.Option("--arms", envvar="ARMS", help="Space-separated arms.")] = "control standards standards-bp",
     dry_run: Annotated[bool, typer.Option(help="Write resolved configs and validate them with --print-config.")] = False,
 ) -> None:
     loaded = load_dotenv(REPO_ROOT / ".env")

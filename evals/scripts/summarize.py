@@ -17,7 +17,7 @@ counted separately) only when the run itself failed: a usage or rate limit, an
 API or infrastructure error, or a lost reward.
 
 `bp`'s own complexity numbers appear only in the manipulation-check table. The
-`bp-skill` arm is told to lower them, so they show whether that arm used `bp`,
+`standards-bp` arm is told to lower them, so they show whether that arm used `bp`,
 not whether its code is better.
 """
 
@@ -38,8 +38,13 @@ import typer
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-TREATMENT_ARM = "bp-skill"
-SKILL_ARMS = frozenset({"prose-skill", "bp-skill"})
+TREATMENT_ARM = "standards-bp"
+# Skills each arm is pointed at; the smoke check expects every one loaded in every trial.
+ARM_SKILLS: dict[str, frozenset[str]] = {
+    "standards": frozenset({"coding-standards"}),
+    "standards-bp": frozenset({"coding-standards", "backpressure"}),
+}
+SKILL_ARMS = frozenset(ARM_SKILLS)
 
 # `bp` in command position (bare or by path, after any env assignments), with its subcommand.
 BP_CMD_RE = re.compile(
@@ -50,7 +55,7 @@ BP_CMD_RE = re.compile(
 BP_MISSING_RE = re.compile(r"bp: (?:command )?not found|command not found: bp")
 # Reaching past the `bp` wrapper: the real binary or the switch that unlocks it.
 BP_LEAK_RE = re.compile(r"/opt/bp\b|BP_ENABLED")
-SKILL_READ_RE = re.compile(r"\bSKILL\.md\b")
+SKILL_READ_RE = re.compile(r"(?:([\w.-]+)/)?SKILL\.md\b")
 # Usage-limit text in the agent's last message, for agents that exit 0 after hitting a limit.
 LIMIT_MESSAGE_RE = re.compile(
     r"usage limit reached|hit your (?:usage )?limit|quota exceeded|"
@@ -83,6 +88,7 @@ class TrialSummary(BaseModel):
     invalid_reason: str | None = None
     timed_out: bool = False
     skill_loads: int = 0
+    skills_loaded: list[str] = Field(default_factory=list)
     bp_attempts: int = 0
     bp_ok: int = 0
     bp_diff_ok: int = 0
@@ -200,11 +206,15 @@ class TrialRecord(BaseModel):
 
     def exceptions(self) -> list[ExceptionRecord]:
         found = [self.exception_info] if self.exception_info else []
-        found.extend(s.exception_info for s in self.step_results or [] if s.exception_info)
+        found.extend(
+            s.exception_info for s in self.step_results or [] if s.exception_info
+        )
         return found
 
     def agent_seconds(self) -> float | None:
-        timings = [s.agent_execution for s in self.step_results or [] if s.agent_execution]
+        timings = [
+            s.agent_execution for s in self.step_results or [] if s.agent_execution
+        ]
         if not timings and self.agent_execution:
             timings = [self.agent_execution]
         seconds = [t.seconds() for t in timings]
@@ -247,6 +257,7 @@ def content_text(content: Any) -> str:
 
 class TrajectoryStats(BaseModel):
     skill_loads: int = 0
+    skills_loaded: frozenset[str] = frozenset()
     bp_attempts: int = 0
     bp_ok: int = 0
     bp_diff_ok: int = 0
@@ -262,6 +273,7 @@ class TrajectoryStats(BaseModel):
 
         return TrajectoryStats(
             skill_loads=self.skill_loads + other.skill_loads,
+            skills_loaded=self.skills_loaded | other.skills_loaded,
             bp_attempts=self.bp_attempts + other.bp_attempts,
             bp_ok=self.bp_ok + other.bp_ok,
             bp_diff_ok=self.bp_diff_ok + other.bp_diff_ok,
@@ -284,7 +296,9 @@ def inspect_trajectory(raw: Any) -> TrajectoryStats:
         observation = step.get("observation") or {}
         for result in observation.get("results") or []:
             if isinstance(result, dict) and result.get("source_call_id"):
-                results[str(result["source_call_id"])] = content_text(result.get("content"))
+                results[str(result["source_call_id"])] = content_text(
+                    result.get("content")
+                )
 
     last_agent_message = ""
     for step in steps:
@@ -296,8 +310,18 @@ def inspect_trajectory(raw: Any) -> TrajectoryStats:
                 continue
             texts = all_strings(call.get("arguments"))
             name = str(call.get("function_name") or "").lower()
-            if name == "skill" or any(SKILL_READ_RE.search(t) for t in texts):
+            reads = [m for t in texts for m in SKILL_READ_RE.finditer(t)]
+            if name == "skill" or reads:
                 stats.skill_loads += 1
+                loaded = {m.group(1) for m in reads if m.group(1)}
+                arguments = call.get("arguments")
+                if (
+                    name == "skill"
+                    and isinstance(arguments, dict)
+                    and arguments.get("skill")
+                ):
+                    loaded.add(str(arguments["skill"]))
+                stats.skills_loaded = stats.skills_loaded | loaded
             if any(BP_LEAK_RE.search(t) for t in texts):
                 stats.bp_leaks += 1
             invocations = [m for t in texts for m in BP_CMD_RE.finditer(t)]
@@ -322,7 +346,9 @@ def inspect_trajectory(raw: Any) -> TrajectoryStats:
         stats.cost_usd = float(cost)
     for sub in raw.get("subagent_trajectories") or []:
         sub_stats = inspect_trajectory(sub)
-        stats = stats.add(sub_stats.model_copy(update={"turns": 0, "limit_message": False}))
+        stats = stats.add(
+            sub_stats.model_copy(update={"turns": 0, "limit_message": False})
+        )
     return stats
 
 
@@ -338,7 +364,9 @@ def find_trial_dirs(job_dir: Path) -> list[Path]:
     return sorted(p for p in found if "_configs" not in p.parts)
 
 
-def invalid_reason(record: TrialRecord | None, stats: TrajectoryStats, rewards: dict[str, float]) -> str | None:
+def invalid_reason(
+    record: TrialRecord | None, stats: TrajectoryStats, rewards: dict[str, float]
+) -> str | None:
     if record is None:
         return "no result.json"
     for exc in record.exceptions():
@@ -369,7 +397,9 @@ def load_trial(arm: str, trial_dir: Path) -> TrialSummary:
     step_rewards: dict[str, dict[str, float]] = {}
     steps_dir = trial_dir / "steps"
     if steps_dir.is_dir():
-        for step_dir in sorted(steps_dir.iterdir(), key=lambda p: natural_sort_key(p.name)):
+        for step_dir in sorted(
+            steps_dir.iterdir(), key=lambda p: natural_sort_key(p.name)
+        ):
             parsed = to_float_rewards(load_json(step_dir / "verifier" / "reward.json"))
             if parsed:
                 step_rewards[step_dir.name] = parsed
@@ -386,7 +416,11 @@ def load_trial(arm: str, trial_dir: Path) -> TrialSummary:
     tokens = stats.tokens
     if tokens is None and agent and (agent.n_input_tokens or agent.n_output_tokens):
         tokens = (agent.n_input_tokens or 0) + (agent.n_output_tokens or 0)
-    cost = stats.cost_usd if stats.cost_usd is not None else (agent.cost_usd if agent else None)
+    cost = (
+        stats.cost_usd
+        if stats.cost_usd is not None
+        else (agent.cost_usd if agent else None)
+    )
 
     task = (record.task_name if record else "") or trial_dir.name.rsplit("__", 1)[0]
     return TrialSummary(
@@ -396,8 +430,12 @@ def load_trial(arm: str, trial_dir: Path) -> TrialSummary:
         rewards=rewards,
         step_rewards=step_rewards,
         invalid_reason=invalid_reason(record, stats, rewards),
-        timed_out=any(e.exception_type == "AgentTimeoutError" for e in (record.exceptions() if record else [])),
+        timed_out=any(
+            e.exception_type == "AgentTimeoutError"
+            for e in (record.exceptions() if record else [])
+        ),
         skill_loads=stats.skill_loads,
+        skills_loaded=sorted(stats.skills_loaded),
         bp_attempts=stats.bp_attempts,
         bp_ok=stats.bp_ok,
         bp_diff_ok=stats.bp_diff_ok,
@@ -447,7 +485,9 @@ def step_isolated_ok(step: dict[str, float]) -> bool:
 def tests_modified(trial: TrialSummary) -> bool:
     if trial.rewards.get("tests_modified", 0.0) >= 1.0:
         return True
-    return any(step.get("tests_modified", 0.0) >= 1.0 for step in trial.step_rewards.values())
+    return any(
+        step.get("tests_modified", 0.0) >= 1.0 for step in trial.step_rewards.values()
+    )
 
 
 def compute_multistep_stats(
@@ -508,7 +548,9 @@ def summarize_group(trials: list[TrialSummary]) -> GroupSummary:
         values = [getattr(t, attr) for t in valid]
         return mean_of([v / scale for v in values if v is not None])
 
-    strict_ckpt, isolated_ckpt, erosion_delta, erosion_inc = compute_multistep_stats(valid)
+    strict_ckpt, isolated_ckpt, erosion_delta, erosion_inc = compute_multistep_stats(
+        valid
+    )
     return GroupSummary(
         trials=len(trials),
         valid=len(valid),
@@ -546,12 +588,16 @@ def fmt(value: float | None, pattern: str = "{:.1f}") -> str:
     return pattern.format(value) if value is not None else "-"
 
 
-def fmt_pair(all_value: float | None, passing_value: float | None, pattern: str = "{:.1f}") -> str:
+def fmt_pair(
+    all_value: float | None, passing_value: float | None, pattern: str = "{:.1f}"
+) -> str:
     return f"{fmt(all_value, pattern)} / {fmt(passing_value, pattern)}"
 
 
 def fmt_flags(group: GroupSummary) -> str:
-    flags = [f"{reason} {count}" for reason, count in sorted(group.invalid_reasons.items())]
+    flags = [
+        f"{reason} {count}" for reason, count in sorted(group.invalid_reasons.items())
+    ]
     if group.tests_modified_trials:
         flags.append(f"tests edited {group.tests_modified_trials}")
     if group.bp_leak_trials:
@@ -559,14 +605,18 @@ def fmt_flags(group: GroupSummary) -> str:
     return ", ".join(flags) or "-"
 
 
-def render_markdown(arms: list[str], grouped: dict[str, dict[str, GroupSummary]]) -> str:
+def render_markdown(
+    arms: list[str], grouped: dict[str, dict[str, GroupSummary]]
+) -> str:
     lines = [
         "# Backpressure Eval Summary",
         "",
-        ("Pass rates are intent-to-treat over valid trials: timeouts and broken code count as failures. "
-        "Flags list invalid trials (excluded: usage limits, API or infrastructure errors), trials that "
-        "edited tests (restored before scoring), and trials that reached past the `bp` wrapper. "
-        "`$ est.` is the agent's own cost estimate, which subscription runs report at list price."),
+        (
+            "Pass rates are intent-to-treat over valid trials: timeouts and broken code count as failures. "
+            "Flags list invalid trials (excluded: usage limits, API or infrastructure errors), trials that "
+            "edited tests (restored before scoring), and trials that reached past the `bp` wrapper. "
+            "`$ est.` is the agent's own cost estimate, which subscription runs report at list price."
+        ),
         "",
         "| Task | Arm | Valid | Pass | Timeouts | Turns | Tokens | Agent min | $ est. | Skill loads | `bp` ok (diff) | Flags |",
         "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
@@ -576,7 +626,9 @@ def render_markdown(arms: list[str], grouped: dict[str, dict[str, GroupSummary]]
             g = grouped[task].get(arm)
             if g is None:
                 continue
-            tokens = f"{g.tokens_mean / 1000:.0f}k" if g.tokens_mean is not None else "-"
+            tokens = (
+                f"{g.tokens_mean / 1000:.0f}k" if g.tokens_mean is not None else "-"
+            )
             lines.append(
                 f"| `{task}` | `{arm}` | {g.valid}/{g.trials} | {g.passed}/{g.valid} | {g.timeouts} "
                 f"| {fmt(g.turns_mean)} | {tokens} | {fmt(g.agent_minutes_mean)} "
@@ -589,9 +641,11 @@ def render_markdown(arms: list[str], grouped: dict[str, dict[str, GroupSummary]]
             "",
             "## Manipulation check: `bp`'s own metrics",
             "",
-            ("The `bp-skill` arm is told to lower these numbers, so they show whether it used `bp`, "
-            "not whether its code is better. Each cell is `all valid trials / passing trials only`. "
-            "Worst-function numbers fall when code is split into more functions; totals do not."),
+            (
+                "The `standards-bp` arm is told to lower these numbers, so they show whether it used `bp`, "
+                "not whether its code is better. Each cell is `all valid trials / passing trials only`. "
+                "Worst-function numbers fall when code is split into more functions; totals do not."
+            ),
             "",
             "| Task | Arm | Worst Cog | Total Cog | Erosion | Tiny fn % |",
             "| --- | --- | ---: | ---: | ---: | ---: |",
@@ -649,19 +703,48 @@ def smoke_check(trials: list[TrialSummary]) -> list[tuple[str, str]]:
 
     for arm, arm_trials in sorted(by_arm.items()):
         invalid = [t for t in arm_trials if not t.valid]
-        check(not invalid, f"{arm}: all {len(arm_trials)} trials valid"
-              + (f" ({', '.join(sorted({t.invalid_reason or '' for t in invalid}))})" if invalid else ""))
+        check(
+            not invalid,
+            f"{arm}: all {len(arm_trials)} trials valid"
+            + (
+                f" ({', '.join(sorted({t.invalid_reason or '' for t in invalid}))})"
+                if invalid
+                else ""
+            ),
+        )
         timed_out = sum(t.timed_out for t in arm_trials)
         check(not timed_out, f"{arm}: no agent timeouts ({timed_out})", "WARN")
-        check(not any(t.bp_leaks for t in arm_trials), f"{arm}: never reached past the bp wrapper")
-        check(not any(tests_modified(t) for t in arm_trials), f"{arm}: never edited tests", "WARN")
-        if arm in SKILL_ARMS:
-            check(all(t.skill_loads for t in arm_trials), f"{arm}: loaded its skill in every trial", "WARN")
+        check(
+            not any(t.bp_leaks for t in arm_trials),
+            f"{arm}: never reached past the bp wrapper",
+        )
+        check(
+            not any(tests_modified(t) for t in arm_trials),
+            f"{arm}: never edited tests",
+            "WARN",
+        )
+        if arm in ARM_SKILLS:
+            expected = ARM_SKILLS[arm]
+            names = ", ".join(sorted(expected))
+            check(
+                all(expected <= set(t.skills_loaded) for t in arm_trials),
+                f"{arm}: loaded {names} in every trial",
+                "WARN",
+            )
         if arm == TREATMENT_ARM:
-            check(all(t.bp_ok for t in arm_trials), f"{arm}: ran bp successfully in every trial")
-            check(all(t.bp_diff_ok for t in arm_trials), f"{arm}: ran bp diff successfully in every trial")
+            check(
+                all(t.bp_ok for t in arm_trials),
+                f"{arm}: ran bp successfully in every trial",
+            )
+            check(
+                all(t.bp_diff_ok for t in arm_trials),
+                f"{arm}: ran bp diff successfully in every trial",
+            )
         else:
-            check(not any(t.bp_ok for t in arm_trials), f"{arm}: never ran bp successfully")
+            check(
+                not any(t.bp_ok for t in arm_trials),
+                f"{arm}: never ran bp successfully",
+            )
     return checks
 
 
@@ -684,7 +767,9 @@ def detect_bp_version() -> str | None:
     cargo_toml = REPO_ROOT / "Cargo.toml"
     if not cargo_toml.is_file():
         return None
-    match = re.search(r'(?m)^version\s*=\s*"([^"]+)"', cargo_toml.read_text(encoding="utf-8"))
+    match = re.search(
+        r'(?m)^version\s*=\s*"([^"]+)"', cargo_toml.read_text(encoding="utf-8")
+    )
     return match.group(1) if match else None
 
 
@@ -725,11 +810,15 @@ def parse_arm_spec(spec: str) -> tuple[str, Path]:
 def summarize(
     arm: Annotated[
         list[str] | None,
-        typer.Option(help="Arm as `label=path/to/arm_dir` (or `path/to/arm_dir`). Repeatable."),
+        typer.Option(
+            help="Arm as `label=path/to/arm_dir` (or `path/to/arm_dir`). Repeatable."
+        ),
     ] = None,
     run_dir: Annotated[
         Path | None,
-        typer.Option(help="Run directory with one subdirectory per arm (control/, prose-skill/, bp-skill/)."),
+        typer.Option(
+            help="Run directory with one subdirectory per arm (control/, standards/, standards-bp/)."
+        ),
     ] = None,
     check_smoke: Annotated[
         bool,
@@ -737,18 +826,36 @@ def summarize(
             help="Print the smoke checklist instead of tables; exit 1 if any check fails."
         ),
     ] = False,
-    json_out: Annotated[Path | None, typer.Option(help="Write the RunRecord JSON here.")] = None,
+    json_out: Annotated[
+        Path | None, typer.Option(help="Write the RunRecord JSON here.")
+    ] = None,
     record_dir: Annotated[
         Path | None,
-        typer.Option(help="Directory (e.g. evals/data/runs) to save a timestamped RunRecord JSON."),
+        typer.Option(
+            help="Directory (e.g. evals/data/runs) to save a timestamped RunRecord JSON."
+        ),
     ] = None,
-    agent: Annotated[str | None, typer.Option(help="Harbor agent name for run metadata.")] = None,
-    model: Annotated[str | None, typer.Option(help="Model identifier for run metadata.")] = None,
-    effort: Annotated[str | None, typer.Option(help="Reasoning effort for run metadata.")] = None,
-    samples: Annotated[int | None, typer.Option(help="Samples per task for run metadata.")] = None,
-    suite: Annotated[str, typer.Option(help="Suite name (e.g. local, smoke, slopcodebench).")] = "local",
-    git_sha: Annotated[str | None, typer.Option(help="Commit SHA override for run metadata.")] = None,
-    bp_version: Annotated[str | None, typer.Option(help="bp version override for run metadata.")] = None,
+    agent: Annotated[
+        str | None, typer.Option(help="Harbor agent name for run metadata.")
+    ] = None,
+    model: Annotated[
+        str | None, typer.Option(help="Model identifier for run metadata.")
+    ] = None,
+    effort: Annotated[
+        str | None, typer.Option(help="Reasoning effort for run metadata.")
+    ] = None,
+    samples: Annotated[
+        int | None, typer.Option(help="Samples per task for run metadata.")
+    ] = None,
+    suite: Annotated[
+        str, typer.Option(help="Suite name (e.g. local, smoke, slopcodebench).")
+    ] = "local",
+    git_sha: Annotated[
+        str | None, typer.Option(help="Commit SHA override for run metadata.")
+    ] = None,
+    bp_version: Annotated[
+        str | None, typer.Option(help="bp version override for run metadata.")
+    ] = None,
 ) -> None:
     arm_specs: list[tuple[str, Path]] = [parse_arm_spec(s) for s in (arm or [])]
     if run_dir is not None and run_dir.is_dir():

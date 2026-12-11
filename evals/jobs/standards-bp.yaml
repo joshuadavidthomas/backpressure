@@ -1,5 +1,5 @@
 schema_version: 2
-job_name: bp-skill
+job_name: standards-bp
 jobs_dir: evals/results
 n_samples: 1
 n_concurrent_trials: 2
@@ -17,12 +17,13 @@ agents:
     # fewer than 5% of control trials hit this.
     override_timeout_sec: 1800
     skills:
+      - evals/skills/coding-standards
       - skills/backpressure
     env:
       BP_ENABLED: "1"
 extra_instructions:
-  - "Use the `backpressure` skill on this task."
-# Keep each trial's final source tree for the blind side-by-side review.
+  - "Use the `coding-standards` and `backpressure` skills on this task."
+# Keep each trial's final source tree for reading the patches.
 artifacts:
   - /app/src
 datasets:

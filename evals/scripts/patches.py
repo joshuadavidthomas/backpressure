@@ -10,7 +10,7 @@
 
     patches.py evals/results/<run>                          # write every patch, list them
     patches.py evals/results/<run> --task rule-engine       # open that task's patches in delta
-    patches.py evals/results/<run> --task rule-engine --arm bp-skill
+    patches.py evals/results/<run> --task rule-engine --arm standards-bp
 
 Patches go to `<run>/patches/<task>/<arm>-<round>.patch`. `--task` and `--arm`
 match by substring. Patches open in `delta` when it's installed, otherwise in

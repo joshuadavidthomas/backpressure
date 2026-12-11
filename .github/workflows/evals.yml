@@ -30,7 +30,7 @@ on:
       arms:
         description: Space-separated eval arms to run
         type: string
-        default: control prose-skill bp-skill
+        default: control standards standards-bp
 
 permissions: {}
 

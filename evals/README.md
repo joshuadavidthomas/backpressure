@@ -1,6 +1,6 @@
 # Backpressure eval suite
 
-A [Harbor](https://docs.harborframework.com/) eval suite for one question: does giving a coding agent `bp` and its [companion skill](../skills/backpressure/SKILL.md) make the code it writes better to maintain?
+A [Harbor](https://docs.harborframework.com/) eval suite for one question: when a coding agent already follows good written standards, does adding `bp` and its [companion skill](../skills/backpressure/SKILL.md) make the code it writes better to maintain?
 
 It is built to measure that question, not to confirm it. The `bp` arm is told to lower `bp`'s numbers, so a `bp` win on those numbers proves little. The main measure is reading each arm's patch and judging which you'd rather review and maintain. `bp`'s own metrics serve only as a manipulation check that the `bp` arm actually used `bp`.
 
@@ -20,13 +20,17 @@ Results only apply to the agent and model tested: the skill can land differently
 
 All arms use the same base image (`bp-eval-base:local`) and the same task instructions. They differ only in their job template under `evals/jobs/`:
 
-| Arm | Skill | `bp` |
+| Arm | Skills | `bp` |
 | --- | --- | --- |
 | `control` | None | Missing |
-| `prose-skill` | [`evals/skills/maintainability`](skills/maintainability/SKILL.md): the refactoring moves from `bp --help`, in prose | Missing |
-| `bp-skill` | [`skills/backpressure`](../skills/backpressure/SKILL.md) | Available (`BP_ENABLED=1`) |
+| `standards` | [`coding-standards`](skills/coding-standards/SKILL.md) | Missing |
+| `standards-bp` | [`coding-standards`](skills/coding-standards/SKILL.md) and [`backpressure`](../skills/backpressure/SKILL.md) | Available (`BP_ENABLED=1`) |
 
-`prose-skill` vs. `bp-skill` is the comparison that matters: it separates the effect of being told to care about complexity from the effect of having a tool that measures it. Both skill arms get a one-line pointer ("Use the `maintainability` skill on this task." or "Use the `backpressure` skill on this task."), so the suite measures what a skill does when used, not whether an agent finds it on its own. `control` gets no pointer.
+`standards` vs. `standards-bp` is the comparison that matters: both arms get the same written standards, so any difference comes from adding `bp`. This follows Boundary's [BAML code-quality experiment](https://boundaryml.com/blog/teaching-agents-to-write-maintainable-code), where written guidelines were the main lever and the metrics tool was added on top. A smoke run that gave the `bp` arm `bp` alone, without the standards, produced smaller functions but weaker module design and more missed edge cases than the written guidance did.
+
+[`coding-standards`](skills/coding-standards/SKILL.md) is copied unchanged from [joshuadavidthomas/agent-skills](https://github.com/joshuadavidthomas/agent-skills/tree/05372014599c8034058d54897f5aa526d94d39ff/coding-standards) (MIT) at commit `0537201`. Update it by copying a newer commit, never by editing it here, so the guidance stays what the author actually uses.
+
+Both skill arms get a one-line pointer ("Use the `coding-standards` skill on this task." or "Use the `coding-standards` and `backpressure` skills on this task."), so the suite measures what the skills do when used, not whether an agent finds them on its own. `control` gets no pointer.
 
 ## Tasks (`evals/tasks/`)
 
@@ -43,8 +47,8 @@ The two greenfield tasks follow Boundary's `baml codequality` eval. The refactor
 ## How scoring stays honest
 
 - **Tests can't be edited into passing.** Every task image tags its starting commit `start`, and multi-step setup scripts move the tag to each checkpoint. Before running the tests, each verifier restores `tests/` from that tag with `bp-guard-tests` and records `tests_modified`. Python tests run with `--noconftest`.
-- **`bp` stays out of the other arms.** `/usr/local/bin/bp` is a wrapper that reports `bp: command not found` (exit `127`) unless `BP_ENABLED=1`, which only the `bp-skill` arm sets. The real binary at `/opt/bp/bin/bp` is still reachable, so `summarize.py` flags any trajectory that touches `/opt/bp` or `BP_ENABLED`.
-- **Nothing in the workspace says "eval".** Commits are `Initial commit` by `Developer`, the tag is `start`, and the control and prose arms carry no `bp` environment variables.
+- **`bp` stays out of the other arms.** `/usr/local/bin/bp` is a wrapper that reports `bp: command not found` (exit `127`) unless `BP_ENABLED=1`, which only the `standards-bp` arm sets. The real binary at `/opt/bp/bin/bp` is still reachable, so `summarize.py` flags any trajectory that touches `/opt/bp` or `BP_ENABLED`.
+- **Nothing in the workspace says "eval".** Commits are `Initial commit` by `Developer`, the tag is `start`, and the control and standards arms carry no `bp` environment variables.
 - **Arm order is random.** `run-comparison.py` runs samples in rounds, each arm once per round in a shuffled order (the seed is saved), so no arm always runs last into an exhausted usage window or a model update.
 - **Correctness is intent-to-treat.** Every valid trial counts; a timeout or broken code is a failure. A trial is invalid, excluded, and listed under Flags only when the run itself failed: a usage or rate limit, an API or infrastructure error, or a lost reward.
 - **`bp`'s numbers are a manipulation check.** They appear in their own table, both over all valid trials and over passing trials only, with total cognitive complexity next to the worst function's (splitting code lowers the worst number, not the total).

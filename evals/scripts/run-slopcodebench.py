@@ -19,7 +19,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -31,19 +31,19 @@ app = typer.Typer(add_completion=False, help=__doc__)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_TASKS = ("code_search", "file_merger", "env_manager")
-DEFAULT_ARMS = ("control", "prose-skill", "bp-skill")
+DEFAULT_ARMS = ("control", "standards", "standards-bp")
 
 ARM_PROFILES: dict[str, tuple[list[str], str, list[str]]] = {
     "control": ([], "0", []),
-    "prose-skill": (
-        ["evals/skills/maintainability"],
+    "standards": (
+        ["evals/skills/coding-standards"],
         "0",
-        ["Use the `maintainability` skill on this task."],
+        ["Use the `coding-standards` skill on this task."],
     ),
-    "bp-skill": (
-        ["skills/backpressure"],
+    "standards-bp": (
+        ["evals/skills/coding-standards", "skills/backpressure"],
         "1",
-        ["Use the `backpressure` skill on this task."],
+        ["Use the `coding-standards` and `backpressure` skills on this task."],
     ),
 }
 
@@ -127,7 +127,9 @@ def build_arm_config(
     if not wrapper_path.is_file():
         raise typer.BadParameter(f"Missing bp wrapper script at {wrapper_path}")
 
-    normalized_tasks = [normalize_task_name(t) for t in task_names] if task_names else None
+    normalized_tasks = (
+        [normalize_task_name(t) for t in task_names] if task_names else None
+    )
     agent_kwargs: dict[str, Any] = {}
     if effort and effort != "default":
         agent_kwargs["reasoning_effort"] = effort
@@ -176,7 +178,9 @@ def write_yaml(path: Path, payload: dict[str, Any]) -> None:
 
 @app.command()
 def run(
-    agent: Annotated[str, typer.Option("-a", "--agent", help="Harbor agent name.")] = "claude-code",
+    agent: Annotated[
+        str, typer.Option("-a", "--agent", help="Harbor agent name.")
+    ] = "claude-code",
     model: Annotated[
         str, typer.Option("-m", "--model", help="Model identifier.")
     ] = "anthropic/claude-opus-5-5",
@@ -208,20 +212,26 @@ def run(
     ] = None,
     record_dir: Annotated[
         Path | None,
-        typer.Option("--record-dir", help="Optional directory to save a dated RunRecord JSON."),
+        typer.Option(
+            "--record-dir", help="Optional directory to save a dated RunRecord JSON."
+        ),
     ] = None,
     base_image: Annotated[
         str,
-        typer.Option(help="Local base image providing /opt/bp/bin/bp and /opt/bp/langs."),
+        typer.Option(
+            help="Local base image providing /opt/bp/bin/bp and /opt/bp/langs."
+        ),
     ] = "bp-eval-base:local",
     dry_run: Annotated[
         bool,
-        typer.Option(help="Write generated Harbor configs and validate them without running."),
+        typer.Option(
+            help="Write generated Harbor configs and validate them without running."
+        ),
     ] = False,
 ) -> None:
     selected_arms = arms if arms else list(DEFAULT_ARMS)
     selected_tasks = tasks if tasks else (None if n_tasks else list(DEFAULT_TASKS))
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     out_dir = (jobs_dir or (REPO_ROOT / "evals" / "results" / f"scb-{stamp}")).resolve()
     configs_dir = out_dir / "_configs"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -254,7 +264,9 @@ def run(
                 raise typer.Exit(code=proc.returncode)
             continue
 
-        typer.echo(f"=== Running SlopCodeBench arm: {arm} (agent={agent}, model={model}) ===")
+        typer.echo(
+            f"=== Running SlopCodeBench arm: {arm} (agent={agent}, model={model}) ==="
+        )
         proc = subprocess.run(cmd, cwd=str(REPO_ROOT), check=False)
         if proc.returncode != 0:
             raise typer.Exit(code=proc.returncode)

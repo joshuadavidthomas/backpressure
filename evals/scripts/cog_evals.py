@@ -5,7 +5,7 @@ Reads `RunRecord` JSON files (schema version 2) from `evals/data/runs/`, written
 dependencies so `uvx --from cogapp==3.6.1 cog` runs deterministically in CI.
 
 Pass rates are intent-to-treat over valid trials. `bp`'s own metrics appear only as
-a manipulation check: the `bp-skill` arm is told to lower them.
+a manipulation check: the `standards-bp` arm is told to lower them.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-ARM_ORDER = ("control", "prose-skill", "bp-skill")
+ARM_ORDER = ("control", "standards", "standards-bp")
 SCHEMA_VERSION = 2
 
 
@@ -127,7 +127,7 @@ def render_readme_summary(repo_root: str | Path, suite: str = "local") -> str:
     if not latest:
         return (
             "No eval runs are recorded yet. See [evals/README.md](evals/README.md) for the "
-            "three-arm harness (`control` vs. `prose-skill` vs. `bp-skill`) and what each tier "
+            "three-arm harness (`control` vs. `standards` vs. `standards-bp`) and what each tier "
             "of runs can and cannot tell you."
         )
 

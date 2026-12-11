@@ -18,7 +18,7 @@ agents:
     override_timeout_sec: 1800
     skills: []
     env: {}
-# Keep each trial's final source tree for the blind side-by-side review.
+# Keep each trial's final source tree for reading the patches.
 artifacts:
   - /app/src
 datasets:
