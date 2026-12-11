@@ -826,6 +826,10 @@ struct FileLayout<'a> {
     files: &'a [FileTokenInput<'a>],
     segments: Vec<ActiveSegment>,
     file_uncovered: Vec<usize>,
+    /// For each stream position, the stream position of the first branching-construct token at
+    /// or after it within its segment (`u32::MAX` when none). Empty unless the pass keeps only
+    /// matches that contain a branch.
+    next_branch: Vec<u32>,
 }
 
 impl FileLayout<'_> {
@@ -850,6 +854,38 @@ impl FileLayout<'_> {
                 state.mark_range(pos, to - from, range.file_idx, &mut self.file_uncovered);
             }
         }
+    }
+
+    /// Fill `next_branch` from each segment's file-level branch starts in one backward sweep, so
+    /// checking a candidate's occurrences for a branch needs neither `locate` nor a search.
+    fn index_branches(&mut self, stream_len: usize) {
+        let mut next_branch = vec![u32::MAX; stream_len];
+        for seg in &self.segments {
+            let starts = self.files[seg.file_idx as usize].branch_starts;
+            let seg_start = seg.token_offset as usize;
+            let seg_end = seg_start + seg.len as usize;
+            let lo = starts.partition_point(|&tok| (tok as usize) < seg_start);
+            let hi = starts.partition_point(|&tok| (tok as usize) < seg_end);
+            let mut branches = starts[lo..hi].iter().rev().peekable();
+            let mut next = u32::MAX;
+            for local in (seg_start..seg_end).rev() {
+                let pos = seg.stream_start + (local - seg_start);
+                if branches.next_if(|&&tok| tok as usize == local).is_some() {
+                    next = u32::try_from(pos).unwrap_or(u32::MAX);
+                }
+                next_branch[pos] = next;
+            }
+        }
+        self.next_branch = next_branch;
+    }
+
+    /// Whether the `len` tokens starting at stream position `pos` contain a branch start. An
+    /// occurrence never crosses its segment's unique sentinel, so this matches
+    /// [`FileTokenInput::has_branch_in`] on the located file offset.
+    fn has_branch_at(&self, pos: usize, len: usize) -> bool {
+        self.next_branch
+            .get(pos)
+            .is_some_and(|&next| (next as usize) < pos + len)
     }
 
     /// Resolve a global stream position to `(file_idx, local_token_offset)` if it points at a
@@ -1190,6 +1226,7 @@ fn build_segmented_stream<'a>(
         files,
         segments,
         file_uncovered,
+        next_branch: Vec::new(),
     };
     (stream, layout, max_val as usize, active_tokens)
 }
@@ -1333,6 +1370,9 @@ fn detect_language_duplicates(
     let n = stream.len();
     if n < 2 {
         return;
+    }
+    if pass.filter == MatchFilter::BranchingOnly {
+        layout.index_branches(n);
     }
 
     let sa = sais::build_suffix_array_sais(&mut stream, max_val);
@@ -1487,11 +1527,10 @@ fn try_accept_candidate(
         return;
     }
     if pass.filter == MatchFilter::BranchingOnly
-        && !scratch.positions.iter().any(|&pos| {
-            layout
-                .locate(pos)
-                .is_some_and(|(file_idx, offset)| layout.files[file_idx].has_branch_in(offset, len))
-        })
+        && !scratch
+            .positions
+            .iter()
+            .any(|&pos| layout.has_branch_at(pos, len))
     {
         // Cheap early exit: the full-length span is the widest any occurrence can be.
         return;
