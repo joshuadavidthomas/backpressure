@@ -1,0 +1,142 @@
+name: evals
+
+on:
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: >-
+          Comma-separated agent:model[:effort] targets
+          (e.g. claude-code:anthropic/claude-opus-5-5,antigravity-cli:gemini/gemini-4-neon)
+        type: string
+        default: claude-code:anthropic/claude-opus-5-5
+      smoke:
+        description: Run the smoke checklist (one round of the multi-step task) instead of the full comparison
+        type: boolean
+        default: true
+      billing:
+        description: >-
+          How Claude Code is billed: subscription (CLAUDE_CODE_OAUTH_TOKEN) or api (ANTHROPIC_API_KEY)
+        type: choice
+        options: [subscription, api]
+        default: subscription
+      samples:
+        description: Rounds (trials per task per arm); ignored for smoke runs
+        type: number
+        default: 3
+      concurrency:
+        description: Concurrent Docker trials per Harbor job
+        type: number
+        default: 2
+      arms:
+        description: Space-separated eval arms to run
+        type: string
+        default: control standards standards-bp
+
+permissions: {}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      matrix: ${{ steps.parse.outputs.matrix }}
+    steps:
+      - name: Parse target matrix
+        id: parse
+        env:
+          TARGETS: ${{ inputs.targets }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, re, sys
+
+          raw = os.environ.get("TARGETS", "")
+          entries = [item.strip() for item in raw.split(",") if item.strip()]
+          if not entries:
+              sys.exit("targets input must list at least one agent:model[:effort] entry")
+
+          valid_agents = {"claude-code", "antigravity-cli", "codex"}
+          matrix = []
+          for entry in entries:
+              parts = entry.split(":")
+              if len(parts) not in (2, 3):
+                  sys.exit(f"Invalid target '{entry}': expected agent:model[:effort]")
+              agent = parts[0].strip()
+              model = parts[1].strip()
+              effort = parts[2].strip() if len(parts) == 3 else "default"
+              if agent not in valid_agents:
+                  sys.exit(f"Unsupported agent '{agent}' in '{entry}'; expected one of {sorted(valid_agents)}")
+              if not model:
+                  sys.exit(f"Empty model in target '{entry}'")
+              effort = effort or "default"
+              short_model = model.split("/", 1)[-1]
+              raw_slug = f"{agent}-{short_model}" + (f"-{effort}" if effort != "default" else "")
+              slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", raw_slug).strip("-").lower()
+              matrix.append({
+                  "agent": agent,
+                  "model": model,
+                  "effort": effort,
+                  "slug": slug,
+              })
+
+          print(f"matrix={json.dumps(matrix)}")
+          PY
+
+  evals:
+    needs: plan
+    runs-on: ubuntu-latest
+    environment: evals
+    timeout-minutes: 360
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Build eval base Docker image
+        run: ./evals/scripts/build-base.sh
+
+      - name: Run Harbor eval comparison
+        env:
+          AGENT: ${{ matrix.target.agent }}
+          MODEL: ${{ matrix.target.model }}
+          EFFORT: ${{ matrix.target.effort }}
+          SAMPLES: ${{ inputs.samples }}
+          CONCURRENCY: ${{ inputs.concurrency }}
+          ARMS: ${{ inputs.arms }}
+          SMOKE: ${{ inputs.smoke }}
+          BILLING: ${{ inputs.billing }}
+          JOBS_DIR: evals/results/ci
+          RECORD_DIR: evals/results/ci/recorded
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          # Only API billing gets the key: Claude Code prefers it over the subscription token.
+          ANTHROPIC_API_KEY: ${{ inputs.billing == 'api' && secrets.ANTHROPIC_API_KEY || '' }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          args=()
+          if [ "${SMOKE}" = "true" ]; then args+=(--smoke); fi
+          if [ "${BILLING}" = "subscription" ] && [ "${AGENT}" = "claude-code" ]; then args+=(--subscription); fi
+          ./evals/scripts/run-comparison.py "${args[@]}"
+          if [ -f evals/results/ci/summary.md ]; then
+            {
+              echo "## ${MODEL} (${AGENT}, effort: ${EFFORT})"
+              echo ""
+              cat evals/results/ci/summary.md
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload eval results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bp-evals-${{ github.run_id }}-${{ matrix.target.slug }}
+          path: evals/results/ci
+          if-no-files-found: ignore

@@ -1,2 +1,2 @@
-# Frozen benchmark inputs are copies of this crate, not project code.
-exclude = ["benches/fixtures/"]
+# Frozen benchmark inputs and eval fixtures are not project code.
+exclude = ["benches/fixtures/", "evals/"]

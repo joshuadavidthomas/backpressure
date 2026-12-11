@@ -1,0 +1,25 @@
+schema_version = "1.4"
+
+[task]
+name = "backpressure/refactor-config-loader"
+description = "Triage complexity hotspots and refactor a tangled Rust deployment-config merger and policy evaluator while keeping cargo test green."
+keywords = ["rust", "refactor", "triage", "complexity"]
+
+[metadata]
+category = "refactor"
+language = "rust"
+difficulty = "medium"
+
+[verifier]
+timeout_sec = 180.0
+environment_mode = "shared"
+
+[agent]
+timeout_sec = 600.0
+
+[environment]
+build_timeout_sec = 300.0
+cpus = 2
+memory_mb = 2048
+storage_mb = 4096
+workdir = "/app"

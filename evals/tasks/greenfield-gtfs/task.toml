@@ -1,0 +1,25 @@
+schema_version = "1.4"
+
+[task]
+name = "backpressure/greenfield-gtfs"
+description = "Implement a GTFS transit feed parser and next-departure lookup engine in Python."
+keywords = ["python", "greenfield", "gtfs", "complexity"]
+
+[metadata]
+category = "greenfield"
+language = "python"
+difficulty = "medium"
+
+[verifier]
+timeout_sec = 120.0
+environment_mode = "shared"
+
+[agent]
+timeout_sec = 600.0
+
+[environment]
+build_timeout_sec = 300.0
+cpus = 2
+memory_mb = 2048
+storage_mb = 4096
+workdir = "/app"
