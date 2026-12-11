@@ -28,6 +28,7 @@ later: `harbor job resume -p <jobs-dir>/<arm>/<arm>-r<N> -f ApiUsageLimitError -
 from __future__ import annotations
 
 import json
+import os
 import random
 import shutil
 import subprocess
@@ -76,6 +77,23 @@ class JobTemplate(BaseModel):
     n_concurrent_trials: int = 2
     agents: list[AgentTemplate]
     datasets: list[DatasetTemplate]
+
+
+def load_dotenv(path: Path) -> list[str]:
+    """Load KEY=VALUE lines from `path` into os.environ without overriding the shell. Returns keys set."""
+    if not path.is_file():
+        return []
+    loaded = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.removeprefix("export ").partition("=")
+        key, value = key.strip(), value.strip().strip("'\"")
+        if key and value and key not in os.environ:
+            os.environ[key] = value
+            loaded.append(key)
+    return loaded
 
 
 def harbor_cmd() -> list[str]:
@@ -187,6 +205,13 @@ def run(
     arms: Annotated[str, typer.Option("--arms", envvar="ARMS", help="Space-separated arms.")] = "control prose-skill bp-skill",
     dry_run: Annotated[bool, typer.Option(help="Write resolved configs and validate them with --print-config.")] = False,
 ) -> None:
+    loaded = load_dotenv(REPO_ROOT / ".env")
+    if loaded:
+        typer.echo(f"Loaded from .env: {', '.join(sorted(loaded))}")
+    if subscription and not os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "").strip():
+        raise typer.BadParameter(
+            "--subscription needs CLAUDE_CODE_OAUTH_TOKEN (run `claude setup-token`; put it in .env)."
+        )
     selected_arms = arms.split()
     if not selected_arms:
         raise typer.BadParameter("Provide at least one arm in --arms.")

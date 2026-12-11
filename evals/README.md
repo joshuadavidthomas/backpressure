@@ -66,7 +66,9 @@ Prerequisites: Docker and `uv`.
    ./evals/scripts/check-harness.py
    ```
 
-3. Smoke-test an agent and model before spending more. With a Claude subscription, set `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) and pass `--subscription`; without it, Claude Code bills `ANTHROPIC_API_KEY` whenever that is set:
+3. Put credentials in a gitignored `.env` at the repository root (copy [`.env.example`](../.env.example)); `run-comparison.py` loads it, and values already set in your shell win. For a Claude subscription, set `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) and pass `--subscription`; without it, Claude Code bills `ANTHROPIC_API_KEY` whenever that is set.
+
+   Smoke-test an agent and model before spending more:
 
    ```bash
    ./evals/scripts/run-comparison.py --smoke --subscription
