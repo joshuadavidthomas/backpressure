@@ -287,7 +287,7 @@ sys.path.insert(0, os.path.join(root, "evals", "scripts"))
 import cog_evals
 cog.outl(cog_evals.render_readme_summary(root))
 ]]] -->
-No multi-sample (`k >= 3`) eval runs are recorded yet. See [evals/README.md](evals/README.md) for the 3-arm Harbor harness (`control` vs. `prose-skill` vs. `bp-skill`), or save recorded run JSON files under `evals/data/runs/` and run `just cog` to populate this table.
+No eval runs are recorded yet. See [evals/README.md](evals/README.md) for the three-arm harness (`control` vs. `prose-skill` vs. `bp-skill`) and what each tier of runs can and cannot tell you.
 <!-- [[[end]]] -->
 
 ## Contributing

@@ -1,82 +1,105 @@
-# Backpressure Harbor Evaluation Suite
+# Backpressure eval suite
 
-Side-by-side coding-agent evaluation suite built on [Harbor](https://docs.harborframework.com/) to measure how `bp` (this repo's Tree-sitter complexity CLI) and [skills/backpressure/SKILL.md](../skills/backpressure/SKILL.md) change code maintainability across languages and workflows.
+A [Harbor](https://docs.harborframework.com/) eval suite for one question: does giving a coding agent `bp` and its [companion skill](../skills/backpressure/SKILL.md) make the code it writes better to maintain?
 
-## Treatments (3 arms)
+It is built to measure that question, not to confirm it. The `bp` arm is told to lower `bp`'s numbers, so a `bp` win on those numbers proves little. The main measure is a blind side-by-side read of the code (which version would you rather review and maintain?). `bp`'s own metrics serve only as a manipulation check that the `bp` arm actually used `bp`.
 
-Every task uses the same local Docker base image (`bp-eval-base:local`) and identical task instructions. Arms differ only in the Harbor job config under `evals/jobs/`:
+## Tiers
 
-| Arm | Config | Skill | `bp` CLI on `PATH` |
+Each tier answers a different question. Read a result only for the question its tier can answer.
+
+| Tier | When | What runs | What it can tell you |
 | --- | --- | --- | --- |
-| `control` | `evals/jobs/control.yaml` | None | Disabled (`BP_EVAL_ENABLED=0`) |
-| `prose-skill` | `evals/jobs/prose-skill.yaml` | `evals/skills/maintainability` (same refactoring moves in prose, no `bp`) | Disabled (`BP_EVAL_ENABLED=0`) |
-| `bp-skill` | `evals/jobs/bp-skill.yaml` | `skills/backpressure` (companion `bp` skill) | Enabled (`BP_EVAL_ENABLED=1`) |
+| Harness check | Every change to `evals/`, `src/`, `langs/`, or `skills/` (CI, no model) | Harbor's `oracle` and `nop` agents, plus checks on the base image | The tasks are solvable, the tests are not vacuous, and the test guard and `bp` wrapper work. Nothing about code quality. |
+| Smoke | When the skill, `bp --help`, or eval code changes | Each arm once on the multi-step task (3 trials) | The `bp` arm ran `bp` and `bp diff`, the other arms never ran `bp`, and nothing crashed, leaked, or hit a usage limit. Safe to spend more. |
+| Experiment | Now and then, after a meaningful change | Three arms × the tasks × a few rounds, then a blind review of the code | Whether `bp` makes a clear difference for the agent and model tested. |
 
-Each job YAML sets `BP_EVAL_ENABLED` for the agent phase; `/usr/local/bin/bp` is a wrapper that exits `127` (`command not found`) unless `BP_EVAL_ENABLED=1`. Both `prose-skill` and `bp-skill` also set a symmetric one-line `extra_instructions` pointer ("Use the `maintainability` skill on this task." vs. "Use the `backpressure` skill on this task."), matching a repo `AGENTS.md`/`CLAUDE.md` pointer so greenfield and multi-step runs test skill impact rather than passive skill discovery. After the agent finishes, Harbor's verifier script (`tests/test.sh`) invokes `/opt/bp/bin/bp` directly, so all three arms are scored by the exact same functional tests and `bp` metrics. The real binary still exists in every arm, so `summarize.py` flags any trajectory that touches `/opt/bp` or `BP_EVAL_ENABLED` instead of trusting the wrapper to hide it.
+Results only apply to the agent and model tested: the skill can land differently in Claude Code, Antigravity, or OpenCode, and on different models.
 
-Every task image tags its starting commit `bp-eval-baseline` (multi-step setup scripts move the tag to each checkpoint). Before running the suite, each verifier restores `tests/` from that tag with `bp-eval-guard-tests`, so an agent that edits or adds test files is scored against the original tests and flagged; `bp diff` also compares against the tag, so it still sees the agent's work if the agent commits it.
+## Arms
+
+All arms use the same base image (`bp-eval-base:local`) and the same task instructions. They differ only in their job template under `evals/jobs/`:
+
+| Arm | Skill | `bp` |
+| --- | --- | --- |
+| `control` | None | Missing |
+| `prose-skill` | [`evals/skills/maintainability`](skills/maintainability/SKILL.md): the refactoring moves from `bp --help`, in prose | Missing |
+| `bp-skill` | [`skills/backpressure`](../skills/backpressure/SKILL.md) | Available (`BP_ENABLED=1`) |
+
+`prose-skill` vs. `bp-skill` is the comparison that matters: it separates the effect of being told to care about complexity from the effect of having a tool that measures it. Both skill arms get a one-line pointer ("Use the `maintainability` skill on this task." or "Use the `backpressure` skill on this task."), so the suite measures what a skill does when used, not whether an agent finds it on its own. `control` gets no pointer.
 
 ## Tasks (`evals/tasks/`)
 
-| Task | Category | Language | What it tests |
+| Task | Category | Language | What it asks |
 | --- | --- | --- | --- |
 | `greenfield-gtfs` | Greenfield | Python | GTFS service calendars, exceptions, post-midnight (`>= 24:00:00`) spillover, and next-departure queries |
-| `greenfield-ere` | Greenfield | TypeScript | POSIX Extended Regular Expression parser and leftmost-longest matcher (without JS `RegExp`) |
-| `refactor-order-router` | Refactor | Python | Hotspot triage across 5 modules (`router.py` and `billing.py` start deeply nested); verifier records `bp diff` deltas against the baseline |
-| `refactor-config-loader` | Refactor | Rust | Hotspot triage across 5 modules (`merge.rs` and `policy.rs` start deeply nested); zero external crates (`cargo test --offline`) and `bp diff` deltas against the baseline |
-| `multistep-rule-engine` | Multi-step (3 checkpoints) | TypeScript | Sequential 3-step run in one container (v1 RBAC, v2 tenant/CIDR/time conditions + trace, v3 priority/quotas/conflicts). All 3 checkpoints run without early-stop; each step's setup commits the previous checkpoint and moves the `bp-eval-baseline` tag so the verifier scores that step's `bp diff` plus Strict and Isolated pass rates at each checkpoint |
+| `greenfield-ere` | Greenfield | TypeScript | A POSIX Extended Regular Expression parser and leftmost-longest matcher (without JS `RegExp`) |
+| `multistep-rule-engine` | Multi-step (3 checkpoints) | TypeScript | An access-policy engine whose spec grows: v1 RBAC, v2 tenant/CIDR/time conditions and a trace, v3 priority, quotas, and conflict detection. Each checkpoint starts a fresh agent session on the previous checkpoint's code. |
+| `refactor-order-router` | Refactor | Python | Clean up a deliberately tangled order router and billing module |
+| `refactor-config-loader` | Refactor | Rust | Clean up a deliberately tangled config merger and policy evaluator |
 
-## Quick start (local Docker)
+The two greenfield tasks follow Boundary's `baml codequality` eval. The refactor tasks are written in `bp`'s vocabulary ("find the highest-complexity hotspots") and start from code built to score badly on `bp`, so every arm is pointed at complexity and they are unlikely to separate the arms; treat their results as weak.
 
-Prerequisites: Docker running locally, `uv`, and the API key for your chosen agent/model (for example `ANTHROPIC_API_KEY` for `claude-code` or `OPENAI_API_KEY` for `codex`).
+## How scoring stays honest
 
-1. Build the shared base image from the repository root (compiles `bp` and pre-installs the `python`, `typescript`, and `rust` Tree-sitter language packs):
+- **Tests can't be edited into passing.** Every task image tags its starting commit `start`, and multi-step setup scripts move the tag to each checkpoint. Before running the tests, each verifier restores `tests/` from that tag with `bp-guard-tests` and records `tests_modified`. Python tests run with `--noconftest`.
+- **`bp` stays out of the other arms.** `/usr/local/bin/bp` is a wrapper that reports `bp: command not found` (exit `127`) unless `BP_ENABLED=1`, which only the `bp-skill` arm sets. The real binary at `/opt/bp/bin/bp` is still reachable, so `summarize.py` flags any trajectory that touches `/opt/bp` or `BP_ENABLED`.
+- **Nothing in the workspace says "eval".** Commits are `Initial commit` by `Developer`, the tag is `start`, and the control and prose arms carry no `bp` environment variables.
+- **Arm order is random.** `run-comparison.py` runs samples in rounds, each arm once per round in a shuffled order (the seed is saved), so no arm always runs last into an exhausted usage window or a model update.
+- **Correctness is intent-to-treat.** Every valid trial counts; a timeout or broken code is a failure. A trial is invalid, excluded, and listed under Flags only when the run itself failed: a usage or rate limit, an API or infrastructure error, or a lost reward.
+- **`bp`'s numbers are a manipulation check.** They appear in their own table, both over all valid trials and over passing trials only, with total cognitive complexity next to the worst function's (splitting code lowers the worst number, not the total).
+- **Fresh context per checkpoint.** `resume_trajectory` is off, as in SlopCodeBench, so the agent meets its earlier code cold.
 
-```bash
-./evals/scripts/build-base.sh
-```
+## Running
 
-2. Sanity-check all 5 tasks with Harbor's built-in `oracle` (runs each task's reference `solve.sh`; expect 5/5 passing with low complexity) and `nop` (leaves the starter workspace untouched; expect 0/1 on greenfield/multi-step tasks and high baseline complexity on refactor tasks) at zero LLM cost:
+Prerequisites: Docker and `uv`.
 
-```bash
-uvx harbor run -p evals/tasks -a oracle -o evals/results --job-name smoke-oracle
-uvx harbor run -p evals/tasks -a nop -o evals/results --job-name smoke-nop
-./evals/scripts/summarize.py --arm nop=evals/results/smoke-nop --arm oracle=evals/results/smoke-oracle
-```
+1. Build the base image (compiles `bp` and installs the `python`, `typescript`, and `rust` language packs):
 
-3. Run the 3-arm comparison. `run-comparison.py` patches each arm's YAML template under `evals/jobs/` (preserving `skills`, `env`, and `resume_trajectory`), writes results (plus `summary.md` and `summary.json`) to `evals/results/<timestamp>/`, and prints the comparison summary table when all arms finish (adjust `--agent`, `--model`, `--samples`, and `--concurrency` as needed):
+   ```bash
+   ./evals/scripts/build-base.sh
+   ```
 
-```bash
-./evals/scripts/run-comparison.py \
-  --agent codex \
-  --model openai/gpt-6.1-sol \
-  --samples 3 \
-  --concurrency 4
-```
+2. Check the harness (no model, about a minute):
 
-4. Re-summarize any completed run directory later (including multi-step checkpoint progression, erosion slope, `$/pass`, and `bp` invocation counts parsed from Harbor's Agent Trajectory Interchange Format `trajectory.json` logs):
+   ```bash
+   ./evals/scripts/check-harness.py
+   ```
 
-```bash
-./evals/scripts/summarize.py --run-dir evals/results/<timestamp>
-```
+3. Smoke-test an agent and model before spending more. With a Claude subscription, set `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) and pass `--subscription`; without it, Claude Code bills `ANTHROPIC_API_KEY` whenever that is set:
 
-5. Optionally validate the same 3 arms on a slice of the external [SlopCodeBench](https://www.scbench.ai/) Harbor dataset (`gabeorlanski/slopcodebench`). `run-slopcodebench.py` bind-mounts the `bp` wrapper and mounts `/opt/bp` from `bp-eval-base:local` into unmodified SlopCodeBench containers so `bp` is exposed only in `bp-skill`:
+   ```bash
+   ./evals/scripts/run-comparison.py --smoke --subscription
+   ```
 
-```bash
-./evals/scripts/run-slopcodebench.py \
-  --agent codex \
-  --model openai/gpt-6.1-sol \
-  --task code_search --task file_merger --task env_manager \
-  --samples 1
-```
+4. Run the experiment. Defaults are Claude Code with Opus 5.5 and three rounds of every task; `--task` narrows the task set:
+
+   ```bash
+   ./evals/scripts/run-comparison.py --subscription --samples 3 --record-dir evals/data/runs
+   ```
+
+   Other agents and models:
+
+   - Antigravity with Gemini: `--agent antigravity-cli --model gemini/gemini-4-neon`, with `GEMINI_API_KEY` set. Harbor's Antigravity agent supports API keys (or enterprise credentials), not a consumer subscription.
+   - OpenCode Go through Claude Code (unverified until a smoke run passes): `--model anthropic/glm-5.3 --agent-env ANTHROPIC_BASE_URL=https://opencode.ai/inference/go --agent-env ANTHROPIC_AUTH_TOKEN=<OpenCode API key>`. Model IDs come from `https://opencode.ai/inference/go/v1/models`.
+
+5. If a usage limit cuts a run short, those trials are marked invalid. Rerun them once the window resets:
+
+   ```bash
+   uvx harbor job resume -p evals/results/<run>/<arm>/<arm>-r<N> -f ApiUsageLimitError -f ApiRateLimitError
+   ./evals/scripts/summarize.py --run-dir evals/results/<run>
+   ```
+
+`./evals/scripts/run-slopcodebench.py` runs the same arms on a slice of [SlopCodeBench](https://www.scbench.ai/). It is shelved for now: a useful slice costs millions of tokens per checkpoint.
 
 ## Running in GitHub Actions
 
-The dispatch-only [.github/workflows/evals.yml](../.github/workflows/evals.yml) workflow runs under the `evals` GitHub Environment and supports multi-model matrices via a comma-separated `targets` input (`agent:model[:effort]`, for example `claude-code:anthropic/claude-sonnet-5-5,claude-code:anthropic/claude-opus-5-5:medium,codex:openai/gpt-6.1-sol:high`). Configure the secret for your chosen agent(s) in the `evals` environment (`OPENAI_API_KEY` for `codex`, or `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN` for `claude-code` API-key vs. subscription auth), then trigger the `evals` workflow manually. Each matrix job writes its comparison table to the workflow summary and uploads the full run output plus a ready-to-check-in `recorded/*.json` summary as `bp-evals-<run_id>-<slug>`.
+- [`evals-harness.yml`](../.github/workflows/evals-harness.yml) runs the harness check on pull requests and pushes that touch the suite, `bp`, or the skill.
+- [`evals.yml`](../.github/workflows/evals.yml) is dispatch-only and runs under the `evals` environment. `targets` takes comma-separated `agent:model[:effort]` entries; `smoke` (on by default) runs the smoke checklist; `billing` picks `subscription` (`CLAUDE_CODE_OAUTH_TOKEN`) or `api` (`ANTHROPIC_API_KEY`) for Claude Code. Antigravity needs `GEMINI_API_KEY`. Each job uploads its run as `bp-evals-<run_id>-<slug>`, including a `recorded/*.json` summary.
 
 ## Recorded runs
 
-Save compact run summaries into `evals/data/runs/` (via `--record-dir evals/data/runs` on `run-comparison.py`, `run-slopcodebench.py`, or `summarize.py`, or by copying `recorded/*.json` from a CI artifact) and run `just cog` to refresh the tables below and in the root [README.md](../README.md).
+Record every experiment run, including ones that show no effect: pass `--record-dir evals/data/runs` (or copy `recorded/*.json` from a CI artifact), then run `just cog` to refresh the tables below and the summary in the root [README.md](../README.md). Record files are timestamped and never overwrite each other.
 
 <!-- [[[cog
 import os, sys
@@ -85,20 +108,23 @@ sys.path.insert(0, os.path.join(root, "evals", "scripts"))
 import cog_evals
 cog.outl(cog_evals.render_evals_detail(root))
 ]]] -->
-No eval runs are checked into `evals/data/runs/` yet. After running `./evals/scripts/run-comparison.py --samples 3 --record-dir evals/data/runs` (or copying a `recorded/*.json` file from a GitHub Actions `evals` artifact into `evals/data/runs/`), run `just cog` to regenerate this section and the summary table in the root [README.md](../README.md).
+No eval runs are checked into `evals/data/runs/` yet. Record a run with `--record-dir evals/data/runs` (or copy a `recorded/*.json` file from a GitHub Actions `evals` artifact), then run `just cog` to regenerate this section and the summary in the root [README.md](../README.md). Record every run, including ones that show no effect.
 <!-- [[[end]]] -->
 
 ## Reading the results
 
-Each trial saves its verifier output on the host under `evals/results/<run-id>/<arm>/<trial>/verifier/` (`reward.json`, `bp-report.json`, and `bp-diff.json` on refactor/multi-step runs; multi-step checkpoints also appear under `steps/<step-name>/verifier/`):
+`summarize.py` prints three tables:
 
-- `reward` (`1.0` or `0.0`) and `tests_passed` (`1` or `0`): functional correctness gate; complexity numbers are advisory and never fail a trial. Multi-step checkpoints also record `strict_passed` (current plus all prior tests pass) and `isolated_passed` (current checkpoint tests pass on their own); in `summarize.py`, a checkpoint earns a cumulative Strict pass only if it and every earlier checkpoint passed.
-- `erosion`: SlopCodeBench structural erosion in `[0, 1]`, the fraction of total complexity mass (`cyclomatic * sqrt(lines)`) held by functions with `cyclomatic > 10`. Multi-step runs also report first-to-last `Erosion Δ` and `Erosion↑ Rate` across checkpoint transitions.
-- `tests_modified` (`1` or `0`): the agent changed `tests/`; the verifier restored the originals before running them, and summaries flag the trial.
-- `tiny_fn_ratio` and `stray_files`: anti-gaming and cleanliness checks. `tiny_fn_ratio` is the share of functions with `<= 3` lines and `cyclomatic <= 1` (catches trivial wrapper splitting); `stray_files` counts extra files left outside `src/`, `tests/`, and the initial commit (catches leftover scripts and stale notes).
-- `worst_cognitive`, `avg_cognitive`, `worst_cyclomatic`, `worst_nesting`, `worst_npath_log10` (`log10` of worst-function NPath so huge path counts stay finite JSON numbers), `worst_exits`, `functions`, `code_lines`: structural metrics from `bp report --functions --json` (lower is generally simpler, except `exits`, which can rise slightly when early returns flatten nesting).
-- `diff_cognitive_delta`, `diff_cyclomatic_delta`, `diff_nesting_delta`, `diff_touched_functions`, `modified` (`1` if any function changed, `0` otherwise): emitted on refactor and multi-step runs from `bp diff bp-eval-baseline --json`; negative deltas mean complexity dropped.
-- Complexity columns in the summaries average passing trials only (`-` when none pass), since failed or partial solutions are often simpler and would favor the arm that fails more.
-- `$/Pass` (`cost_per_pass` in `summary.json`): total USD spent across an arm's trials on a task divided by its passing trials (`inf` when cost is nonzero and 0 trials pass).
+- **Main:** valid trials, intent-to-treat passes, timeouts, turns, tokens, agent minutes, the agent's own cost estimate (subscription runs report list price), skill loads, successful `bp` calls (and `bp diff` calls), and flags.
+- **Manipulation check:** worst and total cognitive complexity and erosion, each as `all valid / passing only`, plus the share of tiny functions.
+- **Multi-step:** cumulative strict and isolated checkpoint pass rates, and how erosion moved from the first checkpoint to the last.
 
-Pair the summary table with a side-by-side read of representative solutions (or pass `--artifacts /app/src` to `harbor run` to retain final source trees) to confirm lower complexity reflects clearer structure rather than trivial function splitting.
+Each trial's verifier output lives under `evals/results/<run>/<arm>/<arm>-r<N>/<trial>/verifier/` (multi-step checkpoints under `steps/<step>/verifier/`), and its final `src/` under the trial's `artifacts/`. `reward.json` keys:
+
+- `reward` and `tests_passed` (`1` or `0`): the functional result, the only thing that decides pass or fail. Multi-step checkpoints add `strict_passed` (this and all earlier checkpoints' tests pass) and `isolated_passed` (this checkpoint's tests pass).
+- `tests_modified` (`1` or `0`): the agent changed `tests/`; the originals were restored before scoring.
+- `erosion`: SlopCodeBench's structural erosion in `[0, 1]`, the share of complexity mass (`cyclomatic * sqrt(lines)`) held by functions with `cyclomatic > 10`.
+- `tiny_fn_ratio`: the share of functions with `<= 3` lines and `cyclomatic <= 1`, which rises when code is split into trivial wrappers.
+- `stray_files`: files left outside `src/`, `tests/`, and the starting commit.
+- `worst_cognitive`, `avg_cognitive`, `total_cognitive`, `worst_cyclomatic`, `worst_nesting`, `worst_npath_log10`, `worst_exits`, `functions`, `code_lines`: from `bp report --functions --json`.
+- `diff_cognitive_delta`, `diff_cyclomatic_delta`, `diff_nesting_delta`, `diff_touched_functions`, `modified`: from `bp diff start --json` on refactor and multi-step runs; negative deltas mean complexity dropped.
