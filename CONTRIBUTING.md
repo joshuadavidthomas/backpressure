@@ -53,3 +53,15 @@ You can also point `.bp.toml` directly at a prebuilt `.dylib`/`.so` and `.scm` f
 1. Add `langs/<name>/pack.toml` (pinned to a tag or full commit SHA with committed `src/parser.c`) and `langs/<name>/<name>.scm`.
 2. Update the table in `README.md`. The binary builds its catalog from every `langs/*/pack.toml`, so there is no separate index to edit; set `display` under `[pack]` if no language's slug matches the pack name.
 3. Run `just check` (which compiles, ABI-checks, query-validates, and property-fuzzes every pack under `langs/`) and verify `bp report --functions` on representative sample code for the language.
+
+## Cutting a Release
+
+Pushing a `vX.Y.Z` or `vX.Y.Z-rcN` tag runs `.github/workflows/release.yml`. It reruns lint and tests on the tag, builds and attests binaries for six targets, smoke-tests the draft release, publishes the crate to crates.io, and then makes the GitHub release public. The release notes come from `CHANGELOG.md`. `tools/release.sh check` refuses a tag whose versions or changelog aren't ready, before anything is built.
+
+1. Open a PR titled `chore: release vX.Y.Z` (or `vX.Y.Z-rcN`) that sets `version` in `Cargo.toml` and refreshes `Cargo.lock` (`cargo update -p backpressure`), and merge it.
+   - **Stable:** also move the `## [Unreleased]` entries under a new `## [X.Y.Z] - YYYY-MM-DD` heading, leave `## [Unreleased]` empty, and set the link definitions at the bottom to `[unreleased]: https://github.com/joshuadavidthomas/backpressure/compare/vX.Y.Z...HEAD` and `[X.Y.Z]: https://github.com/joshuadavidthomas/backpressure/releases/tag/vX.Y.Z`.
+   - **Release candidate:** leave `CHANGELOG.md` alone; the rc's notes are the current `## [Unreleased]` section. An rc becomes a GitHub pre-release; `cargo install backpressure` never picks it unless asked.
+2. Tag the merge commit on `main` with an annotated tag, `git tag -a vX.Y.Z -m vX.Y.Z`, and push it with `git push origin vX.Y.Z`.
+3. Watch the `release` workflow. A failure before the crates.io step changes nothing public: delete the tag (and the draft release, if one was created), fix the problem, and tag again.
+
+`tools/release.sh notes vX.Y.Z` prints the notes a tag will get, so you can check them before tagging.

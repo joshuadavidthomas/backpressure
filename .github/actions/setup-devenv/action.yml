@@ -7,7 +7,10 @@ runs:
     - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
 
     # The Nix store holds devenv's toolchains and tools; without this each job downloads them again.
+    # A release (a tag) restores no cache, so nothing cached can reach it; release.yml also sets
+    # `cache-mode: none`, which GitHub enforces for the workflows it calls.
     - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
+      if: github.ref_type != 'tag'
       with:
         primary-key: devenv-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('devenv.nix', 'devenv.yaml', 'devenv.lock', 'rust-toolchain.toml') }}
         restore-prefixes-first-match: devenv-${{ runner.os }}-${{ runner.arch }}-

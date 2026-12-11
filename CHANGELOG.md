@@ -36,6 +36,7 @@ Initial release! 🎉
 - Added 24 official language packs: Bash, BAML, C, C++, C#, Dart, Elixir, Exact, Go, Haskell, Java, JavaScript, Julia, Kotlin, Lua, OCaml, PHP, Python, Ruby, Rust, Scala, Swift, TypeScript, and Zig.
 - Added `.bp.toml` and user-level config for excluding paths, tuning duplicate detection, and defining languages without a pack.
 - Added a companion agent skill, installed with `bp skill install`.
+- Added prebuilt binaries for Linux, macOS, and Windows on x86_64 and arm64, on GitHub Releases with build attestations, and the `backpressure` crate on crates.io.
 
 ### New Contributors
 

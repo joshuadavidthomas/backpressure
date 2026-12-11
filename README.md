@@ -89,15 +89,25 @@ More detail: --dirs, --files, --functions, --metric <METRIC>, --duplicates [PATH
 
 ## Installation
 
-The agent prompt above follows [SETUP.md](SETUP.md) to build `bp` from source (using Rust, `git`, and a C compiler), install the language packs your repository uses, install the companion agent skill so coding agents know `bp` exists, and offer to add a reminder line to your `AGENTS.md` or `CLAUDE.md`, then shows the five most complex functions in your codebase. [SETUP.md](SETUP.md) also lists every file setup touches and how to undo it.
+The agent prompt above follows [SETUP.md](SETUP.md) to install `bp`, install the language packs your repository uses, install the companion agent skill so coding agents know `bp` exists, and offer to add a reminder line to your `AGENTS.md` or `CLAUDE.md`, then shows the five most complex functions in your codebase. [SETUP.md](SETUP.md) also lists every file setup touches and how to undo it.
 
-To install by hand instead:
-
-`bp` builds from source and requires Rust Edition 2024 ([rust-toolchain.toml](rust-toolchain.toml) pins `1.99.1`), plus `git` and a C compiler (`cc`, `clang`, or `gcc`) on `PATH` for `bp lang add`.
+To install by hand instead, download a prebuilt binary from [GitHub Releases](https://github.com/joshuadavidthomas/backpressure/releases/latest) for Linux, macOS, or Windows, on x86_64 or arm64. On Linux or macOS, this puts `bp` in `~/.local/bin`:
 
 ```sh
+mkdir -p ~/.local/bin
+curl -fsSL "https://github.com/joshuadavidthomas/backpressure/releases/latest/download/bp_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz" | tar -xz -C ~/.local/bin bp
+```
+
+On Windows, download `bp_windows_amd64.zip` (or `bp_windows_arm64.zip`) from the release and put `bp.exe` in a directory on `PATH`. On macOS, an archive downloaded in a browser is quarantined; run `xattr -d com.apple.quarantine bp` on the extracted binary.
+
+Or build it with Rust ([rust-toolchain.toml](rust-toolchain.toml) pins `1.99.1`), from crates.io or from the latest source:
+
+```sh
+cargo install backpressure
 cargo install --git https://github.com/joshuadavidthomas/backpressure
 ```
+
+However you install it, `bp lang add` needs `git` and a C compiler (`cc`, `clang`, or `gcc`) on `PATH`: it compiles each language's grammar.
 
 `bp` ships with no bundled grammars; languages are installed separately as [language packs](#language-packs). Install the packs for the languages you work in:
 

@@ -4,15 +4,18 @@ These steps are for a coding agent installing `bp` for its user. Run them from t
 
 ## 1. Install `bp`
 
-`bp` builds from source. It needs Rust 1.99.1 or newer, `git`, and a C compiler (`cc`, `clang`, or `gcc`) on `PATH`.
+Install the prebuilt binary for this machine. On Linux or macOS:
 
 ```sh
-cargo install --git https://github.com/joshuadavidthomas/backpressure
+mkdir -p ~/.local/bin
+curl -fsSL "https://github.com/joshuadavidthomas/backpressure/releases/latest/download/bp_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz" | tar -xz -C ~/.local/bin bp
 ```
 
-- If `cargo` is missing, ask the user before installing Rust with [rustup](https://rustup.rs), since it changes their system.
-- If the build fails with an error about the Rust version, run `rustup update stable` and build again.
-- The build takes a few minutes. It installs `bp` to `~/.cargo/bin`; if `bp` is not found afterwards, that directory is missing from `PATH`.
+On Windows, download `bp_windows_amd64.zip` (or `bp_windows_arm64.zip` on ARM) from https://github.com/joshuadavidthomas/backpressure/releases/latest and extract `bp.exe` into a directory on `PATH`.
+
+- If `bp` is not found afterwards, the directory is missing from `PATH`. Tell the user, and use the full path for the rest of setup.
+- If there is no prebuilt binary for this machine, build `bp` with `cargo install backpressure` instead. It needs Rust 1.99.1 or newer: if `cargo` is missing, ask the user before installing Rust with [rustup](https://rustup.rs), since it changes their system. The build takes a few minutes and installs `bp` to `~/.cargo/bin`.
+- Step 2 also needs `git` and a C compiler (`cc`, `clang`, or `gcc`) on `PATH`.
 
 ## 2. Install language packs for the repository
 
@@ -48,8 +51,8 @@ Unless the user asked for something else, run `bp report --functions --top 5`, r
 
 ## What setup changes
 
+- The `bp` binary in `~/.local/bin` (or wherever step 1 put it). Delete it to remove it; if step 1 built it with `cargo`, run `cargo uninstall backpressure` instead.
 - Rust, if step 1 installed it with the user's approval. Remove it with `rustup self uninstall`.
-- The `bp` binary in `~/.cargo/bin`. Remove it with `cargo uninstall backpressure`.
 - Language packs in `~/.local/share/backpressure/langs` and parser sources in `~/.cache/backpressure`. Delete both directories to remove them. `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `BP_LANGS_DIR`, and `BP_CACHE_DIR` move these directories when set.
 - The `backpressure` skill in `~/.agents/skills` and Claude Code's skills directory. Remove it with `bp skill remove`, before uninstalling `bp`.
 
