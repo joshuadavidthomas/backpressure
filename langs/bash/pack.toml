@@ -1,6 +1,7 @@
 [pack]
 name = "bash"
 version = "0.1.0"
+format = 1
 description = "Bash complexity metrics"
 
 [languages.bash]

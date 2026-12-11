@@ -1,6 +1,7 @@
 [pack]
 name = "typescript"
 version = "0.1.0"
+format = 1
 description = "TypeScript and TSX complexity metrics"
 
 [languages.typescript]

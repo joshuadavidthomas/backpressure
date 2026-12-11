@@ -1,6 +1,7 @@
 [pack]
 name = "julia"
 version = "0.1.0"
+format = 1
 description = "Julia complexity metrics"
 
 [languages.julia]

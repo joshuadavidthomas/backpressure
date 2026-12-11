@@ -8,6 +8,7 @@ use tree_sitter::QueryCursor;
 use tree_sitter::StreamingIterator;
 use tree_sitter::Tree;
 
+use crate::error::Error;
 use crate::lang::CompiledLanguage;
 
 thread_local! {
@@ -26,17 +27,28 @@ pub enum CaptureKind {
 
 impl CaptureKind {
     /// Resolve all capture names of `query` once at language registration time.
-    #[must_use]
-    pub fn table_for_query(query: &Query) -> Vec<Self> {
+    ///
+    /// A capture whose name starts with `_` is a helper (for example one a predicate tests) and
+    /// is ignored; any other name outside the vocabulary is an error, so a query written for a
+    /// newer capture vocabulary fails loudly instead of silently skewing metrics.
+    pub fn table_for_query(query: &Query, language: &str) -> Result<Vec<Self>, Error> {
         query
             .capture_names()
             .iter()
-            .map(|&name| Self::from_name(name))
+            .map(|&name| {
+                if name.starts_with('_') {
+                    return Ok(Self::Ignored);
+                }
+                Self::from_name(name).ok_or_else(|| Error::UnknownCapture {
+                    language: language.to_owned(),
+                    capture: name.to_owned(),
+                })
+            })
             .collect()
     }
 
-    fn from_name(name: &str) -> Self {
-        match name {
+    fn from_name(name: &str) -> Option<Self> {
+        let kind = match name {
             "function" => Self::Function,
             "function.name" => Self::FunctionName,
             "lambda" => Self::Role(ControlRole::Lambda),
@@ -54,8 +66,9 @@ impl CaptureKind {
             "exit" => Self::Role(ControlRole::Exit),
             "jump.labeled" => Self::Role(ControlRole::LabeledJump),
             "comment" => Self::Comment,
-            _ => Self::Ignored,
-        }
+            _ => return None,
+        };
+        Some(kind)
     }
 }
 

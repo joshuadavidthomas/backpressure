@@ -158,7 +158,7 @@ impl CompiledLanguage {
                 language: display_name.to_owned(),
                 source: err,
             })?;
-        let capture_kinds = CaptureKind::table_for_query(&query);
+        let capture_kinds = CaptureKind::table_for_query(&query, display_name)?;
 
         Ok(Self {
             query,

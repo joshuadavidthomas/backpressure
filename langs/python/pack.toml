@@ -1,6 +1,7 @@
 [pack]
 name = "python"
 version = "0.1.0"
+format = 1
 description = "Python complexity metrics"
 
 [languages.python]

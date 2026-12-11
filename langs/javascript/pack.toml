@@ -1,6 +1,7 @@
 [pack]
 name = "javascript"
 version = "0.1.0"
+format = 1
 description = "JavaScript and JSX complexity metrics"
 
 [languages.javascript]

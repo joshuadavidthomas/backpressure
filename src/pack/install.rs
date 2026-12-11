@@ -34,6 +34,7 @@ use crate::pack::PackGrammarSource;
 use crate::pack::PackManifest;
 use crate::pack::PackName;
 use crate::pack::PackSource;
+use crate::pack::SUPPORTED_PACK_FORMAT;
 use crate::pack::cache_dir;
 use crate::pack::git::GIT_CACHE_BUCKET;
 use crate::pack::git::canonicalize_repo_url;
@@ -45,6 +46,7 @@ use crate::pack::git::sparse_fetch_pack;
 use crate::pack::host_target;
 use crate::pack::list_installed_packs;
 use crate::pack::shared_lib_filename;
+use crate::query::CaptureKind;
 
 /// Whether to skip reinstalling packs whose receipt matches the target manifest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -305,6 +307,8 @@ pub fn init_pack(target_dir: &Utf8Path, name: &PackName) -> Result<Utf8PathBuf, 
         r#"[pack]
 name = "{normalized}"
 version = "0.1.0"
+# Pack format this manifest and its query are written for; bp refuses formats it doesn't know.
+format = {format}
 description = "{normalized} complexity metrics"
 
 [languages.{normalized}]
@@ -323,6 +327,7 @@ rev = "main"
 path = "src"
 "#,
         display = capitalize(normalized),
+        format = SUPPORTED_PACK_FORMAT,
     );
 
     let query_body = format!(
@@ -334,6 +339,7 @@ path = "src"
 ;   @branch.ternary, @branch.catch
 ;   @loop, @logical.and, @logical.or
 ;   @exit, @jump.labeled, @comment
+; Any other capture name is an error unless it starts with `_` (a helper for predicates).
 
 ; Example:
 ; (function_item name: (identifier) @function.name) @function
@@ -398,6 +404,13 @@ fn installed_matches_manifest(
         return false;
     }
     if receipt.pack_version() != manifest.metadata().version() {
+        return false;
+    }
+    // Any manifest edit (a new `format`, extensions, aliases) reinstalls, even without a
+    // version bump, so the installed copy never lags the one it was installed from.
+    let installed_manifest = std::fs::read(dest.join(PACK_MANIFEST_FILE));
+    let source_manifest = std::fs::read(source_dir.join(PACK_MANIFEST_FILE));
+    if !matches!((installed_manifest, source_manifest), (Ok(a), Ok(b)) if a == b) {
         return false;
     }
     if receipt.languages().len() != manifest.languages().len() {
@@ -642,10 +655,12 @@ fn validate_installed_language(
     })?;
     let grammar = load_grammar(display_name, lib_path, symbol)?;
     let abi = grammar.language().abi_version();
-    Query::new(grammar.language(), &query_source).map_err(|err| Error::InvalidQuery {
-        language: display_name.to_owned(),
-        source: err,
-    })?;
+    let query =
+        Query::new(grammar.language(), &query_source).map_err(|err| Error::InvalidQuery {
+            language: display_name.to_owned(),
+            source: err,
+        })?;
+    CaptureKind::table_for_query(&query, display_name)?;
     Ok(abi)
 }
 

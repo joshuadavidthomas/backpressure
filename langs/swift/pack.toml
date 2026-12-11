@@ -1,6 +1,7 @@
 [pack]
 name = "swift"
 version = "0.1.0"
+format = 1
 description = "Swift complexity metrics"
 
 [languages.swift]

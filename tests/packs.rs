@@ -17,10 +17,12 @@ use backpressure::pack::PackEntryStatus;
 use backpressure::pack::PackManifest;
 use backpressure::pack::PackName;
 use backpressure::pack::PackSource;
+use backpressure::pack::SUPPORTED_PACK_FORMAT;
 use backpressure::pack::git::GIT_CACHE_BUCKET;
 use backpressure::pack::git::canonicalize_repo_url;
 use backpressure::pack::inspect_installed_packs;
 use backpressure::pack::install::CacheMaintenance;
+use backpressure::pack::install::InstallAction;
 use backpressure::pack::install::ReinstallMode;
 use backpressure::pack::install::init_pack;
 use backpressure::pack::install::install_pack;
@@ -383,7 +385,7 @@ fn write_prebuilt_lua_pack(dir: &Utf8Path, name: &str, version: &str, library: &
     std::fs::write(
         dir.join(PACK_MANIFEST_FILE),
         format!(
-            "[pack]\nname = \"{name}\"\nversion = \"{version}\"\n\n\
+            "[pack]\nname = \"{name}\"\nversion = \"{version}\"\nformat = 1\n\n\
              [languages.lua]\nname = \"Lua\"\nextensions = [\"lua\"]\nquery = \"lua.scm\"\n\
              grammar = '{library}'\n"
         ),
@@ -516,4 +518,123 @@ fn rm_rf_clears_readonly_files_without_following_symlinks() {
     rm_rf(&victim).expect("rm_rf should succeed on readonly files");
     assert!(!victim.exists());
     assert!(outside.is_file());
+}
+
+/// Write a minimal one-language manifest whose `[pack]` table carries `format_line`.
+#[expect(clippy::expect_used, reason = "Integration test helper")]
+fn write_manifest_with_format(dir: &Utf8Path, format_line: &str) -> Utf8PathBuf {
+    std::fs::create_dir_all(dir).expect("create pack dir");
+    let path = dir.join(PACK_MANIFEST_FILE);
+    std::fs::write(
+        &path,
+        format!(
+            "[pack]\nname = \"demo\"\nversion = \"0.1.0\"\n{format_line}\n\n\
+             [languages.demo]\nextensions = [\"demo\"]\nquery = \"demo.scm\"\n\
+             grammar = \"lib/demo.so\"\n"
+        ),
+    )
+    .expect("write pack.toml");
+    path
+}
+
+#[test]
+fn pack_format_is_required_and_bounded_by_what_bp_supports() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+
+    let current = write_manifest_with_format(
+        &root.join("current"),
+        &format!("format = {SUPPORTED_PACK_FORMAT}"),
+    );
+    let manifest = PackManifest::load(&current).expect("supported format loads");
+    assert_eq!(manifest.metadata().format(), SUPPORTED_PACK_FORMAT);
+
+    let missing = write_manifest_with_format(&root.join("missing"), "");
+    let err = PackManifest::load(&missing).expect_err("format is required");
+    assert!(err.to_string().contains("format"), "{err}");
+
+    let zero = write_manifest_with_format(&root.join("zero"), "format = 0");
+    let err = PackManifest::load(&zero).expect_err("format 0 is invalid");
+    assert!(matches!(err, Error::InvalidPackManifest { .. }), "{err}");
+
+    let newer = SUPPORTED_PACK_FORMAT + 1;
+    let future = write_manifest_with_format(&root.join("future"), &format!("format = {newer}"));
+    let err = PackManifest::load(&future).expect_err("a newer format must fail cleanly");
+    assert!(
+        matches!(err, Error::UnsupportedPackFormat { found, .. } if found == newer),
+        "{err}"
+    );
+    assert!(err.to_string().contains("upgrade bp"), "{err}");
+}
+
+#[test]
+fn every_official_pack_declares_the_supported_format() {
+    let langs = Utf8Path::new(env!("CARGO_MANIFEST_DIR")).join("langs");
+    for pack in Catalog::embedded().packs() {
+        let manifest = PackManifest::load(&langs.join(pack.name()).join(PACK_MANIFEST_FILE))
+            .expect("official manifest loads");
+        assert_eq!(
+            manifest.metadata().format(),
+            SUPPORTED_PACK_FORMAT,
+            "{}",
+            pack.name()
+        );
+    }
+}
+
+#[test]
+fn unknown_capture_names_fail_install_but_underscore_helpers_are_allowed() {
+    let library = compiled_lua_library();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+    let packs = root.join("packs");
+
+    let helper = root.join("helper");
+    write_prebuilt_lua_pack(&helper, "lua", "0.1.0", &library);
+    let mut query = std::fs::read_to_string(helper.join("lua.scm")).expect("read query");
+    query.push_str("\n(identifier) @_helper\n");
+    std::fs::write(helper.join("lua.scm"), &query).expect("write query");
+    install_pack(&packs, PackSource::Path(helper)).expect("`_` helper captures are allowed");
+
+    let unknown = root.join("unknown");
+    write_prebuilt_lua_pack(&unknown, "lua", "0.2.0", &library);
+    query.push_str("(identifier) @branch.guard\n");
+    std::fs::write(unknown.join("lua.scm"), &query).expect("write query");
+    let err = install_pack(&packs, PackSource::Path(unknown)).expect_err("unknown capture");
+    assert!(
+        matches!(&err, Error::UnknownCapture { capture, .. } if capture == "branch.guard"),
+        "{err}"
+    );
+    assert!(err.to_string().contains("`@branch.guard`"), "{err}");
+
+    // The failed install left the earlier one in place.
+    let installed = list_installed_packs(&packs).expect("list packs");
+    assert_eq!(installed[0].version(), "0.1.0");
+}
+
+#[test]
+fn a_manifest_edit_reinstalls_even_without_a_version_bump() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+    let packs = root.join("packs");
+    let source = root.join("lua");
+    let repo_lua = Utf8Path::new(env!("CARGO_MANIFEST_DIR")).join("langs/lua");
+    std::fs::create_dir_all(&source).expect("create pack dir");
+    for file in [PACK_MANIFEST_FILE, "lua.scm"] {
+        std::fs::copy(repo_lua.join(file), source.join(file)).expect("copy pack file");
+    }
+
+    let first = install_pack(&packs, PackSource::Path(source.clone())).expect("install");
+    assert_eq!(first.action(), InstallAction::Installed);
+    let again = install_pack(&packs, PackSource::Path(source.clone())).expect("reinstall check");
+    assert_eq!(again.action(), InstallAction::AlreadyUpToDate);
+
+    let manifest = std::fs::read_to_string(source.join(PACK_MANIFEST_FILE)).expect("read");
+    std::fs::write(
+        source.join(PACK_MANIFEST_FILE),
+        format!("{manifest}\n# edited without a version bump\n"),
+    )
+    .expect("edit manifest");
+    let edited = install_pack(&packs, PackSource::Path(source)).expect("install edited");
+    assert_eq!(edited.action(), InstallAction::Installed);
 }

@@ -1,6 +1,7 @@
 [pack]
 name = "elixir"
 version = "0.1.0"
+format = 1
 description = "Elixir complexity metrics"
 
 [languages.elixir]

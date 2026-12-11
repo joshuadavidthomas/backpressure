@@ -2,6 +2,7 @@
 name = "exact"
 display = "Exact"
 version = "0.1.0"
+format = 1
 description = "Exact (.contract and .forma) complexity metrics"
 
 [languages.contract]

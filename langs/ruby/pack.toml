@@ -1,6 +1,7 @@
 [pack]
 name = "ruby"
 version = "0.1.0"
+format = 1
 description = "Ruby complexity metrics"
 
 [languages.ruby]
