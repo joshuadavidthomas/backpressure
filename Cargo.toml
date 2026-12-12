@@ -1,6 +1,6 @@
 [package]
 name = "backpressure"
-version = "0.1.0"
+version = "0.1.0-rc1"
 edition = "2024"
 description = "Anti-slop code quality backpressure for coding agents across any language"
 license = "MIT"
