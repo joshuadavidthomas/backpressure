@@ -30,8 +30,9 @@
 - [ ] Strictly opt-in baseline / ratchet mode (`--baseline`) if teams want regression tracking in CI while keeping `bp report` and `bp diff` advisory (exit `0`).
 
 ### Packaging & `v0.1.0` Release
-- [ ] Cross-platform standalone binary builds (`linux x86_64/aarch64`, `macos x86_64/aarch64`, `windows x86_64`) with SHA256 checksums and GitHub attestations.
-- [ ] Automated release workflow (`build.yml` + `release.yml`), `CHANGELOG.md`, and distribution channels (GitHub Releases, crates.io, Homebrew / Nix package).
+- [x] Cross-platform standalone binaries (Linux, macOS, and Windows on x86_64 and aarch64) with GitHub attestations.
+- [x] Automated release workflow (`build.yml` + `release.yml`) publishing to GitHub Releases and crates.io, with release notes from `CHANGELOG.md`.
+- [ ] Homebrew / Nix package.
 
 ## Deferred
 - [ ] Publish prebuilt per-target Tree-sitter shared libraries with checksum verification so `bp lang add` works without a local C compiler (`cc`) — deferred until there is clear demand for `cc`-free installs; local `cc` compilation with the `git-v0` cache avoids maintaining a cross-platform native grammar distribution pipeline.

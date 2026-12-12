@@ -1,0 +1,150 @@
+name: release
+
+# Pushing a vX.Y.Z or vX.Y.Z-rcN tag releases it. The tag is annotated and on main, and
+# Cargo.toml, Cargo.lock and CHANGELOG.md are ready for it (tools/release.sh check). This reruns
+# lint and test on the tag, builds and attests the six archives, smoke-tests the draft release,
+# publishes the crate, and only then makes the GitHub release public, its notes taken from
+# CHANGELOG.md. A failure before the last two steps changes nothing public: delete the tag, fix,
+# and tag again.
+on:
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions: {}
+
+# No Actions cache anywhere in a release, including the lint, test and build workflows it calls
+# (a called workflow gets no more cache access than this): nothing a cache holds can reach a
+# release. Lint and test run cold; devenv's tools still come from its binary cache.
+cache-mode: none
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the tag, versions, and CHANGELOG.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: tools/release.sh check "$TAG"
+
+  lint:
+    needs: preflight
+    permissions:
+      contents: read
+    uses: $/.github/workflows/lint.yml
+
+  test:
+    needs: preflight
+    permissions:
+      contents: read
+    uses: $/.github/workflows/test.yml
+
+  build:
+    needs: [lint, test]
+    permissions:
+      attestations: write
+      contents: read
+      id-token: write
+    uses: $/.github/workflows/build.yml
+    with:
+      version: ${{ github.ref_name }}
+
+  # The crates.io trusted publisher names this file and the `release` environment, so the
+  # publish has to stay in this job rather than a reusable workflow.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      actions: read # This run's jobs, for the release notes.
+      attestations: read # Verify the archives' provenance in the smoke test.
+      contents: write # Create, upload to, and publish the GitHub release.
+      id-token: write # Exchange for a short-lived crates.io token.
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Outside the checkout, so `cargo publish` sees a clean working tree.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: binary-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/dist
+
+      - name: Create the draft release
+        env:
+          DIST: ${{ runner.temp }}/dist
+        run: tools/release.sh draft "$TAG" "$DIST"/bp_*
+
+      - name: Check GitHub's digests against the built archives
+        env:
+          DIST: ${{ runner.temp }}/dist
+        run: tools/release.sh verify-assets "$TAG" "$DIST"
+
+      - name: Smoke-test the uploaded linux-amd64 archive
+        env:
+          SMOKE: ${{ runner.temp }}/smoke
+        run: |
+          set -euo pipefail
+          tools/release.sh download "$TAG" bp_linux_amd64.tar.gz "$SMOKE"
+          gh attestation verify "$SMOKE/bp_linux_amd64.tar.gz" --repo "$GH_REPO"
+          tar -xzf "$SMOKE/bp_linux_amd64.tar.gz" -C "$SMOKE"
+          bp="$SMOKE/bp"
+
+          actual="$("$bp" --version)"
+          [[ "$actual" == "bp ${TAG#v}" ]] || { echo "expected \`bp ${TAG#v}\`, got \`$actual\`" >&2; exit 1; }
+
+          # Installs the Rust pack from this tag (the binary fetches packs at its own release),
+          # then analyzes this repository's source with it.
+          export BP_LANGS_DIR="$SMOKE/langs" BP_CACHE_DIR="$SMOKE/cache"
+          "$bp" lang add rust
+          "$bp" report src
+
+      - name: Check whether the crate is on crates.io
+        id: crate
+        run: |
+          set -euo pipefail
+          status=$(curl -s -o /dev/null -w '%{http_code}' \
+            -A "backpressure-release ($GITHUB_SERVER_URL/$GITHUB_REPOSITORY)" \
+            https://crates.io/api/v1/crates/backpressure)
+          case $status in
+            200) echo "exists=true" >>"$GITHUB_OUTPUT" ;;
+            404)
+              echo "::notice::backpressure is not on crates.io yet; publish $TAG by hand, then add the trusted publisher (#37)"
+              echo "exists=false" >>"$GITHUB_OUTPUT" ;;
+            *) echo "crates.io answered $status" >&2; exit 1 ;;
+          esac
+
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        if: steps.crate.outputs.exists == 'true'
+        id: auth
+
+      - name: Publish to crates.io
+        if: steps.crate.outputs.exists == 'true'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --locked
+
+      - name: Publish the GitHub release
+        run: tools/release.sh publish "$TAG"
