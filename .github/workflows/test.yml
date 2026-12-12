@@ -34,11 +34,13 @@ jobs:
           persist-credentials: false
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: github.ref_type != 'tag'
         with:
           shared-key: test-${{ matrix.os }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref_type != 'tag'
         with:
           path: ${{ runner.temp }}/bp-cache
           key: bp-git-cache-1-${{ matrix.os }}-${{ hashFiles('langs/*/pack.toml') }}
@@ -46,6 +48,7 @@ jobs:
             bp-git-cache-1-${{ matrix.os }}-
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref_type != 'tag'
         with:
           path: ${{ runner.temp }}/bp-langs
           key: bp-langs-1-${{ matrix.os }}-${{ hashFiles('langs/**', 'Cargo.lock') }}
@@ -69,12 +72,14 @@ jobs:
       - uses: $/.github/actions/setup-devenv
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: github.ref_type != 'tag'
         with:
           shared-key: cog
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # Same keys as the test job, so this restores the packs it compiled.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref_type != 'tag'
         with:
           path: ${{ runner.temp }}/bp-cache
           key: bp-git-cache-1-ubuntu-latest-${{ hashFiles('langs/*/pack.toml') }}
@@ -82,6 +87,7 @@ jobs:
             bp-git-cache-1-ubuntu-latest-
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref_type != 'tag'
         with:
           path: ${{ runner.temp }}/bp-langs
           key: bp-langs-1-ubuntu-latest-${{ hashFiles('langs/**', 'Cargo.lock') }}
