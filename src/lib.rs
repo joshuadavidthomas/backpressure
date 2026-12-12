@@ -12,5 +12,6 @@ pub mod metrics;
 pub mod pack;
 pub mod query;
 pub mod report;
+pub mod selfupdate;
 pub mod skill;
 pub mod walk;

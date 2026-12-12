@@ -21,6 +21,7 @@ Tests and type checkers tell a coding agent whether its code works, so it keeps 
 - **Copy-paste detection.** `bp` finds code blocks repeated across files, ignoring comments and whitespace, and flags duplicates a change introduces, including code copied from files the change did not touch, and can also match copies that only renamed variables or changed literal values.
 - **Any Tree-sitter language.** 24 official [language packs](#language-packs) cover languages from Rust and Python to Swift and Zig, and a pack for a new language is a manifest plus a `.scm` query over its Tree-sitter grammar.
 - **Advice, not a gate.** `bp` exits `0` whenever analysis succeeds. The numbers tell you which functions to read, not what to change.
+- **Updates when you ask.** `bp self update` replaces a prebuilt `bp` with the latest release and brings your language packs along. `bp` never checks for updates on its own.
 - **Built for agents.** `bp --help` carries the triage workflow, metric definitions, and refactoring moves, and a companion skill tells agents to use it.
 
 Here is `bp report` on a sample of open-source code:
@@ -100,12 +101,16 @@ curl -fsSL "https://github.com/joshuadavidthomas/backpressure/releases/latest/do
 
 On Windows, download `bp_windows_amd64.zip` (or `bp_windows_arm64.zip`) from the release and put `bp.exe` in a directory on `PATH`. On macOS, an archive downloaded in a browser is quarantined; run `xattr -d com.apple.quarantine bp` on the extracted binary.
 
+To update a prebuilt binary later, run `bp self update`: it installs the latest release and updates your language packs to match. `bp self check` only reports whether a newer release exists.
+
 Or build it with Rust ([rust-toolchain.toml](rust-toolchain.toml) pins `1.99.1`), from crates.io or from the latest source:
 
 ```sh
 cargo install backpressure
 cargo install --git https://github.com/joshuadavidthomas/backpressure
 ```
+
+A `bp` installed with cargo updates with cargo too: rerun `cargo install backpressure`, then `bp lang update`.
 
 However you install it, `bp lang add` needs `git` and a C compiler (`cc`, `clang`, or `gcc`) on `PATH`: it compiles each language's grammar.
 

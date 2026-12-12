@@ -1,0 +1,1202 @@
+//! `bp self check` and `bp self update`: find the latest stable GitHub release of `bp` and
+//! replace the running executable with it.
+//!
+//! A port of the rules in [go-selfupdate](https://github.com/joshuadavidthomas/go-selfupdate),
+//! so every CLI built that way behaves the same:
+//!
+//! - Only GitHub's latest release counts, and only when its tag is an exact `vX.Y.Z`.
+//! - Only a stable release build can replace itself; a pre-release or development build can
+//!   check but not install.
+//! - The platform's archive (`bp_<os>_<arch>.tar.gz`, or `.zip` on Windows) must match the
+//!   SHA-256 digest GitHub reports for it, and only the `bp` (`bp.exe`) file at the archive's
+//!   root is installed.
+//! - The new executable is staged beside the old one and swapped in by a rename.
+
+use std::ffi::OsStr;
+use std::fmt;
+use std::fs::File;
+use std::io;
+use std::io::Read;
+use std::io::Seek;
+use std::io::Write;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::Deserialize;
+use sha2::Digest;
+use sha2::Sha256;
+use tempfile::NamedTempFile;
+use thiserror::Error;
+use ureq::http::Response;
+
+const REPOSITORY: &str = "joshuadavidthomas/backpressure";
+const GITHUB_API: &str = "https://api.github.com";
+const GITHUB_API_VERSION: &str = "2026-03-10";
+const USER_AGENT: &str = concat!("bp/", env!("CARGO_PKG_VERSION"));
+
+const MAX_METADATA_BYTES: u64 = 2 << 20;
+const MAX_ARCHIVE_BYTES: u64 = 256 << 20;
+const MAX_BINARY_BYTES: u64 = 256 << 20;
+const MAX_EXPANDED_BYTES: u64 = 512 << 20;
+const MAX_ZIP_ENTRIES: usize = 4096;
+const MAX_REDIRECTS: usize = 10;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// A download that receives nothing for this long has stalled.
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Why checking for or installing an update failed.
+#[derive(Debug, Error)]
+pub enum SelfUpdateError {
+    #[error(
+        "self-update supports Linux, macOS, and Windows on x86_64 and arm64, not {os} on {arch}"
+    )]
+    UnsupportedPlatform {
+        os: &'static str,
+        arch: &'static str,
+    },
+
+    #[error("no stable release of bp has been published yet")]
+    NoStableRelease,
+
+    #[error("request to {url} failed: {source}")]
+    Http {
+        url: String,
+        #[source]
+        source: ureq::Error,
+    },
+
+    #[error("request to {url} failed: HTTP {status}")]
+    HttpStatus { url: String, status: u16 },
+
+    #[error("refusing to fetch {url}: {reason}")]
+    UnsafeUrl { url: String, reason: &'static str },
+
+    #[error("too many redirects downloading {url}")]
+    // ast-grep-ignore: rust-no-string-error-variant — the URL GitHub's release metadata gave
+    TooManyRedirects { url: String },
+
+    #[error("could not read the release metadata from GitHub: {0}")]
+    Metadata(#[source] serde_json::Error),
+
+    #[error(
+        "the latest release, {tag}, {reason}; only an exact stable vX.Y.Z release can be installed"
+    )]
+    NotStable {
+        tag: String,
+        reason: NotStableReason,
+    },
+
+    #[error("release {tag} has no {asset}{}", duplicate_hint(*duplicate))]
+    MissingAsset {
+        tag: String,
+        asset: String,
+        duplicate: AssetCount,
+    },
+
+    #[error("asset {asset} has an invalid {field}: {value}")]
+    InvalidAsset {
+        asset: String,
+        field: &'static str,
+        value: String,
+    },
+
+    #[error(
+        "this bp ({version}) is not a stable release build, so it can't replace itself; install a release from https://github.com/{REPOSITORY}/releases"
+    )]
+    // ast-grep-ignore: rust-no-string-error-variant — the build's own `bp --version` text
+    UnstableBuild { version: String },
+
+    #[error(
+        "bp at {} was installed by cargo; update it with `cargo install backpressure`",
+        path.display()
+    )]
+    CargoInstall { path: PathBuf },
+
+    #[error("release {latest} is not newer than this bp ({current})")]
+    NotNewer {
+        current: StableVersion,
+        latest: StableVersion,
+    },
+
+    #[error("could not locate the running bp executable: {0}")]
+    LocateExecutable(#[source] io::Error),
+
+    #[error(
+        "the running executable is named {name}, not {expected}; rename it or install a release by hand"
+    )]
+    ExecutableName {
+        name: String,
+        expected: &'static str,
+    },
+
+    #[error("the downloaded {asset} does not match the SHA-256 digest GitHub reports for it")]
+    // ast-grep-ignore: rust-no-string-error-variant — the asset name from GitHub's release metadata
+    DigestMismatch { asset: String },
+
+    #[error("the downloaded {asset} is {actual} bytes; GitHub reports {expected}")]
+    SizeMismatch {
+        asset: String,
+        expected: u64,
+        actual: u64,
+    },
+
+    #[error("invalid archive {asset}: {source}")]
+    InvalidArchive {
+        asset: String,
+        #[source]
+        source: ArchiveError,
+    },
+
+    #[error("{} changed while the update was downloading; nothing was replaced", path.display())]
+    ExecutableChanged { path: PathBuf },
+
+    #[error("{action} {}: {source}", path.display())]
+    Io {
+        action: &'static str,
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+}
+
+/// Why GitHub's latest release can't be installed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotStableReason {
+    Draft,
+    Prerelease,
+    Tag,
+}
+
+impl fmt::Display for NotStableReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Draft => "is a draft",
+            Self::Prerelease => "is a pre-release",
+            Self::Tag => "is not tagged vX.Y.Z",
+        })
+    }
+}
+
+/// Whether a release has none of the expected asset, or more than one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssetCount {
+    None,
+    Duplicate,
+}
+
+fn duplicate_hint(count: AssetCount) -> &'static str {
+    match count {
+        AssetCount::None => "",
+        AssetCount::Duplicate => " (it lists the asset more than once)",
+    }
+}
+
+fn io_error(action: &'static str, path: &Path) -> impl FnOnce(io::Error) -> SelfUpdateError {
+    let path = path.to_path_buf();
+    move |source| SelfUpdateError::Io {
+        action,
+        path,
+        source,
+    }
+}
+
+/// An exact stable release version, `vMAJOR.MINOR.PATCH` with no leading zeros.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct StableVersion {
+    major: u64,
+    minor: u64,
+    patch: u64,
+}
+
+impl StableVersion {
+    /// Parse an exact `vX.Y.Z` tag; anything else, such as `v1.2.3-rc1`, is `None`.
+    #[must_use]
+    pub fn parse_tag(tag: &str) -> Option<Self> {
+        let mut parts = tag.strip_prefix('v')?.split('.');
+        let version = Self {
+            major: component(parts.next()?)?,
+            minor: component(parts.next()?)?,
+            patch: component(parts.next()?)?,
+        };
+        parts.next().is_none().then_some(version)
+    }
+
+    /// The release tag, `vX.Y.Z`.
+    #[must_use]
+    pub fn tag(self) -> String {
+        format!("v{self}")
+    }
+}
+
+fn component(raw: &str) -> Option<u64> {
+    let digits = !raw.is_empty() && raw.bytes().all(|b| b.is_ascii_digit());
+    let leading_zero = raw.len() > 1 && raw.starts_with('0');
+    if digits && !leading_zero {
+        raw.parse().ok()
+    } else {
+        None
+    }
+}
+
+impl fmt::Display for StableVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
+    }
+}
+
+/// What the running `bp` is: a stable release, which can be compared and replaced, or anything
+/// else, which can only check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CurrentBuild {
+    /// A stable release build.
+    Stable(StableVersion),
+    /// A pre-release, or a development build such as one from a git checkout.
+    Unstable(String),
+}
+
+impl CurrentBuild {
+    /// The build this binary was compiled as (see `build.rs`).
+    #[must_use]
+    pub fn this_build() -> Self {
+        match StableVersion::parse_tag(env!("BP_RELEASE_TAG")) {
+            Some(version) => Self::Stable(version),
+            None => Self::Unstable(env!("BP_LONG_VERSION").to_owned()),
+        }
+    }
+}
+
+impl fmt::Display for CurrentBuild {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Stable(version) => version.fmt(f),
+            Self::Unstable(version) => f.write_str(version),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Os {
+    Linux,
+    Darwin,
+    Windows,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Arch {
+    Amd64,
+    Arm64,
+}
+
+/// The release asset a platform installs from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Platform {
+    os: Os,
+    arch: Arch,
+}
+
+impl Platform {
+    fn this_platform() -> Result<Self, SelfUpdateError> {
+        let os = match std::env::consts::OS {
+            "linux" => Some(Os::Linux),
+            "macos" => Some(Os::Darwin),
+            "windows" => Some(Os::Windows),
+            _ => None,
+        };
+        let arch = match std::env::consts::ARCH {
+            "x86_64" => Some(Arch::Amd64),
+            "aarch64" => Some(Arch::Arm64),
+            _ => None,
+        };
+        match (os, arch) {
+            (Some(os), Some(arch)) => Ok(Self { os, arch }),
+            _ => Err(SelfUpdateError::UnsupportedPlatform {
+                os: std::env::consts::OS,
+                arch: std::env::consts::ARCH,
+            }),
+        }
+    }
+
+    fn asset_name(self) -> String {
+        let os = match self.os {
+            Os::Linux => "linux",
+            Os::Darwin => "darwin",
+            Os::Windows => "windows",
+        };
+        let arch = match self.arch {
+            Arch::Amd64 => "amd64",
+            Arch::Arm64 => "arm64",
+        };
+        let ext = match self.archive() {
+            ArchiveKind::TarGz => "tar.gz",
+            ArchiveKind::Zip => "zip",
+        };
+        format!("bp_{os}_{arch}.{ext}")
+    }
+
+    fn archive(self) -> ArchiveKind {
+        match self.os {
+            Os::Linux | Os::Darwin => ArchiveKind::TarGz,
+            Os::Windows => ArchiveKind::Zip,
+        }
+    }
+
+    /// The executable's name, both inside the archive and on disk.
+    fn executable_name(self) -> &'static str {
+        match self.os {
+            Os::Linux | Os::Darwin => "bp",
+            Os::Windows => "bp.exe",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArchiveKind {
+    TarGz,
+    Zip,
+}
+
+/// Which URLs requests may go to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UrlPolicy {
+    /// HTTPS to `github.com` and `*.githubusercontent.com`, where release assets are served.
+    GitHub,
+    /// Plain HTTP to 127.0.0.1, for tests.
+    #[cfg(test)]
+    Loopback,
+}
+
+impl UrlPolicy {
+    fn check(self, url: &str) -> Result<(), SelfUpdateError> {
+        let unsafe_url = |reason| SelfUpdateError::UnsafeUrl {
+            url: url.to_owned(),
+            reason,
+        };
+        let (scheme, rest) = url
+            .split_once("://")
+            .ok_or_else(|| unsafe_url("not an absolute URL"))?;
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        if authority.contains('@') {
+            return Err(unsafe_url("it has credentials"));
+        }
+        if url.contains('#') {
+            return Err(unsafe_url("it has a fragment"));
+        }
+        let host = authority
+            .rsplit_once(':')
+            .map_or(authority, |(host, _port)| host)
+            .to_ascii_lowercase();
+        match self {
+            Self::GitHub => {
+                if scheme != "https" {
+                    return Err(unsafe_url("it is not HTTPS"));
+                }
+                let github = host == "github.com"
+                    || host == "api.github.com"
+                    || host.ends_with(".githubusercontent.com");
+                if github {
+                    Ok(())
+                } else {
+                    Err(unsafe_url("it is not a GitHub host"))
+                }
+            }
+            #[cfg(test)]
+            Self::Loopback => {
+                if scheme == "http" && host == "127.0.0.1" {
+                    Ok(())
+                } else {
+                    Err(unsafe_url("it is not the loopback test server"))
+                }
+            }
+        }
+    }
+}
+
+/// How the staged executable replaces the old one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Swap {
+    /// Rename the staged file over the target. Unix allows this while the old executable runs.
+    Rename,
+    /// `self-replace`, for Windows, where a running `.exe` can't be overwritten or deleted: it
+    /// moves the old executable aside and removes it once `bp` exits.
+    SelfReplace,
+}
+
+/// Who manages the installed executable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallOwner {
+    /// A standalone binary that `bp self update` replaces.
+    Standalone,
+    /// `cargo install`, under `$CARGO_HOME/bin`: cargo updates it.
+    Cargo,
+}
+
+/// The running executable and who owns it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Executable {
+    path: PathBuf,
+    owner: InstallOwner,
+}
+
+impl Executable {
+    /// The running `bp`, with symlinks resolved.
+    ///
+    /// # Errors
+    /// When the operating system can't say where the executable is.
+    pub fn current() -> Result<Self, SelfUpdateError> {
+        let path = std::env::current_exe()
+            .and_then(std::fs::canonicalize)
+            .map_err(SelfUpdateError::LocateExecutable)?;
+        let owner = install_owner(&path, cargo_home().as_deref());
+        Ok(Self { path, owner })
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    #[must_use]
+    pub fn owner(&self) -> InstallOwner {
+        self.owner
+    }
+}
+
+fn cargo_home() -> Option<PathBuf> {
+    if let Some(home) = std::env::var_os("CARGO_HOME").filter(|home| !home.is_empty()) {
+        return Some(PathBuf::from(home));
+    }
+    std::env::home_dir().map(|home| home.join(".cargo"))
+}
+
+/// `Cargo` when `executable` is in `<cargo_home>/bin`.
+fn install_owner(executable: &Path, cargo_home: Option<&Path>) -> InstallOwner {
+    let cargo_bin = cargo_home.and_then(|home| std::fs::canonicalize(home.join("bin")).ok());
+    match (cargo_bin, executable.parent()) {
+        (Some(bin), Some(dir)) if bin == dir => InstallOwner::Cargo,
+        _ => InstallOwner::Standalone,
+    }
+}
+
+/// Whether the latest release is newer than the running `bp`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateStatus {
+    /// This release is the latest, or newer.
+    UpToDate,
+    /// The latest release is newer.
+    Available,
+    /// This is a pre-release or development build, which isn't ordered against releases.
+    NotComparable,
+}
+
+/// The latest release and how the running `bp` compares to it.
+#[derive(Debug, Clone)]
+pub struct Check {
+    current: CurrentBuild,
+    latest: StableVersion,
+    release_url: String,
+    asset: Asset,
+    status: UpdateStatus,
+}
+
+impl Check {
+    #[must_use]
+    pub fn current(&self) -> &CurrentBuild {
+        &self.current
+    }
+
+    #[must_use]
+    pub fn latest(&self) -> StableVersion {
+        self.latest
+    }
+
+    /// The release's GitHub page.
+    #[must_use]
+    pub fn release_url(&self) -> &str {
+        &self.release_url
+    }
+
+    #[must_use]
+    pub fn status(&self) -> UpdateStatus {
+        self.status
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Asset {
+    name: String,
+    url: String,
+    size: u64,
+    digest: [u8; 32],
+}
+
+/// A newer `bp` that replaced the old one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Installed {
+    previous: StableVersion,
+    version: StableVersion,
+    executable: PathBuf,
+}
+
+impl Installed {
+    #[must_use]
+    pub fn previous(&self) -> StableVersion {
+        self.previous
+    }
+
+    #[must_use]
+    pub fn version(&self) -> StableVersion {
+        self.version
+    }
+
+    #[must_use]
+    pub fn executable(&self) -> &Path {
+        &self.executable
+    }
+}
+
+/// What `apply` did once it replaced the executable. A step after the swap can still fail, and
+/// then the new executable is in place even though there is an error to report.
+#[derive(Debug)]
+pub enum Applied {
+    Installed(Installed),
+    InstalledWithError(Installed, SelfUpdateError),
+}
+
+/// Checks GitHub for the latest release and installs it.
+#[derive(Debug)]
+pub struct Updater {
+    api_base: String,
+    urls: UrlPolicy,
+    platform: Platform,
+    current: CurrentBuild,
+    swap: Swap,
+    agent: ureq::Agent,
+}
+
+impl Updater {
+    /// An updater for this build of `bp` on this platform.
+    ///
+    /// # Errors
+    /// When this platform has no release archives.
+    pub fn for_this_build() -> Result<Self, SelfUpdateError> {
+        let swap = if cfg!(windows) {
+            Swap::SelfReplace
+        } else {
+            Swap::Rename
+        };
+        Ok(Self::new(
+            GITHUB_API.to_owned(),
+            UrlPolicy::GitHub,
+            Platform::this_platform()?,
+            CurrentBuild::this_build(),
+            swap,
+        ))
+    }
+
+    fn new(
+        api_base: String,
+        urls: UrlPolicy,
+        platform: Platform,
+        current: CurrentBuild,
+        swap: Swap,
+    ) -> Self {
+        let tls = ureq::tls::TlsConfig::builder()
+            .provider(ureq::tls::TlsProvider::Rustls)
+            .unversioned_rustls_crypto_provider(Arc::new(ring_provider()))
+            .build();
+        let agent = ureq::Agent::config_builder()
+            .tls_config(tls)
+            .user_agent(USER_AGENT)
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .timeout_connect(Some(CONNECT_TIMEOUT))
+            .timeout_per_read(Some(READ_TIMEOUT))
+            .build()
+            .new_agent();
+        Self {
+            api_base,
+            urls,
+            platform,
+            current,
+            swap,
+            agent,
+        }
+    }
+
+    #[must_use]
+    pub fn current(&self) -> &CurrentBuild {
+        &self.current
+    }
+
+    /// Fetch the latest stable release and compare it with the running `bp`.
+    ///
+    /// # Errors
+    /// When GitHub can't be reached, no stable release exists, or the release lacks a valid
+    /// archive for this platform.
+    pub fn check(&self) -> Result<Check, SelfUpdateError> {
+        let url = format!("{}/repos/{REPOSITORY}/releases/latest", self.api_base);
+        self.urls.check(&url)?;
+        let mut response = self
+            .agent
+            .get(&url)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+            .call()
+            .map_err(|source| SelfUpdateError::Http {
+                url: url.clone(),
+                source,
+            })?;
+        match response.status().as_u16() {
+            200 => {}
+            404 => return Err(SelfUpdateError::NoStableRelease),
+            status => return Err(SelfUpdateError::HttpStatus { url, status }),
+        }
+        let body = response
+            .body_mut()
+            .with_config()
+            .limit(MAX_METADATA_BYTES)
+            .read_to_vec()
+            .map_err(|source| SelfUpdateError::Http {
+                url: url.clone(),
+                source,
+            })?;
+        let release: GitHubRelease =
+            serde_json::from_slice(&body).map_err(SelfUpdateError::Metadata)?;
+        self.check_release(release)
+    }
+
+    fn check_release(&self, release: GitHubRelease) -> Result<Check, SelfUpdateError> {
+        let not_stable = |reason| SelfUpdateError::NotStable {
+            tag: release.tag_name.clone(),
+            reason,
+        };
+        if release.draft {
+            return Err(not_stable(NotStableReason::Draft));
+        }
+        if release.prerelease {
+            return Err(not_stable(NotStableReason::Prerelease));
+        }
+        let latest = StableVersion::parse_tag(&release.tag_name)
+            .ok_or_else(|| not_stable(NotStableReason::Tag))?;
+        self.urls.check(&release.html_url)?;
+        let asset = self.select_asset(&release)?;
+        let status = match &self.current {
+            CurrentBuild::Stable(current) if *current < latest => UpdateStatus::Available,
+            CurrentBuild::Stable(_) => UpdateStatus::UpToDate,
+            CurrentBuild::Unstable(_) => UpdateStatus::NotComparable,
+        };
+        Ok(Check {
+            current: self.current.clone(),
+            latest,
+            release_url: release.html_url,
+            asset,
+            status,
+        })
+    }
+
+    fn select_asset(&self, release: &GitHubRelease) -> Result<Asset, SelfUpdateError> {
+        let name = self.platform.asset_name();
+        let mut matching = release.assets.iter().filter(|asset| asset.name == name);
+        let missing = |duplicate| SelfUpdateError::MissingAsset {
+            tag: release.tag_name.clone(),
+            asset: name.clone(),
+            duplicate,
+        };
+        let asset = matching.next().ok_or_else(|| missing(AssetCount::None))?;
+        if matching.next().is_some() {
+            return Err(missing(AssetCount::Duplicate));
+        }
+        let invalid = |field, value: String| SelfUpdateError::InvalidAsset {
+            asset: name.clone(),
+            field,
+            value,
+        };
+        if asset.size == 0 || asset.size > MAX_ARCHIVE_BYTES {
+            return Err(invalid("size", asset.size.to_string()));
+        }
+        self.urls.check(&asset.browser_download_url)?;
+        let digest = asset
+            .digest
+            .as_deref()
+            .and_then(parse_digest)
+            .ok_or_else(|| invalid("digest", asset.digest.clone().unwrap_or_default()))?;
+        Ok(Asset {
+            name: asset.name.clone(),
+            url: asset.browser_download_url.clone(),
+            size: asset.size,
+            digest,
+        })
+    }
+
+    /// The running release's version, when `executable` is one `bp self update` may replace:
+    /// cargo doesn't own it, this is a stable release build, and it is named `bp` (`bp.exe`). Needs no
+    /// network, so `bp self update` can refuse before asking GitHub.
+    ///
+    /// # Errors
+    /// When cargo owns the executable, this is not a stable release build, or the executable has
+    /// another name.
+    pub fn installable(&self, executable: &Executable) -> Result<StableVersion, SelfUpdateError> {
+        if executable.owner == InstallOwner::Cargo {
+            return Err(SelfUpdateError::CargoInstall {
+                path: executable.path.clone(),
+            });
+        }
+        let current = match &self.current {
+            CurrentBuild::Stable(version) => *version,
+            CurrentBuild::Unstable(version) => {
+                return Err(SelfUpdateError::UnstableBuild {
+                    version: version.clone(),
+                });
+            }
+        };
+        let expected = self.platform.executable_name();
+        let name = executable
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if name != expected {
+            return Err(SelfUpdateError::ExecutableName { name, expected });
+        }
+        Ok(current)
+    }
+
+    /// Download the checked release and swap it in for `executable`.
+    ///
+    /// `Err` means nothing was replaced. Once the swap happens the result is `Ok`, with any error
+    /// from a later step in [`Applied::InstalledWithError`].
+    ///
+    /// # Errors
+    /// When cargo owns the executable, this is not a stable release build, the release is not newer,
+    /// or downloading, verifying, extracting, or staging the new executable fails.
+    pub fn apply(
+        &self,
+        check: &Check,
+        executable: &Executable,
+    ) -> Result<Applied, SelfUpdateError> {
+        let target = executable.path();
+        let current = self.installable(executable)?;
+        if check.latest <= current {
+            return Err(SelfUpdateError::NotNewer {
+                current,
+                latest: check.latest,
+            });
+        }
+        let expected = self.platform.executable_name();
+        let dir = target
+            .parent()
+            .ok_or_else(|| SelfUpdateError::LocateExecutable(io::ErrorKind::NotFound.into()))?;
+        let fingerprint = hash_file(target)?;
+        let permissions = std::fs::metadata(target)
+            .map_err(io_error("read", target))?
+            .permissions();
+
+        let mut archive = tempfile::Builder::new()
+            .prefix(".bp-download-")
+            .tempfile_in(dir)
+            .map_err(io_error("create a temporary file in", dir))?;
+        self.download(&check.asset, archive.as_file_mut())?;
+
+        let mut stage = tempfile::Builder::new()
+            .prefix(".bp-update-")
+            .tempfile_in(dir)
+            .map_err(io_error("create a temporary file in", dir))?;
+        extract(
+            &check.asset.name,
+            self.platform.archive(),
+            archive.as_file_mut(),
+            expected,
+            stage.as_file_mut(),
+        )?;
+        drop(archive);
+        let stage_path = stage.path().to_path_buf();
+        stage
+            .as_file()
+            .set_permissions(permissions)
+            .map_err(io_error("set permissions on", &stage_path))?;
+        stage
+            .as_file()
+            .sync_all()
+            .map_err(io_error("write", &stage_path))?;
+
+        if hash_file(target)? != fingerprint {
+            return Err(SelfUpdateError::ExecutableChanged {
+                path: target.to_path_buf(),
+            });
+        }
+        let installed = Installed {
+            previous: current,
+            version: check.latest,
+            executable: target.to_path_buf(),
+        };
+        let after_swap = self.swap(stage, target)?;
+        Ok(match after_swap {
+            Ok(()) => Applied::Installed(installed),
+            Err(err) => Applied::InstalledWithError(installed, err),
+        })
+    }
+
+    /// Replace `target` with `stage`. The outer error means nothing was replaced; the inner one
+    /// is a failure after the swap.
+    fn swap(
+        &self,
+        stage: NamedTempFile,
+        target: &Path,
+    ) -> Result<Result<(), SelfUpdateError>, SelfUpdateError> {
+        match self.swap {
+            Swap::Rename => {
+                stage.persist(target).map_err(|err| SelfUpdateError::Io {
+                    action: "replace",
+                    path: target.to_path_buf(),
+                    source: err.error,
+                })?;
+                Ok(sync_parent(target))
+            }
+            Swap::SelfReplace => {
+                self_replace::self_replace(stage.path()).map_err(io_error("replace", target))?;
+                Ok(stage.close().map_err(io_error("remove", target)))
+            }
+        }
+    }
+
+    /// Stream `asset` into `file`, checking its size and SHA-256 digest.
+    fn download(&self, asset: &Asset, file: &mut File) -> Result<(), SelfUpdateError> {
+        let response = self.get_following_redirects(&asset.url)?;
+        let mut body = response
+            .into_body()
+            .into_with_config()
+            .reader()
+            .take(asset.size + 1);
+        let mut hasher = Sha256::new();
+        let mut buffer = vec![0; 64 * 1024];
+        let mut received = 0_u64;
+        loop {
+            let read = body
+                .read(&mut buffer)
+                .map_err(|source| SelfUpdateError::Io {
+                    action: "download",
+                    path: PathBuf::from(&asset.url),
+                    source,
+                })?;
+            if read == 0 {
+                break;
+            }
+            let chunk = &buffer[..read];
+            hasher.update(chunk);
+            file.write_all(chunk)
+                .map_err(|source| SelfUpdateError::Io {
+                    action: "write the download of",
+                    path: PathBuf::from(&asset.name),
+                    source,
+                })?;
+            received += read as u64;
+        }
+        if received != asset.size {
+            return Err(SelfUpdateError::SizeMismatch {
+                asset: asset.name.clone(),
+                expected: asset.size,
+                actual: received,
+            });
+        }
+        if hasher.finalize().as_slice() != asset.digest {
+            return Err(SelfUpdateError::DigestMismatch {
+                asset: asset.name.clone(),
+            });
+        }
+        file.rewind().map_err(|source| SelfUpdateError::Io {
+            action: "read the download of",
+            path: PathBuf::from(&asset.name),
+            source,
+        })
+    }
+
+    /// GET `url`, following redirects only to URLs the policy allows.
+    fn get_following_redirects(&self, url: &str) -> Result<Response<ureq::Body>, SelfUpdateError> {
+        let mut current = url.to_owned();
+        for _ in 0..=MAX_REDIRECTS {
+            self.urls.check(&current)?;
+            let response =
+                self.agent
+                    .get(&current)
+                    .call()
+                    .map_err(|source| SelfUpdateError::Http {
+                        url: current.clone(),
+                        source,
+                    })?;
+            let status = response.status();
+            if status.is_redirection() {
+                let location = response
+                    .headers()
+                    .get("location")
+                    .and_then(|value| value.to_str().ok())
+                    .ok_or_else(|| SelfUpdateError::HttpStatus {
+                        url: current.clone(),
+                        status: status.as_u16(),
+                    })?;
+                location.clone_into(&mut current);
+                continue;
+            }
+            if !status.is_success() {
+                return Err(SelfUpdateError::HttpStatus {
+                    url: current,
+                    status: status.as_u16(),
+                });
+            }
+            return Ok(response);
+        }
+        Err(SelfUpdateError::TooManyRedirects {
+            url: url.to_owned(),
+        })
+    }
+}
+
+/// rustls with *ring*, which builds with only a C compiler on every release target. rustls
+/// deprecates it for lacking post-quantum key exchange; that matters little here, where every
+/// download is also checked against GitHub's digest.
+#[expect(
+    deprecated,
+    reason = "ring is deprecated only for lacking post-quantum key exchange"
+)]
+fn ring_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
+/// GitHub's release metadata, as much as the update needs.
+#[derive(Debug, Deserialize)]
+struct GitHubRelease {
+    tag_name: String,
+    html_url: String,
+    #[serde(default)]
+    // ast-grep-ignore: rust-no-bool-field — mirrors GitHub's release JSON; `check_release` refuses true
+    draft: bool,
+    #[serde(default)]
+    // ast-grep-ignore: rust-no-bool-field — mirrors GitHub's release JSON; `check_release` refuses true
+    prerelease: bool,
+    #[serde(default)]
+    assets: Vec<GitHubAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubAsset {
+    name: String,
+    browser_download_url: String,
+    size: u64,
+    digest: Option<String>,
+}
+
+/// Parse `sha256:` followed by 64 lowercase hex digits.
+fn parse_digest(value: &str) -> Option<[u8; 32]> {
+    let hex = value.strip_prefix("sha256:")?.as_bytes();
+    if hex.len() != 64 {
+        return None;
+    }
+    let (pairs, []) = hex.as_chunks::<2>() else {
+        return None;
+    };
+    let mut digest = [0_u8; 32];
+    for (byte, pair) in digest.iter_mut().zip(pairs) {
+        *byte = (hex_digit(pair[0])? << 4) | hex_digit(pair[1])?;
+    }
+    Some(digest)
+}
+
+fn hex_digit(digit: u8) -> Option<u8> {
+    match digit {
+        b'0'..=b'9' => Some(digit - b'0'),
+        b'a'..=b'f' => Some(digit - b'a' + 10),
+        _ => None,
+    }
+}
+
+fn hash_file(path: &Path) -> Result<[u8; 32], SelfUpdateError> {
+    let mut file = File::open(path).map_err(io_error("read", path))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer).map_err(io_error("read", path))?;
+        if read == 0 {
+            return Ok(hasher.finalize().into());
+        }
+        hasher.update(&buffer[..read]);
+    }
+}
+
+#[cfg(unix)]
+fn sync_parent(target: &Path) -> Result<(), SelfUpdateError> {
+    let Some(dir) = target.parent() else {
+        return Ok(());
+    };
+    File::open(dir)
+        .and_then(|dir| dir.sync_all())
+        .map_err(io_error("sync", dir))
+}
+
+#[cfg(not(unix))]
+fn sync_parent(_target: &Path) -> Result<(), SelfUpdateError> {
+    Ok(())
+}
+
+/// Copy the one regular file named `member` at the archive's root into `destination`.
+fn extract(
+    asset: &str,
+    kind: ArchiveKind,
+    archive: &mut File,
+    member: &'static str,
+    destination: &mut File,
+) -> Result<(), SelfUpdateError> {
+    match kind {
+        ArchiveKind::TarGz => extract_tar_gz(archive, member, destination),
+        ArchiveKind::Zip => extract_zip(archive, member, destination),
+    }
+    .map_err(|source| SelfUpdateError::InvalidArchive {
+        asset: asset.to_owned(),
+        source,
+    })
+}
+
+/// Why a release archive can't be installed from.
+#[derive(Debug, Error)]
+pub enum ArchiveError {
+    #[error(transparent)]
+    Read(#[from] io::Error),
+
+    #[error(transparent)]
+    Zip(#[from] zip::result::ZipError),
+
+    #[error("it has no {member} at its root")]
+    MissingMember { member: &'static str },
+
+    #[error("{} is not at the archive's root", path.display())]
+    NotAtRoot { path: PathBuf },
+
+    #[error("{member} is not a regular file")]
+    NotRegular { member: &'static str },
+
+    #[error("it contains {member} more than once")]
+    Duplicate { member: &'static str },
+
+    #[error("{member} is empty")]
+    Empty { member: &'static str },
+
+    #[error("{member} is larger than {MAX_BINARY_BYTES} bytes")]
+    TooLarge { member: &'static str },
+
+    #[error("{member} does not match the size the archive records for it")]
+    Truncated { member: &'static str },
+
+    #[error("it expands to more than {MAX_EXPANDED_BYTES} bytes")]
+    ExpandsTooFar,
+
+    #[error("it has more than {MAX_ZIP_ENTRIES} entries")]
+    TooManyEntries,
+}
+
+/// What kind of archive entry a candidate for the executable is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntryKind {
+    Regular,
+    Other,
+}
+
+fn extract_tar_gz(
+    archive: &mut File,
+    member: &'static str,
+    destination: &mut File,
+) -> Result<(), ArchiveError> {
+    let expanded = flate2::read::GzDecoder::new(archive).take(MAX_EXPANDED_BYTES + 1);
+    let mut tar = tar::Archive::new(expanded);
+    let mut found = None;
+    for entry in tar.entries()? {
+        let mut entry = entry?;
+        let path = entry.path()?.into_owned();
+        if path.file_name() != Some(OsStr::new(member)) {
+            continue;
+        }
+        let size = entry.header().size()?;
+        let kind = if entry.header().entry_type() == tar::EntryType::Regular {
+            EntryKind::Regular
+        } else {
+            EntryKind::Other
+        };
+        check_member(&path, member, kind, size, found)?;
+        let copied = io::copy(&mut entry, destination)?;
+        if copied != size {
+            return Err(ArchiveError::Truncated { member });
+        }
+        found = Some(copied);
+    }
+    let mut rest = tar.into_inner();
+    io::copy(&mut rest, &mut io::sink())?;
+    if rest.limit() == 0 {
+        return Err(ArchiveError::ExpandsTooFar);
+    }
+    found
+        .map(drop)
+        .ok_or(ArchiveError::MissingMember { member })
+}
+
+fn extract_zip(
+    archive: &mut File,
+    member: &'static str,
+    destination: &mut File,
+) -> Result<(), ArchiveError> {
+    let mut zip = zip::ZipArchive::new(archive)?;
+    if zip.len() > MAX_ZIP_ENTRIES {
+        return Err(ArchiveError::TooManyEntries);
+    }
+    let mut found = None;
+    for index in 0..zip.len() {
+        let mut file = zip.by_index(index)?;
+        let path = PathBuf::from(file.name()?.replace('\\', "/"));
+        if path.file_name() != Some(OsStr::new(member)) {
+            continue;
+        }
+        let size = file.size();
+        let kind = if file.is_file() && !file.is_symlink() {
+            EntryKind::Regular
+        } else {
+            EntryKind::Other
+        };
+        check_member(&path, member, kind, size, found)?;
+        let copied = io::copy(&mut (&mut file).take(MAX_BINARY_BYTES + 1), destination)?;
+        if copied != size {
+            return Err(ArchiveError::Truncated { member });
+        }
+        found = Some(copied);
+    }
+    found
+        .map(drop)
+        .ok_or(ArchiveError::MissingMember { member })
+}
+
+fn check_member(
+    path: &Path,
+    member: &'static str,
+    kind: EntryKind,
+    size: u64,
+    found: Option<u64>,
+) -> Result<(), ArchiveError> {
+    if path != Path::new(member) {
+        return Err(ArchiveError::NotAtRoot {
+            path: path.to_path_buf(),
+        });
+    }
+    if kind != EntryKind::Regular {
+        return Err(ArchiveError::NotRegular { member });
+    }
+    if found.is_some() {
+        return Err(ArchiveError::Duplicate { member });
+    }
+    if size == 0 {
+        return Err(ArchiveError::Empty { member });
+    }
+    if size > MAX_BINARY_BYTES {
+        return Err(ArchiveError::TooLarge { member });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

@@ -48,7 +48,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Embed `BP_PACK_REF` and the `bp --version` line (`BP_LONG_VERSION`).
+/// Embed `BP_PACK_REF`, the `bp --version` line (`BP_LONG_VERSION`), and the release tag when this
+/// build is a release (`BP_RELEASE_TAG`, empty otherwise).
 fn embed_pack_ref(manifest_dir: &Path) -> Result<(), Box<dyn Error>> {
     println!("cargo::rerun-if-env-changed=BP_PACK_REF");
     let override_ref = std::env::var("BP_PACK_REF").ok();
@@ -66,6 +67,11 @@ fn embed_pack_ref(manifest_dir: &Path) -> Result<(), Box<dyn Error>> {
     println!(
         "cargo::rustc-env=BP_LONG_VERSION={}",
         pack_ref::long_version(&version, &pack_ref)
+    );
+    let release_tag = pack_ref::release_tag(override_ref.as_deref(), vcs_info.as_deref(), &version);
+    println!(
+        "cargo::rustc-env=BP_RELEASE_TAG={}",
+        release_tag.unwrap_or_default()
     );
     Ok(())
 }

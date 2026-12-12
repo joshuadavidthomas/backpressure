@@ -11,6 +11,7 @@ use backpressure::cli::ExplainArgs;
 use backpressure::cli::HotspotsArgs;
 use backpressure::cli::LangCommand;
 use backpressure::cli::ReportArgs;
+use backpressure::cli::SelfCommand;
 use backpressure::cli::SkillCommand;
 use backpressure::config::Config;
 use backpressure::config::load_config;
@@ -38,6 +39,12 @@ use backpressure::report::render_explain;
 use backpressure::report::render_hotspots;
 use backpressure::report::render_languages;
 use backpressure::report::render_pack_list;
+use backpressure::selfupdate::Applied;
+use backpressure::selfupdate::Executable;
+use backpressure::selfupdate::InstallOwner;
+use backpressure::selfupdate::Installed;
+use backpressure::selfupdate::UpdateStatus;
+use backpressure::selfupdate::Updater;
 use backpressure::skill::SKILL_MD;
 use backpressure::skill::SkillState;
 use backpressure::skill::skill_locations;
@@ -98,6 +105,8 @@ fn main() -> ExitCode {
     match cli.command_mode() {
         CommandMode::Lang(cmd) => run_lang(&cmd, color, &mut writer),
         CommandMode::Skill(cmd) => run_skill(cmd, &mut writer),
+        CommandMode::SelfUpdate(SelfCommand::Check) => run_self_check(&mut writer),
+        CommandMode::SelfUpdate(SelfCommand::Update) => run_self_update(&mut writer),
         CommandMode::Diff(args) => run_diff(args, color, &mut writer),
         CommandMode::Explain(args) => run_explain(args, color, &mut writer),
         CommandMode::Hotspots(args) => run_hotspots(args, color, &mut writer),
@@ -127,6 +136,112 @@ fn run_skill<W: Write>(command: SkillCommand, writer: &mut W) -> ExitCode {
     {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => output_failed(&err),
+    }
+}
+
+/// `bp self check`: exit 0 when up to date, 1 when an update is available, 2 when this build
+/// can't be compared, and 3 when the check fails.
+fn run_self_check<W: Write>(writer: &mut W) -> ExitCode {
+    let check = match Updater::for_this_build().and_then(|updater| updater.check()) {
+        Ok(check) => check,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::from(3);
+        }
+    };
+    let current = check.current();
+    let latest = check.latest();
+    let (message, code) = match check.status() {
+        UpdateStatus::UpToDate => (
+            format!("bp {current} is up to date (latest release: {latest})."),
+            0,
+        ),
+        UpdateStatus::Available => {
+            let cargo = Executable::current()
+                .is_ok_and(|executable| executable.owner() == InstallOwner::Cargo);
+            let how = if cargo {
+                "cargo install backpressure"
+            } else {
+                "bp self update"
+            };
+            (
+                format!(
+                    "bp {latest} is available (this is {current}): run `{how}`.\nRelease notes: {}",
+                    check.release_url()
+                ),
+                1,
+            )
+        }
+        UpdateStatus::NotComparable => (
+            format!(
+                "The latest release is bp {latest}. This bp ({current}) is not a stable release build, so it can't be compared."
+            ),
+            2,
+        ),
+    };
+    match writeln!(writer, "{message}").and_then(|()| writer.flush()) {
+        Ok(()) => ExitCode::from(code),
+        Err(err) => output_failed(&Error::Write(err)),
+    }
+}
+
+fn run_self_update<W: Write>(writer: &mut W) -> ExitCode {
+    match execute_self_update(writer) {
+        Ok(code) => code,
+        Err(err) => output_failed(&err),
+    }
+}
+
+fn execute_self_update<W: Write>(writer: &mut W) -> Result<ExitCode, Error> {
+    let updater = Updater::for_this_build()?;
+    let executable = Executable::current()?;
+    let current = updater.installable(&executable)?;
+    let check = updater.check()?;
+    if check.status() != UpdateStatus::Available {
+        writeln!(writer, "bp {current} is already the latest release.")?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let (installed, error) = match updater.apply(&check, &executable)? {
+        Applied::Installed(installed) => (installed, None),
+        Applied::InstalledWithError(installed, err) => (installed, Some(err)),
+    };
+    writeln!(
+        writer,
+        "Updated bp {} -> {} at {}",
+        installed.previous(),
+        installed.version(),
+        installed.executable().display()
+    )?;
+    writer.flush()?;
+    if let Some(err) = error {
+        eprintln!("error: {err}");
+        eprintln!("The new bp is installed; run `bp lang update` to update your language packs.");
+        return Ok(ExitCode::FAILURE);
+    }
+    Ok(update_packs_with(&installed))
+}
+
+/// Run the new executable's `bp lang update`: it fetches packs from the new release's tag.
+fn update_packs_with(installed: &Installed) -> ExitCode {
+    let status = std::process::Command::new(installed.executable())
+        .args(["lang", "update"])
+        .status();
+    match status {
+        Ok(status) if status.success() => ExitCode::SUCCESS,
+        Ok(_) => {
+            eprintln!(
+                "error: bp {} is installed, but `bp lang update` failed; run it again.",
+                installed.version()
+            );
+            ExitCode::FAILURE
+        }
+        Err(err) => {
+            eprintln!(
+                "error: bp {} is installed, but `bp lang update` could not start: {err}",
+                installed.version()
+            );
+            ExitCode::FAILURE
+        }
     }
 }
 

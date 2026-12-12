@@ -37,6 +37,31 @@ pub fn long_version(version: &str, pack_ref: &str) -> String {
     }
 }
 
+/// The release tag (`v{version}`) when this build is that release's source: the release workflow
+/// set `BP_PACK_REF` to the tag, or `cargo publish` packaged a clean commit. Any other build,
+/// such as a git checkout, is a development build that `bp self update` won't replace.
+pub fn release_tag(
+    override_ref: Option<&str>,
+    vcs_info: Option<&str>,
+    version: &str,
+) -> Option<String> {
+    let tag = format!("v{version}");
+    let tagged = override_ref.map(str::trim) == Some(tag.as_str());
+    (tagged || vcs_info.is_some_and(is_clean_package)).then_some(tag)
+}
+
+fn is_clean_package(raw: &str) -> bool {
+    let Ok(info) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return false;
+    };
+    let dirty = info
+        .get("git")
+        .and_then(|git| git.get("dirty"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    vcs_info_commit(raw).is_some() && !dirty
+}
+
 fn vcs_info_commit(raw: &str) -> Option<String> {
     let info: serde_json::Value = serde_json::from_str(raw).ok()?;
     let sha = info.get("git")?.get("sha1")?.as_str()?;
@@ -99,5 +124,23 @@ mod tests {
             long_version("0.1.0", SHA),
             format!("0.1.0 (packs from {SHA})")
         );
+    }
+
+    #[test]
+    fn release_tag_needs_the_tag_override_or_a_clean_package() {
+        let clean = format!(r#"{{"git":{{"sha1":"{SHA}"}},"path_in_vcs":""}}"#);
+        let dirty = format!(r#"{{"git":{{"sha1":"{SHA}","dirty":true}}}}"#);
+        assert_eq!(
+            release_tag(Some("v0.1.0"), None, "0.1.0").as_deref(),
+            Some("v0.1.0")
+        );
+        assert_eq!(
+            release_tag(None, Some(&clean), "0.1.0").as_deref(),
+            Some("v0.1.0")
+        );
+        assert_eq!(release_tag(None, Some(&dirty), "0.1.0"), None);
+        assert_eq!(release_tag(Some("main"), None, "0.1.0"), None);
+        assert_eq!(release_tag(Some(SHA), None, "0.1.0"), None);
+        assert_eq!(release_tag(None, None, "0.1.0"), None);
     }
 }
