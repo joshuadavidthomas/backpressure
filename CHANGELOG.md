@@ -42,5 +42,6 @@ Initial release! 🎉
 ### New Contributors
 
 - Josh Thomas <josh@joshthomas.dev> (maintainer)
+- Han Ming ([@hanming5](https://github.com/hanming5)), thanks for [#53](https://github.com/joshuadavidthomas/backpressure/pull/53)!
 
 [unreleased]: https://github.com/joshuadavidthomas/backpressure/commits/main
