@@ -34,7 +34,7 @@ use self::metric::render_metric;
 use self::overview::render_overview;
 use self::packs::render_available_pack_table;
 use self::packs::render_installed_pack_table;
-pub use self::packs::render_languages;
+pub use self::packs::render_languages as languages;
 use crate::churn::HotspotSort;
 use crate::churn::HotspotsReport;
 use crate::diff::DiffReport;
@@ -307,7 +307,7 @@ impl RenderOptions {
 }
 
 /// Render `report` into `writer` according to `options`.
-pub fn render<W: Write>(
+pub fn report<W: Write>(
     report: &RepoReport,
     options: RenderOptions,
     writer: &mut W,
@@ -356,7 +356,7 @@ impl HotspotsRenderOptions {
 }
 
 /// Render a `bp diff` report into `writer` as compact text or structured JSON.
-pub fn render_diff<W: Write>(
+pub fn diff<W: Write>(
     report: &DiffReport,
     options: RenderOptions,
     writer: &mut W,
@@ -368,7 +368,7 @@ pub fn render_diff<W: Write>(
 }
 
 /// Render a `bp explain` attribution report into `writer` as aligned text or structured JSON.
-pub fn render_explain<W: Write>(
+pub fn explain<W: Write>(
     explanation: &FileExplanation,
     options: RenderOptions,
     writer: &mut W,
@@ -382,7 +382,7 @@ pub fn render_explain<W: Write>(
 }
 
 /// Render a `bp hotspots` report into `writer` as an aligned table or structured JSON.
-pub fn render_hotspots<W: Write>(
+pub fn hotspots<W: Write>(
     report: &HotspotsReport,
     options: HotspotsRenderOptions,
     writer: &mut W,
@@ -403,7 +403,7 @@ pub enum PackListScope {
 }
 
 /// Render installed or catalog-available language packs for `bp lang list`.
-pub fn render_pack_list<W: Write>(
+pub fn pack_list<W: Write>(
     entries: &[PackEntryStatus],
     scope: PackListScope,
     color_pref: ColorPreference,

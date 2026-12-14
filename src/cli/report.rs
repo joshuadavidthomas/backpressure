@@ -18,13 +18,13 @@ use super::flag;
 use crate::config::Config;
 use crate::dupes::DuplicateSort;
 use crate::error::Error;
+use crate::render;
 use crate::render::ColorPreference;
 use crate::render::DuplicateLayout;
 use crate::render::MetricFilters;
 use crate::render::OutputFormat;
 use crate::render::RenderOptions;
 use crate::render::ViewMode;
-use crate::render::render;
 use crate::walk::WalkOptions;
 use crate::walk::analyze_paths;
 
@@ -283,6 +283,6 @@ impl ReportArgs {
         let config = load_config_for(self.analysis.config_path(), &paths)?;
         let walk_options = self.walk_options(&config).map_err(Failure::Usage)?;
         let report = analyze_paths(&paths, config.registry(), &walk_options)?;
-        Ok(render(&report, self.render_options(color), writer)?)
+        Ok(render::report(&report, self.render_options(color), writer)?)
     }
 }

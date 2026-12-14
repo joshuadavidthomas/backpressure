@@ -15,11 +15,11 @@ use backpressure::metrics::WorstFunction;
 use backpressure::metrics::analyze_bytes;
 use backpressure::metrics::analyze_source;
 use backpressure::pack::Catalog;
+use backpressure::render;
 use backpressure::render::ColorPreference;
 use backpressure::render::OutputFormat;
 use backpressure::render::RenderOptions;
 use backpressure::render::ViewMode;
-use backpressure::render::render;
 use backpressure::walk::WalkOptions;
 use backpressure::walk::analyze_paths;
 use camino::Utf8Path;
@@ -621,7 +621,7 @@ fn alpha(x: i32) -> i32 {
 
     let render_to_string = |report: &RepoReport, view: ViewMode, format: OutputFormat| {
         let mut out = Vec::new();
-        render(
+        render::report(
             report,
             RenderOptions::new(view, format, MetricKind::Cognitive, None),
             &mut out,
@@ -664,7 +664,7 @@ fn overview_shows_large_npath_with_commas_and_no_total_or_average() {
         None,
     )
     .with_color(ColorPreference::Never);
-    render(&report, options, &mut out).expect("render");
+    render::report(&report, options, &mut out).expect("render");
     let text = String::from_utf8(out).expect("utf8");
 
     let npath_row: Vec<&str> = text
@@ -773,7 +773,7 @@ fn color_preference_controls_ansi_escape_sequences() {
     let report = RepoReport::from_files(vec![file]);
 
     let mut plain = Vec::new();
-    render(
+    render::report(
         &report,
         RenderOptions::new(
             ViewMode::Overview,
@@ -788,7 +788,7 @@ fn color_preference_controls_ansi_escape_sequences() {
     assert!(!String::from_utf8_lossy(&plain).contains('\x1b'));
 
     let mut colored = Vec::new();
-    render(
+    render::report(
         &report,
         RenderOptions::new(
             ViewMode::Overview,

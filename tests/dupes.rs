@@ -23,14 +23,13 @@ use backpressure::metrics::TokenExtraction;
 use backpressure::metrics::analyze_bytes_with_tokens;
 use backpressure::metrics::analyze_source;
 use backpressure::query::QueryIndex;
+use backpressure::render;
 use backpressure::render::ColorPreference;
 use backpressure::render::DuplicateLayout;
 use backpressure::render::OutputFormat;
 use backpressure::render::RenderOptions;
 use backpressure::render::SnippetMode;
 use backpressure::render::ViewMode;
-use backpressure::render::render;
-use backpressure::render::render_diff;
 use backpressure::walk::WalkOptions;
 use backpressure::walk::analyze_paths;
 use camino::Utf8Path;
@@ -136,7 +135,7 @@ fn detects_repeated_context_manager_setup_across_files_ignoring_comments_and_wra
     assert!(dup.duplicated_lines() <= report.lines());
 
     let mut text = Vec::new();
-    render(
+    render::report(
         &report,
         RenderOptions::new(
             ViewMode::Duplicates,
@@ -154,7 +153,7 @@ fn detects_repeated_context_manager_setup_across_files_ignoring_comments_and_wra
     assert!(text.contains("session.py:"));
 
     let mut json_buf = Vec::new();
-    render(
+    render::report(
         &report,
         RenderOptions::new(
             ViewMode::Duplicates,
@@ -263,7 +262,7 @@ def existing_two(request):
     assert_eq!(dup_diff.duplicates()[0].occurrences().len(), 3);
 
     let mut out = Vec::new();
-    render_diff(
+    render::diff(
         &dup_diff,
         RenderOptions::new(
             ViewMode::Overview,
@@ -705,7 +704,7 @@ def shifted_b(other_b):
 #[expect(clippy::expect_used, reason = "Integration test helper")]
 fn render_to_string(report: &RepoReport, options: RenderOptions) -> String {
     let mut buf = Vec::new();
-    render(report, options, &mut buf).expect("render should succeed");
+    render::report(report, options, &mut buf).expect("render should succeed");
     String::from_utf8(buf).expect("valid utf8")
 }
 
@@ -954,7 +953,7 @@ fn diff_attaches_functions_for_untouched_files_and_renders_snippets() {
     assert_eq!(funcs, vec![Some("added_view"), Some("existing_view")]);
 
     let mut out = Vec::new();
-    render_diff(
+    render::diff(
         &diff,
         RenderOptions::new(
             ViewMode::Overview,
@@ -1132,7 +1131,7 @@ fn by_file_rollup_counts_distinct_clusters_and_honors_top_and_json() {
     );
 
     let mut text_buf = Vec::new();
-    render(
+    render::report(
         &report,
         RenderOptions::new(
             ViewMode::Duplicates,
@@ -1155,7 +1154,7 @@ fn by_file_rollup_counts_distinct_clusters_and_honors_top_and_json() {
     assert!(!text.contains("clean.py"));
 
     let mut json_buf = Vec::new();
-    render(
+    render::report(
         &report,
         RenderOptions::new(
             ViewMode::Duplicates,

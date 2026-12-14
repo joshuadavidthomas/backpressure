@@ -31,13 +31,12 @@ use backpressure::pack::install::remove_pack;
 use backpressure::pack::install::update_packs;
 use backpressure::pack::list_installed_packs;
 use backpressure::pack::load_installed_packs;
+use backpressure::render;
 use backpressure::render::ColorPreference;
 use backpressure::render::OutputFormat;
 use backpressure::render::PackListScope;
 use backpressure::render::RenderOptions;
 use backpressure::render::ViewMode;
-use backpressure::render::render;
-use backpressure::render::render_pack_list;
 use backpressure::walk::WalkOptions;
 use backpressure::walk::analyze_paths;
 use camino::Utf8Path;
@@ -207,7 +206,7 @@ fn scan_and_suggest_reports_missing_packs_on_empty_registry() {
         MetricKind::Cognitive,
         None,
     );
-    render(&report, render_opts, &mut out).expect("render text");
+    render::report(&report, render_opts, &mut out).expect("render text");
     let text = String::from_utf8(out).expect("utf8");
     assert!(text.contains("No language packs installed"));
     assert!(text.contains("bp lang add rust typescript"));
@@ -219,7 +218,7 @@ fn scan_and_suggest_reports_missing_packs_on_empty_registry() {
         MetricKind::Cognitive,
         None,
     );
-    render(&report, json_opts, &mut json_out).expect("render json");
+    render::report(&report, json_opts, &mut json_out).expect("render json");
     let json: serde_json::Value = serde_json::from_slice(&json_out).expect("valid json");
     assert_eq!(json["uninstalled_packs"][0]["pack"], "rust");
     assert_eq!(json["uninstalled_packs"][0]["files"], 2);
@@ -250,7 +249,7 @@ fn partial_pack_coverage_renders_normal_metrics_plus_skipped_hint() {
         MetricKind::Cognitive,
         None,
     );
-    render(&report, render_opts, &mut out).expect("render");
+    render::report(&report, render_opts, &mut out).expect("render");
     let text = String::from_utf8(out).expect("utf8");
     assert!(text.contains("Overview"));
     assert!(text.contains("Skipped 1 Python file (no pack installed — run: bp lang add python)"));
@@ -274,7 +273,7 @@ fn init_pack_creates_valid_manifest_and_query_and_list_renders_catalog() {
     assert!(installed.is_empty());
 
     let mut out = Vec::new();
-    render_pack_list(
+    render::pack_list(
         &installed,
         PackListScope::Available,
         ColorPreference::Never,
@@ -311,7 +310,7 @@ fn resilient_pack_scanning_skips_hidden_and_reports_corrupt_packs() {
     assert!(matches!(entries[0], PackEntryStatus::Corrupt(_)));
 
     let mut out = Vec::new();
-    render_pack_list(
+    render::pack_list(
         &entries,
         PackListScope::Installed,
         ColorPreference::Never,

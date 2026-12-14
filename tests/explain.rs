@@ -17,11 +17,11 @@ use backpressure::lang::LanguageSlug;
 use backpressure::metrics::MetricKind;
 use backpressure::metrics::analyze_source;
 use backpressure::pack::PACKS_DIR_ENV;
+use backpressure::render;
 use backpressure::render::ColorPreference;
 use backpressure::render::OutputFormat;
 use backpressure::render::RenderOptions;
 use backpressure::render::ViewMode;
-use backpressure::render::render_explain;
 use camino::Utf8Path;
 use camino::Utf8PathBuf;
 
@@ -134,7 +134,7 @@ fn render_to_string(
     top: Option<usize>,
 ) -> String {
     let mut out = Vec::new();
-    render_explain(
+    render::explain(
         explanation,
         RenderOptions::new(ViewMode::Functions, format, sort, top)
             .with_color(ColorPreference::Never),

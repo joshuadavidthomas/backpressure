@@ -27,10 +27,9 @@ use crate::pack::install::maintain_cache;
 use crate::pack::install::remove_pack;
 use crate::pack::install::update_packs;
 use crate::pack::packs_dir;
+use crate::render;
 use crate::render::ColorPreference;
 use crate::render::PackListScope;
-use crate::render::render_languages;
-use crate::render::render_pack_list;
 
 const ADD_AFTER_LONG_HELP: &str = "\
 Official packs come from the backpressure repository at the release or commit this bp was built from, so they always match this version of bp (`bp --version` names the commit when it is not a release). Installing fetches the pack with git and compiles its grammar with a C compiler (CC, or cc, clang, or gcc); analysis runs afterwards stay offline.
@@ -251,7 +250,7 @@ fn list_active<W: Write>(
     writer: &mut W,
 ) -> Result<(), Failure> {
     let loaded = load_config(Utf8Path::new("."), config)?;
-    Ok(render_languages(loaded.registry(), color, writer)?)
+    Ok(render::languages(loaded.registry(), color, writer)?)
 }
 
 fn remove<W: Write>(names: &[PackName], writer: &mut W) -> Result<(), Failure> {
@@ -312,7 +311,7 @@ fn list_packs<W: Write>(
     writer: &mut W,
 ) -> Result<(), Failure> {
     let entries = inspect_installed_packs(&packs_dir()?)?;
-    Ok(render_pack_list(&entries, scope, color, writer)?)
+    Ok(render::pack_list(&entries, scope, color, writer)?)
 }
 
 fn write_pack_outcomes<W: Write>(
