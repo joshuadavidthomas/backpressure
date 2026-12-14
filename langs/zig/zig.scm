@@ -11,6 +11,8 @@
 
 ; Switch
 (switch_expression) @branch.switch
+(switch_case
+  "else") @branch.arm.default
 (switch_case) @branch.arm
 
 ; Error handling

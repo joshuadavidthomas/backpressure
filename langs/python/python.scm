@@ -13,6 +13,12 @@
 
 ; Match
 (match_statement) @branch.switch
+((case_clause
+  .
+  (case_pattern) @_pat
+  .
+  [(comment) (block)]) @branch.arm.default
+  (#eq? @_pat "_"))
 (case_clause) @branch.arm
 
 ; Loops
