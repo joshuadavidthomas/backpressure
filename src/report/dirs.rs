@@ -109,15 +109,16 @@ impl DirAcc {
         self.lines += file.lines();
         self.duplicated_lines += file_duplicated_lines.min(file.lines());
         for func in file.functions() {
-            self.total_cognitive = self.total_cognitive.saturating_add(func.cognitive());
-            self.max_cognitive = self.max_cognitive.max(func.cognitive());
-            self.total_cyclomatic = self.total_cyclomatic.saturating_add(func.cyclomatic());
-            self.max_cyclomatic = self.max_cyclomatic.max(func.cyclomatic());
-            self.max_nesting = self.max_nesting.max(func.nesting());
-            if func.npath() > &self.max_npath {
-                self.max_npath.clone_from(func.npath());
+            let metrics = func.metrics();
+            self.total_cognitive = self.total_cognitive.saturating_add(metrics.cognitive());
+            self.max_cognitive = self.max_cognitive.max(metrics.cognitive());
+            self.total_cyclomatic = self.total_cyclomatic.saturating_add(metrics.cyclomatic());
+            self.max_cyclomatic = self.max_cyclomatic.max(metrics.cyclomatic());
+            self.max_nesting = self.max_nesting.max(metrics.nesting());
+            if metrics.npath() > &self.max_npath {
+                self.max_npath.clone_from(metrics.npath());
             }
-            self.total_exits = self.total_exits.saturating_add(func.exits());
+            self.total_exits = self.total_exits.saturating_add(metrics.exits());
         }
     }
 

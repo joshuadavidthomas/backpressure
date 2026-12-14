@@ -38,11 +38,11 @@ use crate::lang::LanguageSpec;
 use crate::metrics::FileMetrics;
 use crate::metrics::FunctionMetrics;
 use crate::metrics::MetricKind;
+use crate::metrics::Metrics;
 use crate::metrics::TokenExtraction;
 use crate::metrics::analyze_bytes_with_tokens;
 use crate::metrics::extract_file_tokens;
 use crate::metrics::find_enclosing_function;
-use crate::metrics::serialize_npath;
 use crate::walk::PathKind;
 use crate::walk::WalkOptions;
 
@@ -104,25 +104,15 @@ impl DiffSpec {
 #[derive(Debug, Clone, Serialize)]
 pub struct MetricSnapshot {
     line: usize,
-    lines: usize,
-    cognitive: u64,
-    cyclomatic: u64,
-    nesting: u64,
-    #[serde(serialize_with = "serialize_npath")]
-    npath: BigUint,
-    exits: u64,
+    #[serde(flatten)]
+    metrics: Metrics,
 }
 
 impl MetricSnapshot {
     fn from_function(func: &FunctionMetrics) -> Self {
         Self {
             line: func.line(),
-            lines: func.lines(),
-            cognitive: func.cognitive(),
-            cyclomatic: func.cyclomatic(),
-            nesting: func.nesting(),
-            npath: func.npath().clone(),
-            exits: func.exits(),
+            metrics: func.metrics().clone(),
         }
     }
 
@@ -132,33 +122,8 @@ impl MetricSnapshot {
     }
 
     #[must_use]
-    pub const fn lines(&self) -> usize {
-        self.lines
-    }
-
-    #[must_use]
-    pub const fn cognitive(&self) -> u64 {
-        self.cognitive
-    }
-
-    #[must_use]
-    pub const fn cyclomatic(&self) -> u64 {
-        self.cyclomatic
-    }
-
-    #[must_use]
-    pub const fn nesting(&self) -> u64 {
-        self.nesting
-    }
-
-    #[must_use]
-    pub const fn npath(&self) -> &BigUint {
-        &self.npath
-    }
-
-    #[must_use]
-    pub const fn exits(&self) -> u64 {
-        self.exits
+    pub const fn metrics(&self) -> &Metrics {
+        &self.metrics
     }
 }
 
@@ -1435,6 +1400,7 @@ fn index_by_occurrence(funcs: &[FunctionMetrics]) -> HashMap<(String, usize), &F
 }
 
 fn build_added_diff(after: &FunctionMetrics) -> FunctionDiff {
+    let metrics = after.metrics();
     FunctionDiff {
         name: after.name().to_owned(),
         file: after.file().to_owned(),
@@ -1442,15 +1408,16 @@ fn build_added_diff(after: &FunctionMetrics) -> FunctionDiff {
         change: FunctionChange::Added {
             after: MetricSnapshot::from_function(after),
         },
-        cognitive_delta: i128::from(after.cognitive()),
-        cyclomatic_delta: i128::from(after.cyclomatic()),
-        nesting_delta: i128::from(after.nesting()),
-        exits_delta: i128::from(after.exits()),
-        lines_delta: usize_to_i128(after.lines()),
+        cognitive_delta: i128::from(metrics.cognitive()),
+        cyclomatic_delta: i128::from(metrics.cyclomatic()),
+        nesting_delta: i128::from(metrics.nesting()),
+        exits_delta: i128::from(metrics.exits()),
+        lines_delta: usize_to_i128(metrics.lines()),
     }
 }
 
 fn build_removed_diff(before: &FunctionMetrics) -> FunctionDiff {
+    let metrics = before.metrics();
     FunctionDiff {
         name: before.name().to_owned(),
         file: before.file().to_owned(),
@@ -1458,21 +1425,22 @@ fn build_removed_diff(before: &FunctionMetrics) -> FunctionDiff {
         change: FunctionChange::Removed {
             before: MetricSnapshot::from_function(before),
         },
-        cognitive_delta: -i128::from(before.cognitive()),
-        cyclomatic_delta: -i128::from(before.cyclomatic()),
-        nesting_delta: -i128::from(before.nesting()),
-        exits_delta: -i128::from(before.exits()),
-        lines_delta: -usize_to_i128(before.lines()),
+        cognitive_delta: -i128::from(metrics.cognitive()),
+        cyclomatic_delta: -i128::from(metrics.cyclomatic()),
+        nesting_delta: -i128::from(metrics.nesting()),
+        exits_delta: -i128::from(metrics.exits()),
+        lines_delta: -usize_to_i128(metrics.lines()),
     }
 }
 
 fn build_changed_diff(before: &FunctionMetrics, after: &FunctionMetrics) -> Option<FunctionDiff> {
-    let cog = i128::from(after.cognitive()) - i128::from(before.cognitive());
-    let cyc = i128::from(after.cyclomatic()) - i128::from(before.cyclomatic());
-    let nest = i128::from(after.nesting()) - i128::from(before.nesting());
-    let exits = i128::from(after.exits()) - i128::from(before.exits());
-    let lines = usize_to_i128(after.lines()) - usize_to_i128(before.lines());
-    let npath_changed = before.npath() != after.npath();
+    let (b, a) = (before.metrics(), after.metrics());
+    let cog = i128::from(a.cognitive()) - i128::from(b.cognitive());
+    let cyc = i128::from(a.cyclomatic()) - i128::from(b.cyclomatic());
+    let nest = i128::from(a.nesting()) - i128::from(b.nesting());
+    let exits = i128::from(a.exits()) - i128::from(b.exits());
+    let lines = usize_to_i128(a.lines()) - usize_to_i128(b.lines());
+    let npath_changed = b.npath() != a.npath();
 
     if cog == 0 && cyc == 0 && nest == 0 && exits == 0 && lines == 0 && !npath_changed {
         return None;
@@ -1543,8 +1511,14 @@ fn compare_npath_delta_desc(a: &FunctionDiff, b: &FunctionDiff) -> Ordering {
 
 fn npath_signed_rank(diff: &FunctionDiff) -> (i8, BigUint) {
     let zero = BigUint::ZERO;
-    let before = diff.change.before().map_or(&zero, MetricSnapshot::npath);
-    let after = diff.change.after().map_or(&zero, MetricSnapshot::npath);
+    let before = diff
+        .change
+        .before()
+        .map_or(&zero, |before| before.metrics().npath());
+    let after = diff
+        .change
+        .after()
+        .map_or(&zero, |after| after.metrics().npath());
 
     match after.cmp(before) {
         Ordering::Greater => (1, after - before),

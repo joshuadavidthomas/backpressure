@@ -122,28 +122,29 @@ impl MetricFilters {
     /// True when `func` satisfies every configured minimum threshold (inclusive `>=`).
     #[must_use]
     pub const fn matches_function(&self, func: &FunctionMetrics) -> bool {
+        let metrics = func.metrics();
         if let Some(min) = self.cognitive
-            && func.cognitive() < min
+            && metrics.cognitive() < min
         {
             return false;
         }
         if let Some(min) = self.cyclomatic
-            && func.cyclomatic() < min
+            && metrics.cyclomatic() < min
         {
             return false;
         }
         if let Some(min) = self.nesting
-            && func.nesting() < min
+            && metrics.nesting() < min
         {
             return false;
         }
         if let Some(min) = self.exits
-            && func.exits() < min
+            && metrics.exits() < min
         {
             return false;
         }
         if let Some(min) = self.lines
-            && func.lines() < min
+            && metrics.lines() < min
         {
             return false;
         }

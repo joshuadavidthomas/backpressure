@@ -303,10 +303,11 @@ fn build_file_hotspot(path: Utf8PathBuf, file: &FileMetrics, commits: u64) -> Fi
     let mut max_nesting = 0u64;
 
     for func in file.functions() {
-        total_cognitive = total_cognitive.saturating_add(func.cognitive());
-        max_cognitive = max_cognitive.max(func.cognitive());
-        max_cyclomatic = max_cyclomatic.max(func.cyclomatic());
-        max_nesting = max_nesting.max(func.nesting());
+        let metrics = func.metrics();
+        total_cognitive = total_cognitive.saturating_add(metrics.cognitive());
+        max_cognitive = max_cognitive.max(metrics.cognitive());
+        max_cyclomatic = max_cyclomatic.max(metrics.cyclomatic());
+        max_nesting = max_nesting.max(metrics.nesting());
     }
 
     FileHotspot {

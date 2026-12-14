@@ -108,14 +108,15 @@ fn summarize_file_row(file: &FileMetrics) -> (FileRow<'_>, BigUint) {
 
     for func in file.functions() {
         fn_count += 1;
-        total_cog = total_cog.saturating_add(func.cognitive());
-        max_cog = max_cog.max(func.cognitive());
-        max_cyc = max_cyc.max(func.cyclomatic());
-        max_nest = max_nest.max(func.nesting());
-        if func.npath() > &max_npath {
-            max_npath.clone_from(func.npath());
+        let metrics = func.metrics();
+        total_cog = total_cog.saturating_add(metrics.cognitive());
+        max_cog = max_cog.max(metrics.cognitive());
+        max_cyc = max_cyc.max(metrics.cyclomatic());
+        max_nest = max_nest.max(metrics.nesting());
+        if metrics.npath() > &max_npath {
+            max_npath.clone_from(metrics.npath());
         }
-        max_exits = max_exits.max(func.exits());
+        max_exits = max_exits.max(metrics.exits());
     }
 
     let row = FileRow {

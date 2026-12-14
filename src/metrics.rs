@@ -71,6 +71,50 @@ impl MetricKind {
     }
 }
 
+/// Complexity and size values measured for one function, shared by every report that shows them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Metrics {
+    lines: usize,
+    cognitive: u64,
+    cyclomatic: u64,
+    nesting: u64,
+    #[serde(serialize_with = "serialize_npath")]
+    npath: BigUint,
+    exits: u64,
+}
+
+impl Metrics {
+    #[must_use]
+    pub const fn lines(&self) -> usize {
+        self.lines
+    }
+
+    #[must_use]
+    pub const fn cognitive(&self) -> u64 {
+        self.cognitive
+    }
+
+    #[must_use]
+    pub const fn cyclomatic(&self) -> u64 {
+        self.cyclomatic
+    }
+
+    #[must_use]
+    pub const fn nesting(&self) -> u64 {
+        self.nesting
+    }
+
+    #[must_use]
+    pub const fn npath(&self) -> &BigUint {
+        &self.npath
+    }
+
+    #[must_use]
+    pub const fn exits(&self) -> u64 {
+        self.exits
+    }
+}
+
 /// Complexity and size metrics for a single function or method.
 #[derive(Debug, Clone, Serialize)]
 pub struct FunctionMetrics {
@@ -79,13 +123,8 @@ pub struct FunctionMetrics {
     language: Arc<str>,
     line: usize,
     end_line: usize,
-    lines: usize,
-    cognitive: u64,
-    cyclomatic: u64,
-    nesting: u64,
-    #[serde(serialize_with = "serialize_npath")]
-    npath: BigUint,
-    exits: u64,
+    #[serde(flatten)]
+    metrics: Metrics,
 }
 
 impl FunctionMetrics {
@@ -125,48 +164,24 @@ impl FunctionMetrics {
     }
 
     #[must_use]
-    pub const fn lines(&self) -> usize {
-        self.lines
-    }
-
-    #[must_use]
-    pub const fn cognitive(&self) -> u64 {
-        self.cognitive
-    }
-
-    #[must_use]
-    pub const fn cyclomatic(&self) -> u64 {
-        self.cyclomatic
-    }
-
-    #[must_use]
-    pub const fn nesting(&self) -> u64 {
-        self.nesting
-    }
-
-    #[must_use]
-    pub const fn npath(&self) -> &BigUint {
-        &self.npath
-    }
-
-    #[must_use]
-    pub const fn exits(&self) -> u64 {
-        self.exits
+    pub const fn metrics(&self) -> &Metrics {
+        &self.metrics
     }
 
     /// Compare two functions descending by `metric`, breaking ties deterministically.
     #[must_use]
     pub fn cmp_by_desc(&self, other: &Self, metric: MetricKind) -> Ordering {
+        let (ours, theirs) = (&self.metrics, &other.metrics);
         let primary = match metric {
-            MetricKind::Cognitive => other.cognitive.cmp(&self.cognitive),
-            MetricKind::Cyclomatic => other.cyclomatic.cmp(&self.cyclomatic),
-            MetricKind::Nesting => other.nesting.cmp(&self.nesting),
-            MetricKind::NPath => other.npath.cmp(&self.npath),
-            MetricKind::Exits => other.exits.cmp(&self.exits),
-            MetricKind::Lines => other.lines.cmp(&self.lines),
+            MetricKind::Cognitive => theirs.cognitive.cmp(&ours.cognitive),
+            MetricKind::Cyclomatic => theirs.cyclomatic.cmp(&ours.cyclomatic),
+            MetricKind::Nesting => theirs.nesting.cmp(&ours.nesting),
+            MetricKind::NPath => theirs.npath.cmp(&ours.npath),
+            MetricKind::Exits => theirs.exits.cmp(&ours.exits),
+            MetricKind::Lines => theirs.lines.cmp(&ours.lines),
         };
         primary
-            .then_with(|| other.cognitive.cmp(&self.cognitive))
+            .then_with(|| theirs.cognitive.cmp(&ours.cognitive))
             .then_with(|| self.file.cmp(&other.file))
             .then_with(|| self.line.cmp(&other.line))
             .then_with(|| self.name.cmp(&other.name))
@@ -523,8 +538,9 @@ impl RepoReport {
             entry.functions += file.functions.len();
             entry.lines += file.lines;
             for func in &file.functions {
-                entry.total_cognitive = entry.total_cognitive.saturating_add(func.cognitive);
-                entry.max_cognitive = entry.max_cognitive.max(func.cognitive);
+                entry.total_cognitive =
+                    entry.total_cognitive.saturating_add(func.metrics.cognitive);
+                entry.max_cognitive = entry.max_cognitive.max(func.metrics.cognitive);
             }
             let file_dup = dup_by_file
                 .get(file.path.as_ref())
@@ -535,11 +551,11 @@ impl RepoReport {
         }
         let languages = by_lang.into_values().map(LanguageAcc::finish).collect();
 
-        let cognitive = summarize_u64(&selected, ShowTotal::Yes, FunctionMetrics::cognitive);
-        let cyclomatic = summarize_u64(&selected, ShowTotal::Yes, FunctionMetrics::cyclomatic);
-        let nesting = summarize_u64(&selected, ShowTotal::No, FunctionMetrics::nesting);
+        let cognitive = summarize_u64(&selected, ShowTotal::Yes, Metrics::cognitive);
+        let cyclomatic = summarize_u64(&selected, ShowTotal::Yes, Metrics::cyclomatic);
+        let nesting = summarize_u64(&selected, ShowTotal::No, Metrics::nesting);
         let npath = summarize_npath(&selected);
-        let exits = summarize_u64(&selected, ShowTotal::Yes, FunctionMetrics::exits);
+        let exits = summarize_u64(&selected, ShowTotal::Yes, Metrics::exits);
 
         Self {
             files: file_metrics.len(),
@@ -859,12 +875,14 @@ pub(crate) fn finish_function_metrics(
         language: Arc::clone(language_slug),
         line,
         end_line,
-        lines,
-        cognitive: flow.cognitive,
-        cyclomatic: flow.cyclomatic,
-        nesting: flow.max_nesting,
-        npath,
-        exits,
+        metrics: Metrics {
+            lines,
+            cognitive: flow.cognitive,
+            cyclomatic: flow.cyclomatic,
+            nesting: flow.max_nesting,
+            npath,
+            exits,
+        },
     }
 }
 
@@ -1600,7 +1618,7 @@ enum ShowTotal {
 
 fn summarize_u64<F>(funcs: &[&FunctionMetrics], show_total: ShowTotal, extract: F) -> MetricSummary
 where
-    F: Fn(&FunctionMetrics) -> u64,
+    F: Fn(&Metrics) -> u64,
 {
     if funcs.is_empty() {
         return MetricSummary {
@@ -1618,7 +1636,7 @@ where
     let mut values = Vec::with_capacity(funcs.len());
 
     for &func in funcs {
-        let val = extract(func);
+        let val = extract(&func.metrics);
         values.push(val);
         total = total.saturating_add(val);
         let replace = match worst {
@@ -1666,13 +1684,13 @@ fn summarize_npath(funcs: &[&FunctionMetrics]) -> MetricSummary {
     let mut values: Vec<&BigUint> = Vec::with_capacity(funcs.len());
 
     for &func in funcs {
-        let np = func.npath();
+        let np = func.metrics().npath();
         values.push(np);
         let replace = match worst {
             None => true,
             Some(current) => {
-                np > current.npath()
-                    || (np == current.npath()
+                np > current.metrics().npath()
+                    || (np == current.metrics().npath()
                         && (func.file(), func.line(), func.name())
                             < (current.file(), current.line(), current.name()))
             }
@@ -1691,7 +1709,10 @@ fn summarize_npath(funcs: &[&FunctionMetrics]) -> MetricSummary {
         avg: None,
         p50,
         p95,
-        max: worst.map_or_else(|| String::from("0"), |func| func.npath().to_string()),
+        max: worst.map_or_else(
+            || String::from("0"),
+            |func| func.metrics().npath().to_string(),
+        ),
         worst: worst.map(WorstFunction::of),
     }
 }

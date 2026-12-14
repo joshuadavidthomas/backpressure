@@ -85,17 +85,18 @@ fn render_function_explanation<W: Write>(
     color: ResolvedColor,
     writer: &mut W,
 ) -> Result<(), Error> {
-    let metrics = func.metrics();
+    let function = func.metrics();
+    let metrics = function.metrics();
     let mut header = new_buffer(color);
-    write_heading(&mut header, metrics.name())?;
+    write_heading(&mut header, function.name())?;
     write!(header, "  ").map_err(Error::Write)?;
     write_dim_fmt(
         &mut header,
         format_args!(
             "{}:{}-{}\n",
-            metrics.file(),
-            metrics.line(),
-            metrics.end_line()
+            function.file(),
+            function.line(),
+            function.end_line()
         ),
     )?;
 

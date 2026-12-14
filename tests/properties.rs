@@ -26,10 +26,10 @@ fn assert_file_invariants(metrics: &FileMetrics) {
     let one = BigUint::from(1u8);
     for func in metrics.functions() {
         assert!(func.line() >= 1);
-        assert!(func.lines() >= 1);
-        assert!(func.cyclomatic() >= 1);
-        assert!(func.npath() >= &one);
-        assert!(func.exits() >= 1);
+        assert!(func.metrics().lines() >= 1);
+        assert!(func.metrics().cyclomatic() >= 1);
+        assert!(func.metrics().npath() >= &one);
+        assert!(func.metrics().exits() >= 1);
     }
 }
 
@@ -136,11 +136,11 @@ proptest! {
         assert_eq!(first.functions().len(), second.functions().len());
         for (a, b) in first.functions().iter().zip(second.functions()) {
             assert_eq!(a.name(), b.name());
-            assert_eq!(a.cognitive(), b.cognitive());
-            assert_eq!(a.cyclomatic(), b.cyclomatic());
-            assert_eq!(a.nesting(), b.nesting());
-            assert_eq!(a.npath(), b.npath());
-            assert_eq!(a.exits(), b.exits());
+            assert_eq!(a.metrics().cognitive(), b.metrics().cognitive());
+            assert_eq!(a.metrics().cyclomatic(), b.metrics().cyclomatic());
+            assert_eq!(a.metrics().nesting(), b.metrics().nesting());
+            assert_eq!(a.metrics().npath(), b.metrics().npath());
+            assert_eq!(a.metrics().exits(), b.metrics().exits());
         }
     }
 
@@ -160,11 +160,11 @@ proptest! {
         assert_eq!(metrics.functions().len(), 1);
         let func = &metrics.functions()[0];
         let count_u64 = u64::from(count);
-        assert_eq!(func.cognitive(), count_u64);
-        assert_eq!(func.cyclomatic(), count_u64 + 1);
-        assert_eq!(func.nesting(), u64::from(count > 0));
-        assert_eq!(func.npath(), &BigUint::from(2u8).pow(count));
-        assert_eq!(func.exits(), 1);
+        assert_eq!(func.metrics().cognitive(), count_u64);
+        assert_eq!(func.metrics().cyclomatic(), count_u64 + 1);
+        assert_eq!(func.metrics().nesting(), u64::from(count > 0));
+        assert_eq!(func.metrics().npath(), &BigUint::from(2u8).pow(count));
+        assert_eq!(func.metrics().exits(), 1);
     }
 
     #[test]
@@ -190,10 +190,10 @@ proptest! {
 
         assert_eq!(metrics.functions().len(), 1);
         let func = &metrics.functions()[0];
-        assert_eq!(func.nesting(), depth);
-        assert_eq!(func.cyclomatic(), depth + 1);
-        assert_eq!(func.cognitive(), depth * (depth + 1) / 2);
-        assert_eq!(func.npath(), &BigUint::from(depth + 1));
+        assert_eq!(func.metrics().nesting(), depth);
+        assert_eq!(func.metrics().cyclomatic(), depth + 1);
+        assert_eq!(func.metrics().cognitive(), depth * (depth + 1) / 2);
+        assert_eq!(func.metrics().npath(), &BigUint::from(depth + 1));
     }
 
     #[test]
@@ -225,10 +225,10 @@ proptest! {
         let flat_fn = &flat.functions()[0];
         let nested_fn = &nested.functions()[0];
 
-        assert!(nested_fn.cognitive() > flat_fn.cognitive());
-        assert!(nested_fn.cyclomatic() > flat_fn.cyclomatic());
-        assert!(nested_fn.nesting() > flat_fn.nesting());
-        assert!(nested_fn.npath() >= flat_fn.npath());
+        assert!(nested_fn.metrics().cognitive() > flat_fn.metrics().cognitive());
+        assert!(nested_fn.metrics().cyclomatic() > flat_fn.metrics().cyclomatic());
+        assert!(nested_fn.metrics().nesting() > flat_fn.metrics().nesting());
+        assert!(nested_fn.metrics().npath() >= flat_fn.metrics().npath());
     }
 
     #[test]

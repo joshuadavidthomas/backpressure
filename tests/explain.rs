@@ -56,12 +56,7 @@ fn explain_sample(path: &str, slug: &str, source: &str) -> FileExplanation {
         assert_eq!(func_exp.metrics().name(), func_met.name());
         assert_eq!(func_exp.metrics().line(), func_met.line());
         assert_eq!(func_exp.metrics().end_line(), func_met.end_line());
-        assert_eq!(func_exp.metrics().lines(), func_met.lines());
-        assert_eq!(func_exp.metrics().cognitive(), func_met.cognitive());
-        assert_eq!(func_exp.metrics().cyclomatic(), func_met.cyclomatic());
-        assert_eq!(func_exp.metrics().nesting(), func_met.nesting());
-        assert_eq!(func_exp.metrics().npath(), func_met.npath());
-        assert_eq!(func_exp.metrics().exits(), func_met.exits());
+        assert_eq!(func_exp.metrics().metrics(), func_met.metrics());
         assert_invariants(func_exp);
     }
 
@@ -75,7 +70,7 @@ fn assert_invariants(func: &FunctionExplanation) {
     let cog_sum: u64 = contributors.iter().map(Contributor::cognitive).sum();
     assert_eq!(
         cog_sum,
-        metrics.cognitive(),
+        metrics.metrics().cognitive(),
         "{}: sum(contributor.cognitive) must equal metrics.cognitive()",
         metrics.name()
     );
@@ -83,7 +78,7 @@ fn assert_invariants(func: &FunctionExplanation) {
     let cyc_sum: u64 = contributors.iter().map(Contributor::cyclomatic).sum();
     assert_eq!(
         1 + cyc_sum,
-        metrics.cyclomatic(),
+        metrics.metrics().cyclomatic(),
         "{}: 1 + sum(contributor.cyclomatic) must equal metrics.cyclomatic()",
         metrics.name()
     );
@@ -95,7 +90,7 @@ fn assert_invariants(func: &FunctionExplanation) {
         .unwrap_or(0);
     assert_eq!(
         max_depth,
-        metrics.nesting(),
+        metrics.metrics().nesting(),
         "{}: max(contributor.depth) must equal metrics.nesting()",
         metrics.name()
     );
@@ -116,17 +111,17 @@ fn assert_invariants(func: &FunctionExplanation) {
 
     if exit_count == 0 {
         assert_eq!(
-            metrics.exits(),
+            metrics.metrics().exits(),
             1,
             "{}: function with 0 explicit exits must report exits == 1",
             metrics.name()
         );
     } else {
         assert!(
-            metrics.exits() == exit_count || metrics.exits() == exit_count + 1,
+            metrics.metrics().exits() == exit_count || metrics.metrics().exits() == exit_count + 1,
             "{}: exits ({}) must equal explicit_exits ({exit_count}) or explicit_exits + 1",
             metrics.name(),
-            metrics.exits()
+            metrics.metrics().exits()
         );
     }
 }
@@ -202,22 +197,25 @@ fn complex_rust(items: &[i32], a: bool, b: bool, c: bool) -> i32 {
     let linear = &file.functions()[0];
     assert_eq!(linear.metrics().name(), "linear");
     assert_eq!(linear.contributors(), []);
-    assert_eq!(linear.metrics().cognitive(), 0);
-    assert_eq!(linear.metrics().cyclomatic(), 1);
-    assert_eq!(linear.metrics().nesting(), 0);
-    assert_eq!(linear.metrics().exits(), 1);
+    assert_eq!(linear.metrics().metrics().cognitive(), 0);
+    assert_eq!(linear.metrics().metrics().cyclomatic(), 1);
+    assert_eq!(linear.metrics().metrics().nesting(), 0);
+    assert_eq!(linear.metrics().metrics().exits(), 1);
 
     let bad = &file.functions()[1];
     assert_eq!(bad.metrics().name(), "cost_bad");
-    assert_eq!(bad.metrics().cognitive(), 9);
-    assert_eq!(bad.metrics().cyclomatic(), 4);
-    assert_eq!(bad.metrics().nesting(), 3);
+    assert_eq!(bad.metrics().metrics().cognitive(), 9);
+    assert_eq!(bad.metrics().metrics().cyclomatic(), 4);
+    assert_eq!(bad.metrics().metrics().nesting(), 3);
     assert_eq!(bad.explicit_exits(), 4);
 
     let complex = &file.functions()[2];
     assert_eq!(complex.metrics().name(), "complex_rust");
     assert_eq!(complex.explicit_exits(), 3);
-    assert_eq!(complex.metrics().exits(), complex.explicit_exits().max(1));
+    assert_eq!(
+        complex.metrics().metrics().exits(),
+        complex.explicit_exits().max(1)
+    );
     assert!(
         complex
             .contributors()
@@ -319,9 +317,9 @@ def only_lambda_logic(items):
     );
 
     let lambda_fn = &file.functions()[1];
-    assert_eq!(lambda_fn.metrics().nesting(), 0);
+    assert_eq!(lambda_fn.metrics().metrics().nesting(), 0);
     assert_eq!(lambda_fn.explicit_exits(), 1);
-    assert_eq!(lambda_fn.metrics().exits(), 1);
+    assert_eq!(lambda_fn.metrics().metrics().exits(), 1);
 }
 
 #[test]
@@ -331,7 +329,7 @@ fn logical_sequence_ends_at_an_intervening_call() {
 
     let file = explain_sample("lookup.py", "python", source);
     let lookup = &file.functions()[0];
-    assert_eq!(lookup.metrics().cognitive(), 2);
+    assert_eq!(lookup.metrics().metrics().cognitive(), 2);
 
     let kinds: Vec<ContributorKind> = lookup
         .contributors()
@@ -381,7 +379,10 @@ function route(items: number[], a: boolean, b: boolean): number {
 
     let route = &file.functions()[0];
     assert_eq!(route.explicit_exits(), 3);
-    assert_eq!(route.metrics().exits(), route.explicit_exits().max(1));
+    assert_eq!(
+        route.metrics().metrics().exits(),
+        route.explicit_exits().max(1)
+    );
     assert!(
         route
             .contributors()
@@ -435,7 +436,10 @@ outer:
 
     let dispatch = &file.functions()[0];
     assert_eq!(dispatch.explicit_exits(), 2);
-    assert_eq!(dispatch.metrics().exits(), dispatch.explicit_exits().max(1));
+    assert_eq!(
+        dispatch.metrics().metrics().exits(),
+        dispatch.explicit_exits().max(1)
+    );
     assert!(
         dispatch
             .contributors()
