@@ -18,6 +18,8 @@ and this project attempts to adhere to [Semantic Versioning](https://semver.org/
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-14
+
 Initial release! 🎉
 
 ### Added
@@ -36,7 +38,6 @@ Initial release! 🎉
 - Added 24 official language packs: Bash, BAML, C, C++, C#, Dart, Elixir, Exact, Go, Haskell, Java, JavaScript, Julia, Kotlin, Lua, OCaml, PHP, Python, Ruby, Rust, Scala, Swift, TypeScript, and Zig.
 - Added `.bp.toml` and user-level config for excluding paths, tuning duplicate detection, and defining languages without a pack.
 - Added a companion agent skill, installed with `bp skill install`.
-- `bp lang update` and `bp lang add` say why they reinstalled a pack, such as a changed query or pack version.
 - Added `bp self check` and `bp self update` to check for and install the latest release of a prebuilt `bp`, then update installed language packs to match. `bp` never checks for updates on its own.
 - Added prebuilt binaries for Linux, macOS, and Windows on x86_64 and arm64, on GitHub Releases with build attestations, and the `backpressure` crate on crates.io.
 
@@ -45,4 +46,5 @@ Initial release! 🎉
 - Josh Thomas <josh@joshthomas.dev> (maintainer)
 - Han Ming ([@hanming5](https://github.com/hanming5)), thanks for [#53](https://github.com/joshuadavidthomas/backpressure/pull/53)!
 
-[unreleased]: https://github.com/joshuadavidthomas/backpressure/commits/main
+[unreleased]: https://github.com/joshuadavidthomas/backpressure/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/joshuadavidthomas/backpressure/releases/tag/v0.1.0
