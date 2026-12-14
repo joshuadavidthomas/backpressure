@@ -46,7 +46,7 @@ Examples:
 const UPDATE_AFTER_LONG_HELP: &str = "\
 Reinstalls each pack from where it was installed: official packs from the release or commit this bp was built from, --path packs from their directory, and --git packs from their repository. After upgrading bp, run it to get the packs that match the new version.
 
-A pack whose manifest, query, and grammar are unchanged is skipped; --reinstall rebuilds it anyway.
+A pack whose manifest, query, and grammar are unchanged is skipped; --reinstall rebuilds it anyway. Each reinstalled pack's line ends with why, such as `(query for rust changed)` or `(reinstall requested)`.
 
 Examples:
   bp lang update
@@ -322,21 +322,26 @@ fn write_pack_outcomes<W: Write>(
 ) -> Result<(), Failure> {
     for pack in packs {
         let langs = pack.languages().join(", ");
-        match pack.action() {
-            InstallAction::Installed => writeln!(
-                writer,
-                "{verb} pack `{}` v{} ({langs}) -> {}",
-                pack.name(),
-                pack.version(),
-                pack.dest()
-            )?,
-            InstallAction::AlreadyUpToDate => writeln!(
-                writer,
-                "Pack `{}` v{} ({langs}) is already up to date",
-                pack.name(),
-                pack.version()
-            )?,
-        }
+        let reason = match pack.action() {
+            InstallAction::AlreadyUpToDate => {
+                writeln!(
+                    writer,
+                    "Pack `{}` v{} ({langs}) is already up to date",
+                    pack.name(),
+                    pack.version()
+                )?;
+                continue;
+            }
+            InstallAction::Installed => String::new(),
+            InstallAction::Reinstalled(reason) => format!(" ({reason})"),
+        };
+        writeln!(
+            writer,
+            "{verb} pack `{}` v{} ({langs}) -> {}{reason}",
+            pack.name(),
+            pack.version(),
+            pack.dest()
+        )?;
     }
     Ok(())
 }
