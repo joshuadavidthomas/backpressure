@@ -72,7 +72,6 @@ jobs:
     timeout-minutes: 30
     environment: release
     permissions:
-      actions: read # This run's jobs, for the release notes.
       attestations: read # Verify the archives' provenance in the smoke test.
       contents: write # Create, upload to, and publish the GitHub release.
       id-token: write # Exchange for a short-lived crates.io token.

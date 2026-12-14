@@ -11,10 +11,10 @@
 #   verify-assets TAG DIR  Each asset of TAG's draft has a local copy in DIR with the sha256
 #                          GitHub reports for it.
 #   download TAG ASSET DIR Download one asset of TAG's draft into DIR.
-#   publish TAG            Publish the draft: its notes plus the jobs this run passed.
+#   publish TAG            Publish the draft as it is, its notes unchanged.
 #
-# Needs GH_REPO and GH_TOKEN for everything but `notes`; check also GITHUB_SHA, publish also
-# GITHUB_RUN_ID and GITHUB_SERVER_URL. Run from the repository root.
+# Needs GH_REPO and GH_TOKEN for everything but `notes`; check also GITHUB_SHA. Run from the
+# repository root.
 set -euo pipefail
 
 usage() {
@@ -152,21 +152,9 @@ download)
 	;;
 publish)
 	id=$(draft_json | jq -r .id)
-	run=$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID
-	notes=$(mktemp)
-	{
-		"$0" notes "$tag"
-		printf '\n## Release checks\n\n[%s](%s) passed:\n\n| Job | Time |\n| --- | --- |\n' "$GITHUB_RUN_ID" "$run"
-		# shellcheck disable=SC2016 # a jq program, not shell
-		gh api --paginate "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --jq '
-			.jobs[] | select(.conclusion == "success")
-			| ((.completed_at | fromdateiso8601) - (.started_at | fromdateiso8601)) as $s
-			| "| [\(.name)](\(.html_url)) | \($s / 60 | floor) min \($s % 60) s |"' | sort
-	} >"$notes"
 	latest=true
 	if is_rc; then latest=false; fi
-	gh api -X PATCH "repos/$GH_REPO/releases/$id" -F draft=false -F "body=@$notes" \
-		-f make_latest="$latest" --jq .html_url
+	gh api -X PATCH "repos/$GH_REPO/releases/$id" -F draft=false -f make_latest="$latest" --jq .html_url
 	;;
 *)
 	usage
