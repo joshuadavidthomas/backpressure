@@ -233,59 +233,77 @@ impl LangCommand {
                 active,
                 config,
             } => match (*available, *active) {
-                (_, ListScope::Active) => {
-                    let loaded = load_config(Utf8Path::new("."), config.as_deref())?;
-                    Ok(render_languages(loaded.registry(), color, writer)?)
-                }
+                (_, ListScope::Active) => list_active(config.as_deref(), color, writer),
                 (ListScope::Available, _) => list_packs(PackListScope::Available, color, writer),
                 _ => list_packs(PackListScope::Installed, color, writer),
             },
-            Self::Remove { names } => {
-                let root = packs_dir()?;
-                for name in names {
-                    let removed = remove_pack(&root, name)?;
-                    writeln!(writer, "Removed pack `{name}` ({removed})")?;
-                }
-                Ok(())
-            }
-            Self::Update { names, reinstall } => {
-                let updated = update_packs(&packs_dir()?, names, *reinstall)?;
-                if updated.is_empty() {
-                    writeln!(writer, "No language packs installed.")?;
-                    return Ok(());
-                }
-                write_pack_outcomes(writer, &updated, "Updated")
-            }
-            Self::Init { dir, name } => {
-                let pack_name = match name {
-                    Some(explicit) => explicit.clone(),
-                    None => {
-                        PackName::new(dir.file_name().ok_or_else(|| Error::InvalidPackName {
-                            name: dir.to_string(),
-                            reason: InvalidPackNameReason::MissingDirName,
-                        })?)?
-                    }
-                };
-                let manifest = init_pack(dir, &pack_name)?;
-                writeln!(
-                    writer,
-                    "Initialized language pack `{pack_name}` at {manifest}"
-                )?;
-                Ok(())
-            }
-            Self::Cache { action } => {
-                let (mode, verb) = match action {
-                    CacheCommand::Clean => (CacheMaintenance::Clean, "Cleaned"),
-                    CacheCommand::Prune => (CacheMaintenance::Prune, "Pruned"),
-                };
-                let root = cache_dir()?;
-                let removed = maintain_cache(&root, mode)?.removed_entries();
-                let noun = if removed == 1 { "entry" } else { "entries" };
-                writeln!(writer, "{verb} {removed} cache {noun} in {root}")?;
-                Ok(())
-            }
+            Self::Remove { names } => remove(names, writer),
+            Self::Update { names, reinstall } => update(names, *reinstall, writer),
+            Self::Init { dir, name } => init(dir, name.as_ref(), writer),
+            Self::Cache { action } => cache(*action, writer),
         }
     }
+}
+
+fn list_active<W: Write>(
+    config: Option<&Utf8Path>,
+    color: ColorPreference,
+    writer: &mut W,
+) -> Result<(), Failure> {
+    let loaded = load_config(Utf8Path::new("."), config)?;
+    Ok(render_languages(loaded.registry(), color, writer)?)
+}
+
+fn remove<W: Write>(names: &[PackName], writer: &mut W) -> Result<(), Failure> {
+    let root = packs_dir()?;
+    for name in names {
+        let removed = remove_pack(&root, name)?;
+        writeln!(writer, "Removed pack `{name}` ({removed})")?;
+    }
+    Ok(())
+}
+
+fn update<W: Write>(
+    names: &[PackName],
+    reinstall: ReinstallMode,
+    writer: &mut W,
+) -> Result<(), Failure> {
+    let updated = update_packs(&packs_dir()?, names, reinstall)?;
+    if updated.is_empty() {
+        writeln!(writer, "No language packs installed.")?;
+        return Ok(());
+    }
+    write_pack_outcomes(writer, &updated, "Updated")
+}
+
+fn init<W: Write>(dir: &Utf8Path, name: Option<&PackName>, writer: &mut W) -> Result<(), Failure> {
+    let pack_name = if let Some(explicit) = name {
+        explicit.clone()
+    } else {
+        let dir_name = dir.file_name().ok_or_else(|| Error::InvalidPackName {
+            name: dir.to_string(),
+            reason: InvalidPackNameReason::MissingDirName,
+        })?;
+        PackName::new(dir_name)?
+    };
+    let manifest = init_pack(dir, &pack_name)?;
+    writeln!(
+        writer,
+        "Initialized language pack `{pack_name}` at {manifest}"
+    )?;
+    Ok(())
+}
+
+fn cache<W: Write>(action: CacheCommand, writer: &mut W) -> Result<(), Failure> {
+    let (mode, verb) = match action {
+        CacheCommand::Clean => (CacheMaintenance::Clean, "Cleaned"),
+        CacheCommand::Prune => (CacheMaintenance::Prune, "Pruned"),
+    };
+    let root = cache_dir()?;
+    let removed = maintain_cache(&root, mode)?.removed_entries();
+    let noun = if removed == 1 { "entry" } else { "entries" };
+    writeln!(writer, "{verb} {removed} cache {noun} in {root}")?;
+    Ok(())
 }
 
 fn list_packs<W: Write>(
