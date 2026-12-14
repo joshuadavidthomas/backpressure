@@ -366,6 +366,9 @@ pub enum Error {
         source: std::num::ParseIntError,
     },
 
+    #[error(transparent)]
+    SelfUpdate(#[from] crate::selfupdate::SelfUpdateError),
+
     #[error("failed to serialize JSON output: {0}")]
     Json(#[from] serde_json::Error),
 

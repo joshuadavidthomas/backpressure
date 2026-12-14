@@ -47,6 +47,18 @@ pub enum CommandMode<'a> {
     Hotspots(&'a HotspotsArgs),
     Lang(LangCommand),
     Skill(SkillCommand),
+    SelfUpdate(SelfCommand),
+}
+
+/// `bp self` subcommand: check for and install new releases of `bp`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
+pub enum SelfCommand {
+    /// Compare this bp with the latest stable release.
+    #[command(after_long_help = SELF_CHECK_AFTER_LONG_HELP)]
+    Check,
+    /// Replace this bp with the latest stable release, then update installed language packs.
+    #[command(after_long_help = SELF_UPDATE_AFTER_LONG_HELP)]
+    Update,
 }
 
 /// `bp skill` subcommand: manage the companion agent skill embedded in `bp`.
@@ -110,8 +122,11 @@ Refactoring moves:
   - Extract a cohesive sub-operation at `nesting >= 4` or high cognitive complexity; leave clear linear code inline.
   - When identical setup or context blocks repeat across call sites, push that work into the callee or context manager instead of copying it at each site.
 
+Keeping bp current:
+  `bp self check` says whether a newer release exists; `bp self update` installs it and updates your language packs. bp never checks on its own.
+
 Exit status:
-  bp exits 0 whenever analysis succeeds, whatever the numbers say: the metrics are advisory. A non-zero exit means bp itself failed, such as an invalid argument, an invalid config file, or a failed git command.
+  bp exits 0 whenever analysis succeeds, whatever the numbers say: the metrics are advisory. A non-zero exit means bp itself failed, such as an invalid argument, an invalid config file, or a failed git command. `bp self check` is the exception: its exit status says whether an update is available.
 
 Run `bp help <COMMAND>` for a command's views, options, output, and examples.";
 
@@ -231,6 +246,35 @@ Examples:
   bp lang init ./grammars/forma --name forma
   bp lang add --path ./my-lang";
 
+const SELF_AFTER_LONG_HELP: &str = "\
+bp never checks for updates on its own: only these commands go online. Pre-releases are never offered.
+
+Examples:
+  bp self check
+  bp self update";
+
+const SELF_CHECK_AFTER_LONG_HELP: &str = "\
+Asks GitHub for the latest stable release of bp and compares its version with this one. A pre-release, or a development build such as one built from a git checkout (`bp --version` names its commit), has no stable version to compare.
+
+Exit status:
+  0  This bp is the latest release, or newer.
+  1  A newer release is available.
+  2  This bp is a pre-release or development build, so the versions can't be compared.
+  3  The check failed, for example because GitHub couldn't be reached.
+
+Examples:
+  bp self check";
+
+const SELF_UPDATE_AFTER_LONG_HELP: &str = "\
+Downloads the latest stable release's archive for this platform from GitHub, checks it against the SHA-256 digest GitHub reports for it, and replaces this executable with the `bp` inside. Then it runs the new bp's `bp lang update`, so installed packs match the new version.
+
+Only a bp installed from a release archive replaces itself. A bp installed with `cargo install` is left alone (run `cargo install backpressure` to update it), and a pre-release or development build can't update itself.
+
+Exits 0 when bp was updated or is already the latest release, and 1 when the update or the pack update failed.
+
+Examples:
+  bp self update";
+
 const DIFF_AFTER_LONG_HELP: &str = "\
 What is compared:
   REF           The working tree, including untracked files that are not ignored, against REF (default: HEAD).
@@ -293,6 +337,12 @@ enum Command {
     Skill {
         #[command(subcommand)]
         action: SkillCommand,
+    },
+    /// Check for and install new releases of bp (`check`, `update`).
+    #[command(name = "self", after_long_help = SELF_AFTER_LONG_HELP)]
+    SelfUpdate {
+        #[command(subcommand)]
+        action: SelfCommand,
     },
 }
 
@@ -793,6 +843,7 @@ impl Cli {
             Command::Hotspots(args) => CommandMode::Hotspots(args),
             Command::Lang { action } => CommandMode::Lang(action.resolve()),
             Command::Skill { action } => CommandMode::Skill(*action),
+            Command::SelfUpdate { action } => CommandMode::SelfUpdate(*action),
         }
     }
 
