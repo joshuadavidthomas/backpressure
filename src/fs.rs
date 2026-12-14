@@ -1,6 +1,7 @@
 use std::fmt;
 use std::fs::File;
 use std::fs::OpenOptions;
+use std::io;
 use std::io::ErrorKind;
 use std::path::Path;
 #[cfg(windows)]
@@ -263,110 +264,101 @@ pub fn rm_rf(path: &Utf8Path) -> Result<(), Error> {
 /// Remove a pack directory while deferring `marker_file` deletion until last,
 /// so an interrupted removal leaves a recognizable directory for retry.
 pub(crate) fn rm_pack_dir(dir: &Utf8Path, marker_file: &str) -> Result<(), Error> {
-    let std_dir = dir.as_std_path();
-    let meta = match std::fs::symlink_metadata(std_dir) {
-        Ok(meta) => meta,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(err) => {
-            return Err(Error::Fs {
-                path: dir.to_owned(),
-                source: err,
-            });
-        }
+    let fs_err = |source| Error::Fs {
+        path: dir.to_owned(),
+        source,
     };
-
+    let std_dir = dir.as_std_path();
+    let Some(meta) = ignore_not_found(std::fs::symlink_metadata(std_dir)).map_err(fs_err)? else {
+        return Ok(());
+    };
     if !meta.is_dir() {
         return rm_rf(dir);
     }
 
     let marker_path = std_dir.join(marker_file);
-    rm_rf_inner(std_dir, Some(marker_path.as_path())).map_err(|err| Error::Fs {
-        path: dir.to_owned(),
-        source: err,
-    })?;
-
+    rm_rf_inner(std_dir, Some(marker_path.as_path())).map_err(fs_err)?;
     if marker_path.exists() {
-        remove_file_with_readonly_retry(&marker_path).map_err(|err| Error::Fs {
+        remove_file_with_readonly_retry(&marker_path).map_err(|source| Error::Fs {
             path: dir.join(marker_file),
-            source: err,
+            source,
         })?;
     }
 
-    match std::fs::remove_dir_all(std_dir) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(Error::Fs {
-            path: dir.to_owned(),
-            source: err,
-        }),
-    }
+    ignore_not_found(std::fs::remove_dir_all(std_dir)).map_err(fs_err)?;
+    Ok(())
 }
 
-fn rm_rf_inner(path: &Path, skip_file: Option<&Path>) -> std::io::Result<()> {
-    let meta = match std::fs::symlink_metadata(path) {
-        Ok(meta) => meta,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(err),
+/// Remove `path` (file, symlink, or directory tree), leaving `skip_file` in place.
+fn rm_rf_inner(path: &Path, skip_file: Option<&Path>) -> io::Result<()> {
+    let Some(meta) = ignore_not_found(std::fs::symlink_metadata(path))? else {
+        return Ok(());
     };
-
     if meta.file_type().is_symlink() {
         return remove_symlink_entry(path, &meta);
     }
-    if !meta.is_dir() {
-        if skip_file.is_some_and(|skip| skip == path) {
-            return Ok(());
-        }
-        return remove_file_with_readonly_retry(path);
+    if meta.is_dir() {
+        return remove_dir_tree(path, skip_file);
     }
-
-    let entries = match std::fs::read_dir(path) {
-        Ok(entries) => entries,
-        Err(err) if err.kind() == ErrorKind::PermissionDenied => {
-            make_dir_readable(path);
-            std::fs::read_dir(path)?
-        }
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(err),
-    };
-
-    for entry_res in entries {
-        let entry = entry_res?;
-        let child = entry.path();
-        if skip_file.is_some_and(|skip| skip == child) {
-            continue;
-        }
-        rm_rf_inner(&child, skip_file)?;
-    }
-
-    if skip_file.is_some_and(|skip| skip.parent() == Some(path)) {
+    if skip_file == Some(path) {
         return Ok(());
     }
+    remove_file_with_readonly_retry(path)
+}
 
-    match std::fs::remove_dir_all(path) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
-        Err(err) if err.kind() == ErrorKind::PermissionDenied => {
-            make_dir_readable(path);
-            std::fs::remove_dir_all(path)
+/// Remove the directory `path` and its contents. When `skip_file` is a direct child of
+/// `path`, both `skip_file` and `path` survive.
+fn remove_dir_tree(path: &Path, skip_file: Option<&Path>) -> io::Result<()> {
+    let make_readable = || make_dir_readable(path);
+    let Some(entries) = retry_after_permission_fix(|| std::fs::read_dir(path), make_readable)?
+    else {
+        return Ok(());
+    };
+    for entry in entries {
+        let child = entry?.path();
+        if skip_file != Some(child.as_path()) {
+            rm_rf_inner(&child, skip_file)?;
         }
+    }
+
+    if skip_file.and_then(Path::parent) == Some(path) {
+        return Ok(());
+    }
+    retry_after_permission_fix(|| std::fs::remove_dir_all(path), make_readable)?;
+    Ok(())
+}
+
+fn remove_file_with_readonly_retry(path: &Path) -> io::Result<()> {
+    retry_after_permission_fix(|| std::fs::remove_file(path), || clear_readonly(path))?;
+    Ok(())
+}
+
+/// Treat a missing path as already handled: `NotFound` becomes `Ok(None)`.
+fn ignore_not_found<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
         Err(err) => Err(err),
     }
 }
 
-fn remove_file_with_readonly_retry(path: &Path) -> std::io::Result<()> {
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+/// Run `op`, treating `NotFound` as `Ok(None)`. On `PermissionDenied`, run `fix` and retry
+/// `op` once, returning the retry's result as-is (a `NotFound` on the retry is an error).
+fn retry_after_permission_fix<T>(
+    op: impl Fn() -> io::Result<T>,
+    fix: impl FnOnce(),
+) -> io::Result<Option<T>> {
+    match ignore_not_found(op()) {
         Err(err) if err.kind() == ErrorKind::PermissionDenied => {
-            clear_readonly(path);
-            std::fs::remove_file(path)
+            fix();
+            op().map(Some)
         }
-        Err(err) => Err(err),
+        result => result,
     }
 }
 
 #[cfg(windows)]
-fn remove_symlink_entry(path: &Path, meta: &std::fs::Metadata) -> std::io::Result<()> {
+fn remove_symlink_entry(path: &Path, meta: &std::fs::Metadata) -> io::Result<()> {
     use std::os::windows::fs::FileTypeExt;
     if meta.file_type().is_symlink_dir() {
         std::fs::remove_dir(path)
@@ -376,7 +368,7 @@ fn remove_symlink_entry(path: &Path, meta: &std::fs::Metadata) -> std::io::Resul
 }
 
 #[cfg(not(windows))]
-fn remove_symlink_entry(path: &Path, _meta: &std::fs::Metadata) -> std::io::Result<()> {
+fn remove_symlink_entry(path: &Path, _meta: &std::fs::Metadata) -> io::Result<()> {
     std::fs::remove_file(path)
 }
 
@@ -459,10 +451,124 @@ pub fn resolve_path(base_dir: &Utf8Path, raw: &str) -> Utf8PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use camino::Utf8Path;
     use camino::Utf8PathBuf;
 
     use super::resolve_path;
+    use super::rm_pack_dir;
+    use super::rm_rf;
+    use super::rm_rf_inner;
+
+    fn utf8_root(dir: &tempfile::TempDir) -> Utf8PathBuf {
+        Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir")
+    }
+
+    /// Build `root/{marker, top.txt, nested/{deep.txt, inner/leaf.txt}}`.
+    fn populate(root: &Path) {
+        std::fs::create_dir_all(root.join("nested/inner")).expect("create nested dirs");
+        std::fs::write(root.join("marker"), b"marker").expect("write marker");
+        std::fs::write(root.join("top.txt"), b"top").expect("write top");
+        std::fs::write(root.join("nested/deep.txt"), b"deep").expect("write deep");
+        std::fs::write(root.join("nested/inner/leaf.txt"), b"leaf").expect("write leaf");
+    }
+
+    /// Create and populate `<dir>/tree`, returning its path.
+    fn populated_tree(dir: &tempfile::TempDir) -> Utf8PathBuf {
+        let root = utf8_root(dir).join("tree");
+        populate(root.as_std_path());
+        root
+    }
+
+    #[test]
+    fn rm_rf_treats_missing_path_as_removed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = utf8_root(&dir).join("missing");
+        rm_rf(&missing).expect("missing path is a no-op");
+        rm_pack_dir(&missing, "marker").expect("missing pack dir is a no-op");
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn rm_rf_removes_a_single_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = utf8_root(&dir).join("file.txt");
+        std::fs::write(&file, b"x").expect("write file");
+        rm_rf(&file).expect("remove file");
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn rm_rf_inner_keeps_skip_file_and_its_parent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("pack");
+        populate(&root);
+        let marker = root.join("marker");
+
+        rm_rf_inner(&root, Some(marker.as_path())).expect("remove all but marker");
+
+        assert!(marker.is_file());
+        let remaining: Vec<_> = std::fs::read_dir(&root)
+            .expect("read root")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        assert_eq!(remaining, vec![std::ffi::OsString::from("marker")]);
+    }
+
+    #[test]
+    fn rm_rf_inner_keeps_skip_file_when_it_is_the_target() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("marker");
+        std::fs::write(&file, b"marker").expect("write marker");
+        rm_rf_inner(&file, Some(file.as_path())).expect("skip target file");
+        assert!(file.is_file());
+    }
+
+    #[test]
+    fn rm_pack_dir_removes_tree_and_marker() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = populated_tree(&dir);
+        rm_pack_dir(&root, "marker").expect("remove pack dir");
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn rm_pack_dir_removes_a_non_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = utf8_root(&dir).join("pack");
+        std::fs::write(&file, b"not a dir").expect("write file");
+        rm_pack_dir(&file, "marker").expect("remove file in place of pack dir");
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn rm_rf_clears_readonly_files_in_nested_dirs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = populated_tree(&dir);
+        let leaf = root.join("nested/inner/leaf.txt");
+        let mut perms = std::fs::metadata(&leaf).expect("meta").permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&leaf, perms).expect("set readonly");
+
+        rm_rf(&root).expect("remove tree with a read-only file");
+        assert!(!root.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rm_rf_makes_unreadable_dirs_readable_before_removing() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = populated_tree(&dir);
+        let locked = root.join("nested/inner");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
+            .expect("lock dir");
+
+        rm_rf(&root).expect("remove tree with an unreadable dir");
+        assert!(!root.exists());
+    }
 
     #[test]
     fn resolve_path_joins_relative_onto_base() {
