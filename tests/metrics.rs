@@ -451,6 +451,14 @@ fn label(n: u8) u8 {
         else => 2,
     };
 }
+
+fn inline_label(n: u8) u8 {
+    return switch (n) {
+        0 => 0,
+        1 => 1,
+        inline else => 2,
+    };
+}
 ";
     let py = r"
 def label(n):
@@ -461,6 +469,12 @@ def label(n):
             return 1
         case _:  # anything else
             return 2
+
+def inline_suite(n):
+    match n:
+        case 0: return 0
+        case 1: return 1
+        case _: return 2
 ";
     for (path, slug, src) in [
         ("d.c", "c", c),
@@ -499,12 +513,30 @@ def sequence(p):
             return 1
         case _:
             return 0
+
+def wildcard_first_sequence(p):
+    match p:
+        case _, 1:
+            return 1
+        case _:
+            return 0
+
+def singleton_sequence(p):
+    match p:
+        case _,:
+            return 1
+        case _:
+            return 0
 ";
     let file = analyze("w.py", "python", source);
     // The guarded wildcard is an arm plus its `if` guard; the bare `_` adds nothing.
     assert_eq!(file.functions()[0].cyclomatic(), 3);
     // `case 1, _:` matches a two-item sequence, so it is a real arm.
     assert_eq!(file.functions()[1].cyclomatic(), 2);
+    // `case _, 1:` starts with `_` but still matches a two-item sequence.
+    assert_eq!(file.functions()[2].cyclomatic(), 2);
+    // `case _,:` (trailing comma) matches a one-item sequence, not arbitrary values.
+    assert_eq!(file.functions()[3].cyclomatic(), 2);
 }
 
 #[test]
