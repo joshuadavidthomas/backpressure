@@ -8,12 +8,6 @@ use rustc_hash::FxHashMap;
 use serde::Serialize;
 use termcolor::Buffer;
 
-use crate::dupes::DuplicateCluster;
-use crate::dupes::FirstLine;
-use crate::error::Error;
-use crate::metrics::RepoReport;
-use crate::query::count_merged_rows;
-
 use super::DuplicateLayout;
 use super::RenderOptions;
 use super::ResolvedColor;
@@ -23,6 +17,11 @@ use super::format::new_buffer;
 use super::format::write_commas_usize;
 use super::format::write_cyan;
 use super::format::write_dim;
+use crate::dupes::DuplicateCluster;
+use crate::dupes::FirstLine;
+use crate::error::Error;
+use crate::metrics::RepoReport;
+use crate::query::count_merged_rows;
 
 #[derive(Serialize)]
 pub(super) struct DuplicateFileRow<'a> {

@@ -2,13 +2,6 @@ use std::io::Write;
 
 use serde::Serialize;
 
-use crate::dupes::DuplicateCluster;
-use crate::error::Error;
-use crate::metrics::FunctionMetrics;
-use crate::metrics::MetricSummary;
-use crate::metrics::RepoReport;
-use crate::metrics::UninstalledPackHint;
-
 use super::DuplicateLayout;
 use super::RenderOptions;
 use super::ViewMode;
@@ -22,6 +15,12 @@ use super::format::write_json;
 use super::functions::filtered_sorted_functions;
 use super::metric::JsonMetricView;
 use super::metric::build_metric_view;
+use crate::dupes::DuplicateCluster;
+use crate::error::Error;
+use crate::metrics::FunctionMetrics;
+use crate::metrics::MetricSummary;
+use crate::metrics::RepoReport;
+use crate::metrics::UninstalledPackHint;
 
 #[derive(Serialize)]
 struct JsonEnvelope<'a> {

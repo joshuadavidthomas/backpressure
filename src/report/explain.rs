@@ -4,11 +4,6 @@ use camino::Utf8Path;
 use serde::Serialize;
 use termcolor::Buffer;
 
-use crate::error::Error;
-use crate::explain::Contributor;
-use crate::explain::FileExplanation;
-use crate::explain::FunctionExplanation;
-
 use super::RenderOptions;
 use super::ResolvedColor;
 use super::format::flush_aligned_table;
@@ -23,6 +18,10 @@ use super::format::write_heading;
 use super::format::write_json;
 use super::format::write_peak_fmt;
 use super::format::write_yellow_fmt;
+use crate::error::Error;
+use crate::explain::Contributor;
+use crate::explain::FileExplanation;
+use crate::explain::FunctionExplanation;
 
 #[derive(Serialize)]
 struct ExplainJsonEnvelope<'a> {

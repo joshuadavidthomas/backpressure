@@ -3,14 +3,6 @@ use std::io::Write;
 use serde::Serialize;
 use termcolor::Buffer;
 
-use crate::diff::DiffRange;
-use crate::diff::DiffReport;
-use crate::diff::FunctionChange;
-use crate::diff::FunctionDiff;
-use crate::diff::MetricSnapshot;
-use crate::dupes::DuplicateCluster;
-use crate::error::Error;
-
 use super::RenderOptions;
 use super::ResolvedColor;
 use super::duplicates::render_duplicate_clusters;
@@ -25,6 +17,13 @@ use super::format::write_dim_location;
 use super::format::write_heading;
 use super::format::write_heading_fmt;
 use super::format::write_json;
+use crate::diff::DiffRange;
+use crate::diff::DiffReport;
+use crate::diff::FunctionChange;
+use crate::diff::FunctionDiff;
+use crate::diff::MetricSnapshot;
+use crate::dupes::DuplicateCluster;
+use crate::error::Error;
 
 #[derive(Serialize)]
 struct DiffJsonEnvelope<'a> {

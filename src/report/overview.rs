@@ -1,9 +1,5 @@
 use std::io::Write;
 
-use crate::error::Error;
-use crate::metrics::RepoReport;
-use crate::metrics::UninstalledPackHint;
-
 use super::ResolvedColor;
 use super::format::flush_aligned_table;
 use super::format::new_buffer;
@@ -17,6 +13,9 @@ use super::format::write_dim_location;
 use super::format::write_extensions;
 use super::format::write_heading;
 use super::format::write_optional_big_decimal;
+use crate::error::Error;
+use crate::metrics::RepoReport;
+use crate::metrics::UninstalledPackHint;
 
 pub(super) fn render_overview<W: Write>(
     report: &RepoReport,

@@ -1,10 +1,5 @@
 use std::io::Write;
 
-use crate::error::Error;
-use crate::metrics::FunctionMetrics;
-use crate::metrics::MetricKind;
-use crate::metrics::RepoReport;
-
 use super::RenderOptions;
 use super::ResolvedColor;
 use super::format::flush_aligned_table;
@@ -15,6 +10,10 @@ use super::format::write_commas_usize;
 use super::format::write_cyan;
 use super::format::write_dim;
 use super::format::write_dim_location;
+use crate::error::Error;
+use crate::metrics::FunctionMetrics;
+use crate::metrics::MetricKind;
+use crate::metrics::RepoReport;
 
 pub(super) fn render_functions<W: Write>(
     report: &RepoReport,

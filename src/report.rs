@@ -15,18 +15,6 @@ use std::io::IsTerminal;
 use std::io::Write;
 use std::num::NonZeroUsize;
 
-use crate::churn::HotspotSort;
-use crate::churn::HotspotsReport;
-use crate::diff::DiffReport;
-use crate::dupes::DuplicateSort;
-use crate::error::Error;
-use crate::explain::FileExplanation;
-use crate::metrics::FileMetrics;
-use crate::metrics::FunctionMetrics;
-use crate::metrics::MetricKind;
-use crate::metrics::RepoReport;
-use crate::pack::PackEntryStatus;
-
 use self::diff::render_diff_json;
 use self::diff::render_diff_text;
 use self::dirs::render_dirs;
@@ -43,6 +31,17 @@ use self::overview::render_overview;
 use self::packs::render_available_pack_table;
 use self::packs::render_installed_pack_table;
 pub use self::packs::render_languages;
+use crate::churn::HotspotSort;
+use crate::churn::HotspotsReport;
+use crate::diff::DiffReport;
+use crate::dupes::DuplicateSort;
+use crate::error::Error;
+use crate::explain::FileExplanation;
+use crate::metrics::FileMetrics;
+use crate::metrics::FunctionMetrics;
+use crate::metrics::MetricKind;
+use crate::metrics::RepoReport;
+use crate::pack::PackEntryStatus;
 
 /// Default directory component depth for `bp report --dirs`.
 pub const DEFAULT_DIR_DEPTH: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1);

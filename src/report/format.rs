@@ -11,9 +11,8 @@ use termcolor::Color;
 use termcolor::ColorSpec;
 use termcolor::WriteColor;
 
-use crate::error::Error;
-
 use super::ResolvedColor;
+use crate::error::Error;
 
 pub(super) fn write_extensions(buf: &mut Buffer, extensions: &[String]) -> Result<(), Error> {
     for (idx, ext) in extensions.iter().enumerate() {

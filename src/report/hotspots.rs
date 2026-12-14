@@ -2,11 +2,6 @@ use std::io::Write;
 
 use serde::Serialize;
 
-use crate::churn::FileHotspot;
-use crate::churn::HOTSPOT_SCORE_FORMULA;
-use crate::churn::HotspotsReport;
-use crate::error::Error;
-
 use super::HotspotsRenderOptions;
 use super::ResolvedColor;
 use super::format::Commas;
@@ -17,6 +12,10 @@ use super::format::write_commas_usize;
 use super::format::write_dim;
 use super::format::write_heading_fmt;
 use super::format::write_json;
+use crate::churn::FileHotspot;
+use crate::churn::HOTSPOT_SCORE_FORMULA;
+use crate::churn::HotspotsReport;
+use crate::error::Error;
 
 #[derive(Serialize)]
 struct HotspotsJsonEnvelope<'a> {

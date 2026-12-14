@@ -1,11 +1,5 @@
 use std::io::Write;
 
-use crate::error::Error;
-use crate::lang::LanguageOrigin;
-use crate::lang::LanguageRegistry;
-use crate::pack::Catalog;
-use crate::pack::PackEntryStatus;
-
 use super::ColorPreference;
 use super::ResolvedColor;
 use super::format::flush_aligned_table;
@@ -13,6 +7,11 @@ use super::format::new_buffer;
 use super::format::write_cyan;
 use super::format::write_dim;
 use super::format::write_extensions;
+use crate::error::Error;
+use crate::lang::LanguageOrigin;
+use crate::lang::LanguageRegistry;
+use crate::pack::Catalog;
+use crate::pack::PackEntryStatus;
 
 /// Render the `bp lang list --active` table using elastic tab alignment and optional colors.
 pub fn render_languages<W: Write>(

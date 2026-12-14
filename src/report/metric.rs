@@ -3,12 +3,6 @@ use std::io::Write;
 use num_bigint::BigUint;
 use serde::Serialize;
 
-use crate::error::Error;
-use crate::metrics::FunctionMetrics;
-use crate::metrics::MetricKind;
-use crate::metrics::RepoReport;
-use crate::metrics::nearest_rank;
-
 use super::RenderOptions;
 use super::ResolvedColor;
 use super::format::Commas;
@@ -21,6 +15,11 @@ use super::format::write_heading;
 use super::format::write_heading_fmt;
 use super::format::write_optional_big_decimal;
 use super::functions::render_function_table;
+use crate::error::Error;
+use crate::metrics::FunctionMetrics;
+use crate::metrics::MetricKind;
+use crate::metrics::RepoReport;
+use crate::metrics::nearest_rank;
 
 const DEFAULT_METRIC_TOP: usize = 20;
 #[derive(Serialize)]

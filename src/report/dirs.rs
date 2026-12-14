@@ -6,11 +6,6 @@ use camino::Utf8Path;
 use num_bigint::BigUint;
 use serde::Serialize;
 
-use crate::error::Error;
-use crate::metrics::FileMetrics;
-use crate::metrics::MetricKind;
-use crate::metrics::RepoReport;
-
 use super::RenderOptions;
 use super::ResolvedColor;
 use super::format::flush_aligned_table;
@@ -19,6 +14,10 @@ use super::format::pct_of;
 use super::format::write_commas_u64;
 use super::format::write_commas_usize;
 use super::format::write_dim;
+use crate::error::Error;
+use crate::metrics::FileMetrics;
+use crate::metrics::MetricKind;
+use crate::metrics::RepoReport;
 
 #[derive(Serialize)]
 pub(super) struct DirRow {
