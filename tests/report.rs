@@ -14,12 +14,12 @@ use backpressure::metrics::FileMetrics;
 use backpressure::metrics::MetricKind;
 use backpressure::metrics::RepoReport;
 use backpressure::metrics::analyze_source;
+use backpressure::render;
 use backpressure::render::ColorPreference;
 use backpressure::render::MetricFilters;
 use backpressure::render::OutputFormat;
 use backpressure::render::RenderOptions;
 use backpressure::render::ViewMode;
-use backpressure::render::render;
 use camino::Utf8Path;
 use camino::Utf8PathBuf;
 use clap::CommandFactory;
@@ -49,7 +49,7 @@ fn analyze(path: &str, slug: &str, source: &str) -> FileMetrics {
 #[expect(clippy::expect_used, reason = "Integration test helper")]
 fn render_str(report: &RepoReport, options: RenderOptions) -> String {
     let mut out = Vec::new();
-    render(report, options.with_color(ColorPreference::Never), &mut out)
+    render::report(report, options.with_color(ColorPreference::Never), &mut out)
         .expect("render should succeed");
     String::from_utf8(out).expect("utf8 output")
 }

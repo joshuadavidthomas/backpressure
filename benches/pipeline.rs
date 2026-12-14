@@ -14,11 +14,11 @@ use backpressure::metrics::MetricKind;
 use backpressure::metrics::RepoReport;
 use backpressure::metrics::analyze_bytes;
 use backpressure::query::QueryIndex;
+use backpressure::render;
 use backpressure::render::ColorPreference;
 use backpressure::render::OutputFormat;
 use backpressure::render::RenderOptions;
 use backpressure::render::ViewMode;
-use backpressure::render::render;
 use backpressure::walk::WalkOptions;
 use backpressure::walk::analyze_paths;
 use camino::Utf8Path;
@@ -428,7 +428,7 @@ fn report_render(bencher: Bencher<'_, '_>, mode: &str) {
 
     bencher.bench_local(move || {
         let mut out = Vec::with_capacity(16 * 1024);
-        render(black_box(&report), options, &mut out).expect("render");
+        render::report(black_box(&report), options, &mut out).expect("render");
         black_box(out);
     });
 }

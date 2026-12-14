@@ -6,10 +6,10 @@ use backpressure::diff::DiffReport;
 use backpressure::diff::analyze_diff;
 use backpressure::dupes::DuplicationConfig;
 use backpressure::metrics::MetricKind;
+use backpressure::render;
 use backpressure::render::OutputFormat;
 use backpressure::render::RenderOptions;
 use backpressure::render::ViewMode;
-use backpressure::render::render_diff;
 use backpressure::walk::WalkOptions;
 use camino::Utf8PathBuf;
 
@@ -144,7 +144,7 @@ fn diff_reports_added_changed_and_removed_functions() {
 
     let render_to_string = |format: OutputFormat| {
         let mut out = Vec::new();
-        render_diff(
+        render::diff(
             &report,
             RenderOptions::new(ViewMode::Overview, format, MetricKind::Cognitive, None),
             &mut out,
@@ -217,7 +217,7 @@ fn main_diverged(flag: bool, other: bool) -> i32 {
 #[expect(clippy::expect_used, reason = "Integration test helper")]
 fn render_text(report: &DiffReport) -> String {
     let mut out = Vec::new();
-    render_diff(
+    render::diff(
         report,
         RenderOptions::new(
             ViewMode::Overview,
@@ -293,7 +293,7 @@ fn base_fn(x: i32) -> i32 {
     );
 
     let mut json_out = Vec::new();
-    render_diff(
+    render::diff(
         &two_dot,
         RenderOptions::new(
             ViewMode::Overview,
@@ -368,7 +368,7 @@ fn diff_json_names_the_range_and_the_merge_base_it_compared() {
             MetricKind::Cognitive,
             None,
         );
-        render_diff(&report, json_options, &mut out).expect("render diff json");
+        render::diff(&report, json_options, &mut out).expect("render diff json");
         let json: serde_json::Value = serde_json::from_slice(&out).expect("valid json");
         let expected_range = serde_json::to_value(range).expect("range json");
         assert_eq!(json["range"], expected_range, "{spec}");

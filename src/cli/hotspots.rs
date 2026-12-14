@@ -13,10 +13,10 @@ use super::analysis::resolve_paths;
 use crate::churn::DEFAULT_CHURN_WINDOW;
 use crate::churn::HotspotSort;
 use crate::churn::analyze_hotspots;
+use crate::render;
 use crate::render::ColorPreference;
 use crate::render::HotspotsRenderOptions;
 use crate::render::OutputFormat;
-use crate::render::render_hotspots;
 
 /// Rows `bp hotspots` shows in text mode without `--top`.
 const DEFAULT_TOP: usize = 20;
@@ -117,7 +117,7 @@ impl HotspotsArgs {
             .walk_options(&config)
             .map_err(Failure::Usage)?;
         let report = analyze_hotspots(&paths, &self.since, config.registry(), &walk_options)?;
-        Ok(render_hotspots(
+        Ok(render::hotspots(
             &report,
             self.render_options(color),
             writer,

@@ -14,11 +14,11 @@ use crate::error::Error;
 use crate::explain::ExplainOptions;
 use crate::explain::ExplainTarget;
 use crate::explain::explain_target;
+use crate::render;
 use crate::render::ColorPreference;
 use crate::render::OutputFormat;
 use crate::render::RenderOptions;
 use crate::render::ViewMode;
-use crate::render::render_explain;
 
 pub(super) const AFTER_LONG_HELP: &str = "\
 TARGET is a file, or `FILE:LINE` to explain the innermost function spanning that line. A file alone explains every function in it, sorted by --sort; --function NAME selects functions by name.
@@ -97,6 +97,6 @@ impl ExplainArgs {
         let render_options =
             RenderOptions::new(ViewMode::Functions, self.json, self.sort.into(), self.top)
                 .with_color(color);
-        Ok(render_explain(&explanation, render_options, writer)?)
+        Ok(render::explain(&explanation, render_options, writer)?)
     }
 }

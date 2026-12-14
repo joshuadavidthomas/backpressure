@@ -4,9 +4,9 @@ use std::process::Command;
 use backpressure::churn::HOTSPOT_SCORE_FORMULA;
 use backpressure::churn::HotspotSort;
 use backpressure::churn::analyze_hotspots;
+use backpressure::render;
 use backpressure::render::HotspotsRenderOptions;
 use backpressure::render::OutputFormat;
-use backpressure::render::render_hotspots;
 use backpressure::walk::WalkOptions;
 use camino::Utf8PathBuf;
 
@@ -182,7 +182,7 @@ fn hotspots_ranks_churn_weighted_files_and_supports_since_sort_and_json() {
 
     // Verify aligned text table output.
     let mut text_buf = Vec::new();
-    render_hotspots(
+    render::hotspots(
         &report,
         HotspotsRenderOptions::new(OutputFormat::Text, HotspotSort::Hotspot, Some(2)),
         &mut text_buf,
@@ -205,7 +205,7 @@ fn hotspots_ranks_churn_weighted_files_and_supports_since_sort_and_json() {
 
     // Verify structured JSON output.
     let mut json_buf = Vec::new();
-    render_hotspots(
+    render::hotspots(
         &report,
         HotspotsRenderOptions::new(OutputFormat::Json, HotspotSort::Hotspot, None),
         &mut json_buf,

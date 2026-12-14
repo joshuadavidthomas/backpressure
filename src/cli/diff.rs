@@ -11,9 +11,9 @@ use super::analysis::load_config_for;
 use super::analysis::resolve_paths;
 use crate::diff::DiffSpec;
 use crate::diff::analyze_diff_spec;
+use crate::render;
 use crate::render::ColorPreference;
 use crate::render::ViewMode;
-use crate::render::render_diff;
 
 pub(super) const AFTER_LONG_HELP: &str = "\
 What is compared:
@@ -66,6 +66,6 @@ impl DiffArgs {
         let spec = DiffSpec::parse(&self.base_ref);
         let report = analyze_diff_spec(&paths, &spec, config.registry(), &walk_options)?;
         let options = self.analysis.render_options(ViewMode::Overview, color);
-        Ok(render_diff(&report, options, writer)?)
+        Ok(render::diff(&report, options, writer)?)
     }
 }
