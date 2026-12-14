@@ -149,10 +149,15 @@ jobs:
         run: tools/release.sh publish "$TAG"
 
       # Once a stable release is published it is GitHub's latest, so `bp self check` from its
-      # own archive must find it and report up to date (exit 0). A pre-release is never the
-      # latest, so this runs for stable tags only.
+      # own archive should find it and report up to date (exit 0). By now the release is public
+      # and can't be undone, so a mismatch is a warning to look into, not a failed release. A
+      # pre-release is never the latest, so this runs for stable tags only.
       - name: Check that bp self check sees the published release
         if: ${{ !contains(github.ref_name, '-') }}
         env:
           SMOKE: ${{ runner.temp }}/smoke
-        run: '"$SMOKE/bp" self check'
+        run: |
+          set -uo pipefail
+          "$SMOKE/bp" self check && exit 0
+          code=$?
+          echo "::warning title=bp self check::exited $code for the published $TAG instead of 0 (up to date); check the release and \`bp self check\` before the next release"
