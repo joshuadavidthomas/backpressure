@@ -8,6 +8,7 @@ use backpressure::error::Error;
 use backpressure::lang::LanguageRegistry;
 use backpressure::lang::LanguageSlug;
 use backpressure::metrics::FileMetrics;
+use backpressure::metrics::FunctionMetrics;
 use backpressure::metrics::MetricKind;
 use backpressure::metrics::RepoReport;
 use backpressure::metrics::WorstFunction;
@@ -44,6 +45,20 @@ fn analyze(path: &str, slug: &str, source: &str) -> FileMetrics {
         .get(&LanguageSlug::new(slug))
         .expect("pack language should exist");
     analyze_source(Utf8Path::new(path), spec, source).expect("sample should parse")
+}
+
+/// Each boundary example's bad/good pair scores cognitive 9 / nesting 3, then 4 / 1.
+fn assert_boundary_cost_pair(file: &FileMetrics, names: Option<[&str; 2]>) {
+    if let Some(names) = names {
+        let actual: Vec<&str> = file.functions().iter().map(FunctionMetrics::name).collect();
+        assert_eq!(actual, names);
+    }
+    let scores: Vec<(u64, u64)> = file
+        .functions()
+        .iter()
+        .map(|func| (func.metrics().cognitive(), func.metrics().nesting()))
+        .collect();
+    assert_eq!(scores, [(9, 3), (4, 1)]);
 }
 
 #[test]
@@ -102,17 +117,17 @@ fn cost_good(paid: bool, in_stock: bool, express: bool) -> i32 {
 
     let bad = &file.functions()[0];
     assert_eq!(bad.name(), "cost_bad");
-    assert_eq!(bad.cognitive(), 9);
-    assert_eq!(bad.cyclomatic(), 4);
-    assert_eq!(bad.nesting(), 3);
-    assert_eq!(bad.exits(), 1);
+    assert_eq!(bad.metrics().cognitive(), 9);
+    assert_eq!(bad.metrics().cyclomatic(), 4);
+    assert_eq!(bad.metrics().nesting(), 3);
+    assert_eq!(bad.metrics().exits(), 1);
 
     let good = &file.functions()[1];
     assert_eq!(good.name(), "cost_good");
-    assert_eq!(good.cognitive(), 4);
-    assert_eq!(good.cyclomatic(), 4);
-    assert_eq!(good.nesting(), 1);
-    assert_eq!(good.exits(), 2);
+    assert_eq!(good.metrics().cognitive(), 4);
+    assert_eq!(good.metrics().cyclomatic(), 4);
+    assert_eq!(good.metrics().nesting(), 1);
+    assert_eq!(good.metrics().exits(), 2);
 }
 
 #[test]
@@ -146,15 +161,7 @@ const costGood = (paid: boolean, inStock: boolean, express: boolean): number => 
 };
 ";
     let file = analyze("cost.ts", "typescript", source);
-    assert_eq!(file.functions().len(), 2);
-
-    assert_eq!(file.functions()[0].name(), "costBad");
-    assert_eq!(file.functions()[0].cognitive(), 9);
-    assert_eq!(file.functions()[0].nesting(), 3);
-
-    assert_eq!(file.functions()[1].name(), "costGood");
-    assert_eq!(file.functions()[1].cognitive(), 4);
-    assert_eq!(file.functions()[1].nesting(), 1);
+    assert_boundary_cost_pair(&file, Some(["costBad", "costGood"]));
 }
 
 #[test]
@@ -181,13 +188,7 @@ def cost_good(paid: bool, in_stock: bool, express: bool) -> int:
         return 5
 ";
     let file = analyze("cost.py", "python", source);
-    assert_eq!(file.functions().len(), 2);
-
-    assert_eq!(file.functions()[0].cognitive(), 9);
-    assert_eq!(file.functions()[0].nesting(), 3);
-
-    assert_eq!(file.functions()[1].cognitive(), 4);
-    assert_eq!(file.functions()[1].nesting(), 1);
+    assert_boundary_cost_pair(&file, None);
 }
 
 #[test]
@@ -223,13 +224,7 @@ func costGood(paid, inStock, express bool) int {
 }
 ";
     let file = analyze("cost.go", "go", source);
-    assert_eq!(file.functions().len(), 2);
-
-    assert_eq!(file.functions()[0].cognitive(), 9);
-    assert_eq!(file.functions()[0].nesting(), 3);
-
-    assert_eq!(file.functions()[1].cognitive(), 4);
-    assert_eq!(file.functions()[1].nesting(), 1);
+    assert_boundary_cost_pair(&file, None);
 }
 
 #[test]
@@ -263,15 +258,7 @@ func costGood(paid: Bool, inStock: Bool, express: Bool) -> Int {
 }
 ";
     let file = analyze("Cost.swift", "swift", source);
-    assert_eq!(file.functions().len(), 2);
-
-    assert_eq!(file.functions()[0].name(), "costBad");
-    assert_eq!(file.functions()[0].cognitive(), 9);
-    assert_eq!(file.functions()[0].nesting(), 3);
-
-    assert_eq!(file.functions()[1].name(), "costGood");
-    assert_eq!(file.functions()[1].cognitive(), 4);
-    assert_eq!(file.functions()[1].nesting(), 1);
+    assert_boundary_cost_pair(&file, Some(["costBad", "costGood"]));
 }
 
 #[test]
@@ -339,9 +326,13 @@ func classify(_ x: Int) -> Int {
     ] {
         let file = analyze(path, slug, src);
         let func = &file.functions()[0];
-        assert_eq!(func.cognitive(), 3, "cognitive for {path}");
-        assert_eq!(func.nesting(), 1, "nesting for {path}");
-        assert_eq!(func.npath(), &BigUint::from(3u8), "npath for {path}");
+        assert_eq!(func.metrics().cognitive(), 3, "cognitive for {path}");
+        assert_eq!(func.metrics().nesting(), 1, "nesting for {path}");
+        assert_eq!(
+            func.metrics().npath(),
+            &BigUint::from(3u8),
+            "npath for {path}"
+        );
     }
 }
 
@@ -355,7 +346,7 @@ fn npath_multiplies_sequential_ifs_and_handles_u64_overflow() {
 
     let file = analyze("huge.rs", "rust", &source);
     let expected = BigUint::from(1u8) << 70usize;
-    assert_eq!(file.functions()[0].npath(), &expected);
+    assert_eq!(file.functions()[0].metrics().npath(), &expected);
 }
 
 #[test]
@@ -374,9 +365,9 @@ fn functional(items: &[i32]) -> i32 {
 }
 ";
     let file = analyze("pipe.rs", "rust", source);
-    assert_eq!(file.functions()[0].npath(), &BigUint::from(8u8));
-    assert_eq!(file.functions()[1].npath(), &BigUint::from(1u8));
-    assert_eq!(file.functions()[1].cognitive(), 0);
+    assert_eq!(file.functions()[0].metrics().npath(), &BigUint::from(8u8));
+    assert_eq!(file.functions()[1].metrics().npath(), &BigUint::from(1u8));
+    assert_eq!(file.functions()[1].metrics().cognitive(), 0);
 }
 
 #[test]
@@ -391,8 +382,8 @@ fn mixed_ops(a: bool, b: bool, c: bool) -> bool {
 }
 ";
     let file = analyze("logic.rs", "rust", source);
-    assert_eq!(file.functions()[0].cognitive(), 1);
-    assert_eq!(file.functions()[1].cognitive(), 2);
+    assert_eq!(file.functions()[0].metrics().cognitive(), 1);
+    assert_eq!(file.functions()[1].metrics().cognitive(), 2);
 }
 
 #[test]
@@ -408,9 +399,9 @@ fn label(n: u8) -> &'static str {
 }
 "#;
     let file = analyze("m.rs", "rust", source);
-    assert_eq!(file.functions()[0].cognitive(), 1);
-    assert_eq!(file.functions()[0].cyclomatic(), 4);
-    assert_eq!(file.functions()[0].npath(), &BigUint::from(4u8));
+    assert_eq!(file.functions()[0].metrics().cognitive(), 1);
+    assert_eq!(file.functions()[0].metrics().cyclomatic(), 4);
+    assert_eq!(file.functions()[0].metrics().npath(), &BigUint::from(4u8));
 }
 
 #[test]
@@ -486,10 +477,18 @@ def inline_suite(n):
         assert!(!file.functions().is_empty(), "functions for {path}");
         for func in file.functions() {
             let name = func.name();
-            assert_eq!(func.cognitive(), 1, "cognitive for {name} in {path}");
-            assert_eq!(func.cyclomatic(), 3, "cyclomatic for {name} in {path}");
             assert_eq!(
-                func.npath(),
+                func.metrics().cognitive(),
+                1,
+                "cognitive for {name} in {path}"
+            );
+            assert_eq!(
+                func.metrics().cyclomatic(),
+                3,
+                "cyclomatic for {name} in {path}"
+            );
+            assert_eq!(
+                func.metrics().npath(),
                 &BigUint::from(3u8),
                 "npath for {name} in {path}"
             );
@@ -530,13 +529,13 @@ def singleton_sequence(p):
 ";
     let file = analyze("w.py", "python", source);
     // The guarded wildcard is an arm plus its `if` guard; the bare `_` adds nothing.
-    assert_eq!(file.functions()[0].cyclomatic(), 3);
+    assert_eq!(file.functions()[0].metrics().cyclomatic(), 3);
     // `case 1, _:` matches a two-item sequence, so it is a real arm.
-    assert_eq!(file.functions()[1].cyclomatic(), 2);
+    assert_eq!(file.functions()[1].metrics().cyclomatic(), 2);
     // `case _, 1:` starts with `_` but still matches a two-item sequence.
-    assert_eq!(file.functions()[2].cyclomatic(), 2);
+    assert_eq!(file.functions()[2].metrics().cyclomatic(), 2);
     // `case _,:` (trailing comma) matches a one-item sequence, not arbitrary values.
-    assert_eq!(file.functions()[3].cyclomatic(), 2);
+    assert_eq!(file.functions()[3].metrics().cyclomatic(), 2);
 }
 
 #[test]
@@ -601,7 +600,7 @@ fn config_can_override_pack_language_query() {
     .expect("parse");
     // Custom minimal query has no branch captures, proving the override took effect.
     assert_eq!(file.functions().len(), 1);
-    assert_eq!(file.functions()[0].cognitive(), 0);
+    assert_eq!(file.functions()[0].metrics().cognitive(), 0);
 }
 
 #[test]
@@ -699,7 +698,7 @@ fn non_utf8_source_bytes_parse_cleanly() {
     let file = analyze_bytes(Utf8Path::new("legacy.py"), spec, bytes).expect("parse bytes");
     assert_eq!(file.functions().len(), 1);
     assert_eq!(file.functions()[0].name(), "check");
-    assert_eq!(file.functions()[0].cognitive(), 1);
+    assert_eq!(file.functions()[0].metrics().cognitive(), 1);
     assert_eq!(file.lines(), 5);
 }
 

@@ -180,7 +180,7 @@ fn compute_metric_distribution(
     metric: MetricKind,
 ) -> MetricDistribution {
     if metric == MetricKind::NPath {
-        let mut values: Vec<&BigUint> = funcs.iter().map(|func| func.npath()).collect();
+        let mut values: Vec<&BigUint> = funcs.iter().map(|func| func.metrics().npath()).collect();
         values.sort_unstable();
         return distribution_from_sorted(&values);
     }
@@ -194,13 +194,14 @@ fn compute_metric_distribution(
 }
 
 fn extract_u64_metric(func: &FunctionMetrics, metric: MetricKind) -> u64 {
+    let metrics = func.metrics();
     match metric {
-        MetricKind::Cognitive => func.cognitive(),
-        MetricKind::Cyclomatic => func.cyclomatic(),
-        MetricKind::Nesting => func.nesting(),
-        MetricKind::NPath => u64::try_from(func.npath()).unwrap_or(u64::MAX),
-        MetricKind::Exits => func.exits(),
-        MetricKind::Lines => u64::try_from(func.lines()).unwrap_or(u64::MAX),
+        MetricKind::Cognitive => metrics.cognitive(),
+        MetricKind::Cyclomatic => metrics.cyclomatic(),
+        MetricKind::Nesting => metrics.nesting(),
+        MetricKind::NPath => u64::try_from(metrics.npath()).unwrap_or(u64::MAX),
+        MetricKind::Exits => metrics.exits(),
+        MetricKind::Lines => u64::try_from(metrics.lines()).unwrap_or(u64::MAX),
     }
 }
 

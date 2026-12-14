@@ -21,9 +21,9 @@ use crate::diff::DiffRange;
 use crate::diff::DiffReport;
 use crate::diff::FunctionChange;
 use crate::diff::FunctionDiff;
-use crate::diff::MetricSnapshot;
 use crate::dupes::DuplicateCluster;
 use crate::error::Error;
+use crate::metrics::Metrics;
 
 #[derive(Serialize)]
 struct DiffJsonEnvelope<'a> {
@@ -213,25 +213,17 @@ fn render_diff_duplicates<W: Write>(
 fn write_diff_row(table: &mut Buffer, diff: &FunctionDiff) -> Result<(), Error> {
     let change = diff.change();
     write!(table, "  {}\t", change.label()).map_err(Error::Write)?;
-    write_u64_diff_cell(
-        table,
-        change,
-        MetricSnapshot::cognitive,
-        diff.cognitive_delta(),
-    )?;
+    write_u64_diff_cell(table, change, Metrics::cognitive, diff.cognitive_delta())?;
     write!(table, "\t").map_err(Error::Write)?;
-    write_u64_diff_cell(
-        table,
-        change,
-        MetricSnapshot::cyclomatic,
-        diff.cyclomatic_delta(),
-    )?;
+    write_u64_diff_cell(table, change, Metrics::cyclomatic, diff.cyclomatic_delta())?;
     write!(table, "\t").map_err(Error::Write)?;
-    write_u64_diff_cell(table, change, MetricSnapshot::nesting, diff.nesting_delta())?;
+    write_u64_diff_cell(table, change, Metrics::nesting, diff.nesting_delta())?;
     write!(table, "\t").map_err(Error::Write)?;
-    write_npath_diff_cell(table, change)?;
+    write_plain_diff_cell(table, change, Metrics::npath, write_big_npath)?;
     write!(table, "\t").map_err(Error::Write)?;
-    write_lines_diff_cell(table, change)?;
+    write_plain_diff_cell(table, change, Metrics::lines, |buf, lines| {
+        write!(buf, "{lines}").map_err(Error::Write)
+    })?;
     write!(table, "\t").map_err(Error::Write)?;
     write_cyan(table, diff.name())?;
     write!(table, "\t").map_err(Error::Write)?;
@@ -247,18 +239,18 @@ fn write_signed_delta(buf: &mut Buffer, delta: i128) -> Result<(), Error> {
 fn write_u64_diff_cell(
     buf: &mut Buffer,
     change: &FunctionChange,
-    metric: fn(&MetricSnapshot) -> u64,
+    metric: fn(&Metrics) -> u64,
     delta: i128,
 ) -> Result<(), Error> {
     match change {
         FunctionChange::Added { after } => {
-            write_delta_fmt(buf, delta, format_args!("+{}", metric(after)))
+            write_delta_fmt(buf, delta, format_args!("+{}", metric(after.metrics())))
         }
         FunctionChange::Removed { before } => {
-            write_delta_fmt(buf, delta, format_args!("-{}", metric(before)))
+            write_delta_fmt(buf, delta, format_args!("-{}", metric(before.metrics())))
         }
         FunctionChange::Changed { before, after } => {
-            let (b, a) = (metric(before), metric(after));
+            let (b, a) = (metric(before.metrics()), metric(after.metrics()));
             if b == a {
                 write!(buf, "{a}").map_err(Error::Write)
             } else {
@@ -269,37 +261,31 @@ fn write_u64_diff_cell(
     }
 }
 
-fn write_npath_diff_cell(buf: &mut Buffer, change: &FunctionChange) -> Result<(), Error> {
+/// Write an uncoloured `+after`, `-before`, `value`, or `before->after` cell.
+fn write_plain_diff_cell<'a, T: PartialEq>(
+    buf: &mut Buffer,
+    change: &'a FunctionChange,
+    metric: impl Fn(&'a Metrics) -> T,
+    write_value: impl Fn(&mut Buffer, T) -> Result<(), Error>,
+) -> Result<(), Error> {
     match change {
         FunctionChange::Added { after } => {
             write!(buf, "+").map_err(Error::Write)?;
-            write_big_npath(buf, after.npath())
+            write_value(buf, metric(after.metrics()))
         }
         FunctionChange::Removed { before } => {
             write!(buf, "-").map_err(Error::Write)?;
-            write_big_npath(buf, before.npath())
-        }
-        FunctionChange::Changed { before, after } if before.npath() == after.npath() => {
-            write_big_npath(buf, after.npath())
+            write_value(buf, metric(before.metrics()))
         }
         FunctionChange::Changed { before, after } => {
-            write_big_npath(buf, before.npath())?;
-            write!(buf, "->").map_err(Error::Write)?;
-            write_big_npath(buf, after.npath())
+            let (b, a) = (metric(before.metrics()), metric(after.metrics()));
+            if b == a {
+                write_value(buf, a)
+            } else {
+                write_value(buf, b)?;
+                write!(buf, "->").map_err(Error::Write)?;
+                write_value(buf, a)
+            }
         }
     }
-}
-
-fn write_lines_diff_cell(buf: &mut Buffer, change: &FunctionChange) -> Result<(), Error> {
-    match change {
-        FunctionChange::Added { after } => write!(buf, "+{}", after.lines()),
-        FunctionChange::Removed { before } => write!(buf, "-{}", before.lines()),
-        FunctionChange::Changed { before, after } if before.lines() == after.lines() => {
-            write!(buf, "{}", after.lines())
-        }
-        FunctionChange::Changed { before, after } => {
-            write!(buf, "{}->{}", before.lines(), after.lines())
-        }
-    }
-    .map_err(Error::Write)
 }

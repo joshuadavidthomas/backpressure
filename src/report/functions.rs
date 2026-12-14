@@ -37,18 +37,19 @@ pub(super) fn render_function_table<W: Write>(
     )?;
 
     for &func in funcs {
+        let metrics = func.metrics();
         write!(table, "  ").map_err(Error::Write)?;
-        write_commas_u64(&mut table, func.cognitive())?;
+        write_commas_u64(&mut table, metrics.cognitive())?;
         write!(table, "\t").map_err(Error::Write)?;
-        write_commas_u64(&mut table, func.cyclomatic())?;
+        write_commas_u64(&mut table, metrics.cyclomatic())?;
         write!(table, "\t").map_err(Error::Write)?;
-        write_commas_u64(&mut table, func.nesting())?;
+        write_commas_u64(&mut table, metrics.nesting())?;
         write!(table, "\t").map_err(Error::Write)?;
-        write_big_npath(&mut table, func.npath())?;
+        write_big_npath(&mut table, metrics.npath())?;
         write!(table, "\t").map_err(Error::Write)?;
-        write_commas_u64(&mut table, func.exits())?;
+        write_commas_u64(&mut table, metrics.exits())?;
         write!(table, "\t").map_err(Error::Write)?;
-        write_commas_usize(&mut table, func.lines())?;
+        write_commas_usize(&mut table, metrics.lines())?;
         write!(table, "\t").map_err(Error::Write)?;
         write_cyan(&mut table, func.name())?;
         write!(table, "\t").map_err(Error::Write)?;
