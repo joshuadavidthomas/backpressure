@@ -12,13 +12,17 @@
 #                          GitHub reports for it.
 #   download TAG ASSET DIR Download one asset of TAG's draft into DIR.
 #   publish TAG            Publish the draft as it is, its notes unchanged.
+#   milestones TAG         After a stable TAG vX.Y.Z is published: make sure milestones vX.Y.(Z+1)
+#                          and vX.(Y+1).0 exist, then close every open vA.B.C milestone at or
+#                          below X.Y.Z, moving its open issues and PRs to vX.Y.(Z+1). Milestones
+#                          not named after a version are left alone; an rc changes nothing.
 #
 # Needs GH_REPO and GH_TOKEN for everything but `notes`; check also GITHUB_SHA. Run from the
 # repository root.
 set -euo pipefail
 
 usage() {
-	echo "usage: tools/release.sh check|notes|draft|verify-assets|download|publish TAG [ARGS]" >&2
+	echo "usage: tools/release.sh check|notes|draft|verify-assets|download|publish|milestones TAG [ARGS]" >&2
 	exit 2
 }
 
@@ -95,6 +99,34 @@ draft_json() {
 	echo "$json"
 }
 
+# The open milestone, or a closed one reopened, titled $1; created when there is none. Prints its number.
+ensure_milestone() {
+	local title=$1 json
+	json=$(gh api --paginate "repos/$GH_REPO/milestones?state=all&per_page=100" \
+		--jq ".[] | select(.title == \"$title\") | {number, state}")
+	if [[ -z $json ]]; then
+		echo "$tag: creating milestone $title" >&2
+		gh api -X POST "repos/$GH_REPO/milestones" -f title="$title" --jq .number
+	elif [[ $(jq -r .state <<<"$json") == closed ]]; then
+		echo "$tag: reopening milestone $title" >&2
+		gh api -X PATCH "repos/$GH_REPO/milestones/$(jq -r .number <<<"$json")" -f state=open --jq .number
+	else
+		jq -r .number <<<"$json"
+	fi
+}
+
+# Whether version $1 (A.B.C) is at or below version $2.
+version_at_most() {
+	local a b
+	IFS=. read -r -a a <<<"$1"
+	IFS=. read -r -a b <<<"$2"
+	for i in 0 1 2; do
+		((a[i] < b[i])) && return 0
+		((a[i] > b[i])) && return 1
+	done
+	return 0
+}
+
 case $cmd in
 check)
 	[[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc(0|[1-9][0-9]*))?$ ]] ||
@@ -155,6 +187,29 @@ publish)
 	latest=true
 	if is_rc; then latest=false; fi
 	gh api -X PATCH "repos/$GH_REPO/releases/$id" -F draft=false -f make_latest="$latest" --jq .html_url
+	;;
+milestones)
+	if is_rc; then
+		echo "$tag: a pre-release; milestones unchanged"
+		exit 0
+	fi
+	[[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die "is not a stable release (vX.Y.Z)"
+	major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]}
+	next_patch=v$major.$minor.$((patch + 1))
+	target=$(ensure_milestone "$next_patch")
+	ensure_milestone "v$major.$((minor + 1)).0" >/dev/null
+	gh api --paginate "repos/$GH_REPO/milestones?state=open&per_page=100" --jq '.[] | "\(.number) \(.title)"' |
+		while read -r number title; do
+			[[ $title =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || continue
+			version_at_most "${BASH_REMATCH[1]}" "$version" || continue
+			# The issues API lists pull requests too.
+			for item in $(gh api --paginate "repos/$GH_REPO/issues?milestone=$number&state=open&per_page=100" --jq '.[].number'); do
+				echo "$tag: moving #$item from $title to $next_patch"
+				gh api -X PATCH "repos/$GH_REPO/issues/$item" -F milestone="$target" --silent
+			done
+			echo "$tag: closing milestone $title"
+			gh api -X PATCH "repos/$GH_REPO/milestones/$number" -f state=closed --silent
+		done
 	;;
 *)
 	usage
