@@ -13,10 +13,10 @@ use super::analysis::resolve_paths;
 use crate::churn::DEFAULT_CHURN_WINDOW;
 use crate::churn::HotspotSort;
 use crate::churn::analyze_hotspots;
-use crate::report::ColorPreference;
-use crate::report::HotspotsRenderOptions;
-use crate::report::OutputFormat;
-use crate::report::render_hotspots;
+use crate::render::ColorPreference;
+use crate::render::HotspotsRenderOptions;
+use crate::render::OutputFormat;
+use crate::render::render_hotspots;
 
 /// Rows `bp hotspots` shows in text mode without `--top`.
 const DEFAULT_TOP: usize = 20;

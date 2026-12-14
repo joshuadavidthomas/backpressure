@@ -15,7 +15,7 @@ use clap::builder::BoolishValueParser;
 use clap::builder::TypedValueParser;
 
 use crate::error::Error;
-use crate::report::ColorPreference;
+use crate::render::ColorPreference;
 
 mod analysis;
 mod diff;

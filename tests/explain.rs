@@ -17,11 +17,11 @@ use backpressure::lang::LanguageSlug;
 use backpressure::metrics::MetricKind;
 use backpressure::metrics::analyze_source;
 use backpressure::pack::PACKS_DIR_ENV;
-use backpressure::report::ColorPreference;
-use backpressure::report::OutputFormat;
-use backpressure::report::RenderOptions;
-use backpressure::report::ViewMode;
-use backpressure::report::render_explain;
+use backpressure::render::ColorPreference;
+use backpressure::render::OutputFormat;
+use backpressure::render::RenderOptions;
+use backpressure::render::ViewMode;
+use backpressure::render::render_explain;
 use camino::Utf8Path;
 use camino::Utf8PathBuf;
 

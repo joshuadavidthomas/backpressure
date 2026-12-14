@@ -1,3 +1,7 @@
+//! Text and JSON output for every command. `cli` runs a command and hands its results here;
+//! each submodule renders one output (a `bp report` view, a diff, hotspots, an explanation,
+//! pack lists), with `format` and `json` shared by all of them.
+
 mod diff;
 mod dirs;
 mod duplicates;

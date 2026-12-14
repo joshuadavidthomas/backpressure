@@ -11,9 +11,9 @@ use super::analysis::load_config_for;
 use super::analysis::resolve_paths;
 use crate::diff::DiffSpec;
 use crate::diff::analyze_diff_spec;
-use crate::report::ColorPreference;
-use crate::report::ViewMode;
-use crate::report::render_diff;
+use crate::render::ColorPreference;
+use crate::render::ViewMode;
+use crate::render::render_diff;
 
 pub(super) const AFTER_LONG_HELP: &str = "\
 What is compared:
