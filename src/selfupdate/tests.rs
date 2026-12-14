@@ -133,6 +133,20 @@ impl Fixture {
         );
     }
 
+    /// Publish `tag` with a well-formed `platform` archive of [`NEW_BINARY`], returning the archive.
+    fn publish(&self, tag: &str, platform: Platform) -> Vec<u8> {
+        let archive = archive_for(platform, NEW_BINARY);
+        self.release(tag, platform, &archive, &digest_of(&archive));
+        archive
+    }
+
+    /// Check for an update from a v0.1.0 Linux build, which the test expects to fail.
+    fn failed_check(&self) -> SelfUpdateError {
+        self.updater(LINUX, release("v0.1.0"))
+            .check()
+            .expect_err("should fail")
+    }
+
     fn release_json(&self, tag: &str, assets: &serde_json::Value, prerelease: bool) {
         let release = serde_json::json!({
             "tag_name": tag,
@@ -183,6 +197,11 @@ const WINDOWS: Platform = Platform {
 
 fn release(tag: &str) -> CurrentBuild {
     CurrentBuild::Stable(StableVersion::parse_tag(tag).expect("test fixture"))
+}
+
+/// The bytes currently installed at `executable`.
+fn contents(executable: &Executable) -> Vec<u8> {
+    std::fs::read(executable.path()).expect("test fixture")
 }
 
 fn digest_of(bytes: &[u8]) -> String {
@@ -237,8 +256,7 @@ fn archive_for(platform: Platform, binary: &[u8]) -> Vec<u8> {
 #[test]
 fn up_to_date() {
     let fixture = Fixture::new();
-    let archive = archive_for(LINUX, NEW_BINARY);
-    fixture.release("v0.2.0", LINUX, &archive, &digest_of(&archive));
+    fixture.publish("v0.2.0", LINUX);
 
     let check = fixture
         .updater(LINUX, release("v0.2.0"))
@@ -259,8 +277,7 @@ fn up_to_date() {
 fn update_available_installs_into_a_copy_of_a_binary() {
     for platform in [LINUX, WINDOWS] {
         let fixture = Fixture::new();
-        let archive = archive_for(platform, NEW_BINARY);
-        fixture.release("v0.2.0", platform, &archive, &digest_of(&archive));
+        fixture.publish("v0.2.0", platform);
         let executable = fixture.installed_binary(platform);
         let mode_before = std::fs::metadata(executable.path())
             .expect("test fixture")
@@ -278,10 +295,7 @@ fn update_available_installs_into_a_copy_of_a_binary() {
         assert_eq!(installed.previous().to_string(), "0.1.9");
         assert_eq!(installed.version().to_string(), "0.2.0");
         assert_eq!(installed.executable(), executable.path());
-        assert_eq!(
-            std::fs::read(executable.path()).expect("test fixture"),
-            NEW_BINARY
-        );
+        assert_eq!(contents(&executable), NEW_BINARY);
         assert_eq!(
             std::fs::metadata(executable.path())
                 .expect("test fixture")
@@ -318,19 +332,15 @@ fn download_follows_redirects() {
         updater.apply(&check, &executable).expect("test fixture"),
         Applied::Installed(_)
     ));
-    assert_eq!(
-        std::fs::read(executable.path()).expect("test fixture"),
-        NEW_BINARY
-    );
+    assert_eq!(contents(&executable), NEW_BINARY);
 }
 
 #[test]
 fn development_build_can_check_but_not_install() {
     let fixture = Fixture::new();
-    let archive = archive_for(LINUX, NEW_BINARY);
-    fixture.release("v0.2.0", LINUX, &archive, &digest_of(&archive));
+    fixture.publish("v0.2.0", LINUX);
     let executable = fixture.installed_binary(LINUX);
-    let before = std::fs::read(executable.path()).expect("test fixture");
+    let before = contents(&executable);
 
     let updater = fixture.updater(
         LINUX,
@@ -343,10 +353,7 @@ fn development_build_can_check_but_not_install() {
         matches!(err, SelfUpdateError::UnstableBuild { .. }),
         "{err}"
     );
-    assert_eq!(
-        std::fs::read(executable.path()).expect("test fixture"),
-        before
-    );
+    assert_eq!(contents(&executable), before);
 }
 
 #[test]
@@ -355,7 +362,7 @@ fn digest_mismatch_changes_nothing() {
     let archive = archive_for(LINUX, NEW_BINARY);
     fixture.release("v0.2.0", LINUX, &archive, &digest_of(b"something else"));
     let executable = fixture.installed_binary(LINUX);
-    let before = std::fs::read(executable.path()).expect("test fixture");
+    let before = contents(&executable);
 
     let updater = fixture.updater(LINUX, release("v0.1.0"));
     let check = updater.check().expect("test fixture");
@@ -364,10 +371,7 @@ fn digest_mismatch_changes_nothing() {
         matches!(err, SelfUpdateError::DigestMismatch { .. }),
         "{err}"
     );
-    assert_eq!(
-        std::fs::read(executable.path()).expect("test fixture"),
-        before
-    );
+    assert_eq!(contents(&executable), before);
     assert_eq!(fixture.leftovers(), Vec::<String>::new());
 }
 
@@ -383,10 +387,7 @@ fn digest_must_be_lowercase_sha256() {
         String::new(),
     ] {
         fixture.release("v0.2.0", LINUX, &archive, &bad);
-        let err = fixture
-            .updater(LINUX, release("v0.1.0"))
-            .check()
-            .expect_err("should fail");
+        let err = fixture.failed_check();
         assert!(
             matches!(
                 err,
@@ -403,13 +404,9 @@ fn digest_must_be_lowercase_sha256() {
 #[test]
 fn missing_asset() {
     let fixture = Fixture::new();
-    let archive = archive_for(WINDOWS, NEW_BINARY);
-    fixture.release("v0.2.0", WINDOWS, &archive, &digest_of(&archive));
+    fixture.publish("v0.2.0", WINDOWS);
 
-    let err = fixture
-        .updater(LINUX, release("v0.1.0"))
-        .check()
-        .expect_err("should fail");
+    let err = fixture.failed_check();
     assert!(
         matches!(&err, SelfUpdateError::MissingAsset { asset, duplicate: AssetCount::None, .. } if asset == "bp_linux_amd64.tar.gz"),
         "{err}"
@@ -434,10 +431,7 @@ fn prerelease_is_never_offered() {
         ("v0.02.0", false),
     ] {
         fixture.release_json(tag, &assets, prerelease);
-        let err = fixture
-            .updater(LINUX, release("v0.1.0"))
-            .check()
-            .expect_err("should fail");
+        let err = fixture.failed_check();
         assert!(
             matches!(err, SelfUpdateError::NotStable { .. }),
             "{tag}: {err}"
@@ -448,18 +442,14 @@ fn prerelease_is_never_offered() {
 #[test]
 fn no_release_yet() {
     let fixture = Fixture::new();
-    let err = fixture
-        .updater(LINUX, release("v0.1.0"))
-        .check()
-        .expect_err("should fail");
+    let err = fixture.failed_check();
     assert!(matches!(err, SelfUpdateError::NoStableRelease), "{err}");
 }
 
 #[test]
 fn cargo_install_is_refused() {
     let fixture = Fixture::new();
-    let archive = archive_for(LINUX, NEW_BINARY);
-    fixture.release("v0.2.0", LINUX, &archive, &digest_of(&archive));
+    fixture.publish("v0.2.0", LINUX);
 
     let cargo_home = tempfile::tempdir().expect("test fixture");
     let bin = cargo_home.path().join("bin");
@@ -519,8 +509,7 @@ fn archive_must_hold_the_binary_at_its_root() {
 #[test]
 fn executable_must_be_named_bp() {
     let fixture = Fixture::new();
-    let archive = archive_for(LINUX, NEW_BINARY);
-    fixture.release("v0.2.0", LINUX, &archive, &digest_of(&archive));
+    fixture.publish("v0.2.0", LINUX);
     let renamed = fixture.dir.path().join("backpressure");
     std::fs::write(&renamed, b"old").expect("test fixture");
 

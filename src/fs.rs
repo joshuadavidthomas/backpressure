@@ -437,3 +437,60 @@ pub fn parse_xdg_dir(var_name: &str) -> Option<Utf8PathBuf> {
     let path = Utf8PathBuf::from(raw);
     path.is_absolute().then_some(path)
 }
+
+/// Resolve a path written in a config or manifest file.
+///
+/// A leading `~/` expands from `$HOME` (left as written when `HOME` is unset),
+/// absolute paths are kept, and anything else is joined onto `base_dir`.
+#[must_use]
+pub fn resolve_path(base_dir: &Utf8Path, raw: &str) -> Utf8PathBuf {
+    if let Some(rest) = raw.strip_prefix("~/")
+        && let Ok(home) = std::env::var("HOME")
+    {
+        return Utf8PathBuf::from(home).join(rest);
+    }
+    let path = Utf8Path::new(raw);
+    if path.is_absolute() {
+        path.to_owned()
+    } else {
+        base_dir.join(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use camino::Utf8Path;
+    use camino::Utf8PathBuf;
+
+    use super::resolve_path;
+
+    #[test]
+    fn resolve_path_joins_relative_onto_base() {
+        let base = Utf8Path::new("/packs/rust");
+        assert_eq!(
+            resolve_path(base, "lib/rust.so"),
+            Utf8PathBuf::from("/packs/rust/lib/rust.so")
+        );
+    }
+
+    #[test]
+    fn resolve_path_keeps_absolute() {
+        let base = Utf8Path::new("/packs/rust");
+        let absolute = if cfg!(windows) {
+            r"C:\grammars\rust.dll"
+        } else {
+            "/grammars/rust.so"
+        };
+        assert_eq!(resolve_path(base, absolute), Utf8PathBuf::from(absolute));
+    }
+
+    #[test]
+    fn resolve_path_expands_home() {
+        let base = Utf8Path::new("/packs/rust");
+        let resolved = resolve_path(base, "~/grammars/rust.so");
+        match std::env::var("HOME") {
+            Ok(home) => assert_eq!(resolved, Utf8PathBuf::from(home).join("grammars/rust.so")),
+            Err(_) => assert_eq!(resolved, base.join("~/grammars/rust.so")),
+        }
+    }
+}

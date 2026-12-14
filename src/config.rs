@@ -10,6 +10,7 @@ use crate::dupes::DuplicationConfig;
 use crate::dupes::TokenNormalization;
 use crate::error::Error;
 use crate::fs::parse_xdg_dir;
+use crate::fs::resolve_path;
 use crate::lang::LanguageDefinition;
 use crate::lang::LanguageOrigin;
 use crate::lang::LanguageRegistry;
@@ -243,7 +244,7 @@ fn register_config_language(
 
     let grammar = match entry.grammar {
         Some(grammar_raw) => {
-            let grammar_path = resolve_config_path(base_dir, &grammar_raw);
+            let grammar_path = resolve_path(base_dir, &grammar_raw);
             let symbol = entry.symbol.unwrap_or_else(|| slug.default_symbol());
             load_grammar(&display_name, &grammar_path, &symbol)?
         }
@@ -260,7 +261,7 @@ fn register_config_language(
 
     let query_source = match entry.query {
         Some(query_raw) => {
-            let query_path = resolve_config_path(base_dir, &query_raw);
+            let query_path = resolve_path(base_dir, &query_raw);
             std::fs::read_to_string(&query_path).map_err(|err| Error::ReadFile {
                 path: query_path,
                 source: err,
@@ -320,19 +321,5 @@ fn discover_project_config(start: &Utf8Path) -> Option<Utf8PathBuf> {
             return Some(candidate);
         }
         current = current.parent()?;
-    }
-}
-
-fn resolve_config_path(base_dir: &Utf8Path, raw: &str) -> Utf8PathBuf {
-    if let Some(rest) = raw.strip_prefix("~/")
-        && let Ok(home) = std::env::var("HOME")
-    {
-        return Utf8PathBuf::from(home).join(rest);
-    }
-    let path = Utf8Path::new(raw);
-    if path.is_absolute() {
-        path.to_owned()
-    } else {
-        base_dir.join(path)
     }
 }
