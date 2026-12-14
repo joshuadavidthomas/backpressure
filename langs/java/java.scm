@@ -17,7 +17,13 @@
 
 ; Switch
 (switch_expression) @branch.switch
+(switch_block_statement_group
+  (switch_label
+    "default")) @branch.arm.default
 (switch_block_statement_group) @branch.arm
+(switch_rule
+  (switch_label
+    "default")) @branch.arm.default
 (switch_rule) @branch.arm
 
 ; Exception handling

@@ -414,6 +414,100 @@ fn label(n: u8) -> &'static str {
 }
 
 #[test]
+fn default_arms_do_not_count_as_decisions_across_languages() {
+    let c = r"
+int label(int n) {
+    switch (n) {
+        case 0: return 0;
+        case 1: return 1;
+        default: return 2;
+    }
+}
+";
+    let java = r"
+class Labels {
+    int label(int n) {
+        switch (n) {
+            case 0: return 0;
+            case 1: return 1;
+            default: return 2;
+        }
+    }
+
+    int arrow(int n) {
+        return switch (n) {
+            case 0 -> 0;
+            case 1 -> 1;
+            default -> 2;
+        };
+    }
+}
+";
+    let zig = r"
+fn label(n: u8) u8 {
+    return switch (n) {
+        0 => 0,
+        1 => 1,
+        else => 2,
+    };
+}
+";
+    let py = r"
+def label(n):
+    match n:
+        case 0:
+            return 0
+        case 1:
+            return 1
+        case _:  # anything else
+            return 2
+";
+    for (path, slug, src) in [
+        ("d.c", "c", c),
+        ("D.java", "java", java),
+        ("d.zig", "zig", zig),
+        ("d.py", "python", py),
+    ] {
+        let file = analyze(path, slug, src);
+        assert!(!file.functions().is_empty(), "functions for {path}");
+        for func in file.functions() {
+            let name = func.name();
+            assert_eq!(func.cognitive(), 1, "cognitive for {name} in {path}");
+            assert_eq!(func.cyclomatic(), 3, "cyclomatic for {name} in {path}");
+            assert_eq!(
+                func.npath(),
+                &BigUint::from(3u8),
+                "npath for {name} in {path}"
+            );
+        }
+    }
+}
+
+#[test]
+fn python_wildcard_with_guard_or_siblings_is_not_a_default_arm() {
+    let source = r"
+def guarded(n):
+    match n:
+        case _ if n > 0:
+            return 1
+        case _:
+            return 0
+
+def sequence(p):
+    match p:
+        case 1, _:
+            return 1
+        case _:
+            return 0
+";
+    let file = analyze("w.py", "python", source);
+    // The guarded wildcard is an arm plus its `if` guard; the bare `_` adds nothing.
+    assert_eq!(file.functions()[0].cyclomatic(), 3);
+    // `case 1, _:` matches a two-item sequence, so it is a real arm.
+    assert_eq!(file.functions()[1].cyclomatic(), 2);
+}
+
+#[test]
 fn rust_cfg_test_module_functions_are_analyzed_like_other_functions() {
     let source = r"
 fn prod(x: i32) -> i32 {
