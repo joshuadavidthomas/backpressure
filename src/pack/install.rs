@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::fmt;
 use std::process::Command;
 
 use camino::Utf8Path;
@@ -56,11 +57,70 @@ pub enum ReinstallMode {
     Force,
 }
 
-/// Whether a pack was freshly installed/rebuilt or skipped as already up to date.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Whether a pack was installed, reinstalled over an earlier copy, or skipped as up to date.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallAction {
     Installed,
+    Reinstalled(ReinstallReason),
     AlreadyUpToDate,
+}
+
+/// Why an installed pack was rebuilt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReinstallReason {
+    /// `--reinstall` rebuilt it regardless of its state.
+    Requested,
+    /// The installed copy no longer matches its source.
+    Stale(StaleReason),
+}
+
+impl fmt::Display for ReinstallReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Requested => f.write_str("reinstall requested"),
+            Self::Stale(reason) => reason.fmt(f),
+        }
+    }
+}
+
+/// The first difference found between an installed pack and the source it installs from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StaleReason {
+    /// The receipt is unreadable, from another receipt schema, target, or ABI, or names a
+    /// grammar library that is gone.
+    IncompatibleReceipt,
+    PackVersion {
+        installed: String,
+        source: String,
+    },
+    ManifestChanged,
+    LanguagesChanged,
+    LanguageAdded(LanguageSlug),
+    QueryChanged(LanguageSlug),
+    GrammarChanged(LanguageSlug),
+    /// Local prebuilt binaries may be recompiled in place without a version change.
+    PrebuiltGrammar(LanguageSlug),
+}
+
+impl fmt::Display for StaleReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::IncompatibleReceipt => {
+                f.write_str("installed copy is incomplete or from an incompatible bp")
+            }
+            Self::PackVersion { installed, source } => {
+                write!(f, "pack version {installed} -> {source}")
+            }
+            Self::ManifestChanged => write!(f, "{PACK_MANIFEST_FILE} changed"),
+            Self::LanguagesChanged => f.write_str("languages changed"),
+            Self::LanguageAdded(slug) => write!(f, "language {slug} added"),
+            Self::QueryChanged(slug) => write!(f, "query for {slug} changed"),
+            Self::GrammarChanged(slug) => write!(f, "grammar for {slug} changed"),
+            Self::PrebuiltGrammar(slug) => {
+                write!(f, "prebuilt grammar for {slug} always reinstalls")
+            }
+        }
+    }
 }
 
 /// Summary returned after installing or updating a language pack.
@@ -95,8 +155,8 @@ impl InstalledPack {
     }
 
     #[must_use]
-    pub const fn action(&self) -> InstallAction {
-        self.action
+    pub const fn action(&self) -> &InstallAction {
+        &self.action
     }
 }
 
@@ -395,55 +455,84 @@ fn receipt_is_compatible(pack_dir: &Utf8Path, receipt: &InstallMetadata) -> bool
             .all(|rec| pack_dir.join(rec.library()).is_file())
 }
 
-fn installed_matches_manifest(
+/// What installing `source_dir` over `dest` does: a fresh install, nothing, or a reinstall
+/// and why.
+fn planned_action(
+    dest: &Utf8Path,
+    source_dir: &Utf8Path,
+    manifest: &PackManifest,
+    reinstall: ReinstallMode,
+) -> InstallAction {
+    let receipt_path = dest.join(INSTALL_META_FILE);
+    if !receipt_path.is_file() {
+        return InstallAction::Installed;
+    }
+    if reinstall == ReinstallMode::Force {
+        return InstallAction::Reinstalled(ReinstallReason::Requested);
+    }
+    let stale = InstallMetadata::load(&receipt_path)
+        .map_or(Some(StaleReason::IncompatibleReceipt), |receipt| {
+            stale_reason(dest, source_dir, manifest, &receipt)
+        });
+    stale.map_or(InstallAction::AlreadyUpToDate, |reason| {
+        InstallAction::Reinstalled(ReinstallReason::Stale(reason))
+    })
+}
+
+/// The first way the installed pack at `dest` differs from `source_dir`, or `None` if it
+/// matches.
+fn stale_reason(
     dest: &Utf8Path,
     source_dir: &Utf8Path,
     manifest: &PackManifest,
     receipt: &InstallMetadata,
-) -> bool {
+) -> Option<StaleReason> {
     if !receipt_is_compatible(dest, receipt) {
-        return false;
+        return Some(StaleReason::IncompatibleReceipt);
     }
-    if receipt.pack_version() != manifest.metadata().version() {
-        return false;
+    let source_version = manifest.metadata().version();
+    if receipt.pack_version() != source_version {
+        return Some(StaleReason::PackVersion {
+            installed: receipt.pack_version().to_owned(),
+            source: source_version.to_owned(),
+        });
     }
     // Any manifest edit (a new `format`, extensions, aliases) reinstalls, even without a
     // version bump, so the installed copy never lags the one it was installed from.
     let installed_manifest = std::fs::read(dest.join(PACK_MANIFEST_FILE));
     let source_manifest = std::fs::read(source_dir.join(PACK_MANIFEST_FILE));
     if !matches!((installed_manifest, source_manifest), (Ok(a), Ok(b)) if a == b) {
-        return false;
+        return Some(StaleReason::ManifestChanged);
     }
     if receipt.languages().len() != manifest.languages().len() {
-        return false;
+        return Some(StaleReason::LanguagesChanged);
     }
+    manifest
+        .languages()
+        .iter()
+        .find_map(|(slug, entry)| language_stale_reason(slug, entry, source_dir, receipt))
+}
 
-    for (slug, entry) in manifest.languages() {
-        let Some(rec) = receipt.languages().get(slug) else {
-            return false;
-        };
-        let Ok(query_bytes) = std::fs::read(source_dir.join(entry.query())) else {
-            return false;
-        };
-        if rec.query_sha256() != sha256_hex(&query_bytes) {
-            return false;
-        }
-        match entry.grammar() {
-            PackGrammarSource::Build(spec) => {
-                if rec.grammar_repo() != canonicalize_repo_url(spec.repo())
-                    || rec.grammar_rev() != spec.rev()
-                {
-                    return false;
-                }
-            }
-            PackGrammarSource::Prebuilt(_) => {
-                // Local prebuilt binaries may be recompiled in place without changing version.
-                return false;
-            }
-        }
+fn language_stale_reason(
+    slug: &LanguageSlug,
+    entry: &crate::pack::PackLanguageEntry,
+    source_dir: &Utf8Path,
+    receipt: &InstallMetadata,
+) -> Option<StaleReason> {
+    let Some(rec) = receipt.languages().get(slug) else {
+        return Some(StaleReason::LanguageAdded(slug.clone()));
+    };
+    let query_sha = std::fs::read(source_dir.join(entry.query())).map(|bytes| sha256_hex(&bytes));
+    if query_sha.ok().as_deref() != Some(rec.query_sha256()) {
+        return Some(StaleReason::QueryChanged(slug.clone()));
     }
-
-    true
+    match entry.grammar() {
+        PackGrammarSource::Build(spec) => (rec.grammar_repo()
+            != canonicalize_repo_url(spec.repo())
+            || rec.grammar_rev() != spec.rev())
+        .then(|| StaleReason::GrammarChanged(slug.clone())),
+        PackGrammarSource::Prebuilt(_) => Some(StaleReason::PrebuiltGrammar(slug.clone())),
+    }
 }
 
 fn canonicalize_dir(dir: &Utf8Path) -> Result<Utf8PathBuf, Error> {
@@ -518,20 +607,15 @@ fn install_from_source_dir(
     let _pack_lock = LockedFile::acquire(&lock_path, LockMode::Exclusive, pack_name.as_str())?;
 
     let dest = packs_root.join(pack_name.as_str());
-    if reinstall == ReinstallMode::IfNeeded {
-        let receipt_path = dest.join(INSTALL_META_FILE);
-        if receipt_path.is_file()
-            && let Ok(existing_receipt) = InstallMetadata::load(&receipt_path)
-            && installed_matches_manifest(&dest, source_dir, &manifest, &existing_receipt)
-        {
-            return Ok(InstalledPack {
-                name: pack_name,
-                version: manifest.metadata().version().to_owned(),
-                languages: manifest.languages().keys().cloned().collect(),
-                dest,
-                action: InstallAction::AlreadyUpToDate,
-            });
-        }
+    let action = planned_action(&dest, source_dir, &manifest, reinstall);
+    if action == InstallAction::AlreadyUpToDate {
+        return Ok(InstalledPack {
+            name: pack_name,
+            version: manifest.metadata().version().to_owned(),
+            languages: manifest.languages().keys().cloned().collect(),
+            dest,
+            action,
+        });
     }
 
     // Stage inside `packs_root` so the final rename is same-filesystem and atomic.
@@ -584,7 +668,7 @@ fn install_from_source_dir(
         version: manifest.metadata().version().to_owned(),
         languages: language_slugs,
         dest,
-        action: InstallAction::Installed,
+        action,
     })
 }
 

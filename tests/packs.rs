@@ -24,8 +24,11 @@ use backpressure::pack::inspect_installed_packs;
 use backpressure::pack::install::CacheMaintenance;
 use backpressure::pack::install::InstallAction;
 use backpressure::pack::install::ReinstallMode;
+use backpressure::pack::install::ReinstallReason;
+use backpressure::pack::install::StaleReason;
 use backpressure::pack::install::init_pack;
 use backpressure::pack::install::install_pack;
+use backpressure::pack::install::install_packs_parallel;
 use backpressure::pack::install::maintain_cache;
 use backpressure::pack::install::remove_pack;
 use backpressure::pack::install::update_packs;
@@ -392,6 +395,25 @@ fn write_prebuilt_lua_pack(dir: &Utf8Path, name: &str, version: &str, library: &
     .expect("write pack.toml");
 }
 
+/// Run `bp` in `cwd` with its packs, registry, and cache under `root`, and return its stdout.
+#[expect(clippy::expect_used, reason = "Integration test helper")]
+fn run_bp(root: &Utf8Path, cwd: &Utf8Path, args: &[&str]) -> String {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_bp"))
+        .args(args)
+        .current_dir(cwd)
+        .env("BP_LANGS_DIR", root.join("packs"))
+        .env("BP_LANG_REGISTRY", root.join("registry"))
+        .env("BP_CACHE_DIR", root.join("cache"))
+        .output()
+        .expect("run bp");
+    assert!(
+        output.status.success(),
+        "bp {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).expect("utf8 stdout")
+}
+
 #[test]
 fn pack_names_ignore_same_named_cwd_dir_and_path_flag_installs_it() {
     let library = compiled_lua_library();
@@ -404,19 +426,7 @@ fn pack_names_ignore_same_named_cwd_dir_and_path_flag_installs_it() {
     write_prebuilt_lua_pack(&work.join("lua"), "lua", "9.9.9-shadow", &library);
 
     let bp = |cwd: &Utf8Path, args: &[&str]| {
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_bp"))
-            .args(args)
-            .current_dir(cwd)
-            .env("BP_LANGS_DIR", &packs)
-            .env("BP_LANG_REGISTRY", root.join("registry"))
-            .env("BP_CACHE_DIR", root.join("cache"))
-            .output()
-            .expect("run bp");
-        assert!(
-            output.status.success(),
-            "bp {args:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        run_bp(&root, cwd, args);
     };
     let installed_lua = || {
         let installed = list_installed_packs(&packs).expect("list packs");
@@ -612,7 +622,7 @@ fn unknown_capture_names_fail_install_but_underscore_helpers_are_allowed() {
 }
 
 #[test]
-fn a_manifest_edit_reinstalls_even_without_a_version_bump() {
+fn reinstalls_name_what_changed_in_the_pack() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
     let packs = root.join("packs");
@@ -622,18 +632,94 @@ fn a_manifest_edit_reinstalls_even_without_a_version_bump() {
     for file in [PACK_MANIFEST_FILE, "lua.scm"] {
         std::fs::copy(repo_lua.join(file), source.join(file)).expect("copy pack file");
     }
+    let install = || install_pack(&packs, PackSource::Path(source.clone())).expect("install");
+    let stale = |reason| InstallAction::Reinstalled(ReinstallReason::Stale(reason));
+    let lua = LanguageSlug::new("lua");
 
-    let first = install_pack(&packs, PackSource::Path(source.clone())).expect("install");
-    assert_eq!(first.action(), InstallAction::Installed);
-    let again = install_pack(&packs, PackSource::Path(source.clone())).expect("reinstall check");
-    assert_eq!(again.action(), InstallAction::AlreadyUpToDate);
+    assert_eq!(install().action(), &InstallAction::Installed);
+    assert_eq!(install().action(), &InstallAction::AlreadyUpToDate);
+
+    let query = std::fs::read_to_string(source.join("lua.scm")).expect("read query");
+    std::fs::write(source.join("lua.scm"), format!("{query}\n; edited\n")).expect("edit query");
+    let edited = install();
+    assert_eq!(
+        edited.action(),
+        &stale(StaleReason::QueryChanged(lua.clone()))
+    );
+    assert_eq!(
+        StaleReason::QueryChanged(lua).to_string(),
+        "query for lua changed"
+    );
 
     let manifest = std::fs::read_to_string(source.join(PACK_MANIFEST_FILE)).expect("read");
+    // Any manifest edit reinstalls, even without a version bump.
     std::fs::write(
         source.join(PACK_MANIFEST_FILE),
         format!("{manifest}\n# edited without a version bump\n"),
     )
     .expect("edit manifest");
-    let edited = install_pack(&packs, PackSource::Path(source)).expect("install edited");
-    assert_eq!(edited.action(), InstallAction::Installed);
+    assert_eq!(install().action(), &stale(StaleReason::ManifestChanged));
+
+    let installed_version = install().version().to_owned();
+    let bumped = manifest.replacen(
+        &format!("version = \"{installed_version}\""),
+        "version = \"99.0.0\"",
+        1,
+    );
+    std::fs::write(source.join(PACK_MANIFEST_FILE), bumped).expect("bump version");
+    let bumped = install();
+    assert_eq!(
+        bumped.action(),
+        &stale(StaleReason::PackVersion {
+            installed: installed_version.clone(),
+            source: "99.0.0".to_owned(),
+        })
+    );
+    assert_eq!(
+        ReinstallReason::Stale(StaleReason::PackVersion {
+            installed: installed_version.clone(),
+            source: "99.0.0".to_owned(),
+        })
+        .to_string(),
+        format!("pack version {installed_version} -> 99.0.0")
+    );
+
+    let forced = install_packs_parallel(
+        &packs,
+        &[PackSource::Path(source.clone())],
+        ReinstallMode::Force,
+    )
+    .expect("forced reinstall");
+    assert_eq!(
+        forced[0].action(),
+        &InstallAction::Reinstalled(ReinstallReason::Requested)
+    );
+}
+
+#[test]
+fn lang_update_says_why_it_reinstalled_each_pack() {
+    let library = compiled_lua_library();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+    let packs = root.join("packs");
+    let source = root.join("lua");
+    write_prebuilt_lua_pack(&source, "lua", "0.1.0", &library);
+
+    let bp = |args: &[&str]| run_bp(&root, &root, args);
+    let dest = packs.join("lua");
+
+    assert_eq!(
+        bp(&["lang", "add", "--path", source.as_str()]),
+        format!("Installed pack `lua` v0.1.0 (lua) -> {dest}\n")
+    );
+    assert_eq!(
+        bp(&["lang", "update"]),
+        format!(
+            "Updated pack `lua` v0.1.0 (lua) -> {dest} (prebuilt grammar for lua always reinstalls)\n"
+        )
+    );
+    assert_eq!(
+        bp(&["lang", "update", "--reinstall"]),
+        format!("Updated pack `lua` v0.1.0 (lua) -> {dest} (reinstall requested)\n")
+    );
 }
