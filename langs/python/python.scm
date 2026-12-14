@@ -17,8 +17,9 @@
   .
   (case_pattern) @_pat
   .
-  [(comment) (block)]) @branch.arm.default
-  (#eq? @_pat "_"))
+  ":") @branch.arm.default
+  (#eq? @_pat "_")
+  (#match? @branch.arm.default "^case\\s+_\\s*:"))
 (case_clause) @branch.arm
 
 ; Loops
