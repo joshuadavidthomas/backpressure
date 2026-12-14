@@ -161,3 +161,26 @@ jobs:
           "$SMOKE/bp" self check && exit 0
           code=$?
           echo "::warning title=bp self check::exited $code for the published $TAG instead of 0 (up to date); check the release and \`bp self check\` before the next release"
+
+  # Milestone housekeeping once a stable release is public: open the next patch and minor
+  # milestones, and close the released one (and any older version milestone still open), moving
+  # what's left in it to the next patch. The release is already out by now, so a failure here
+  # changes nothing published; fix it and re-run this job.
+  milestones:
+    needs: publish
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write # Milestones, and moving issues and PRs between them.
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Close the released milestone and open the next ones
+        run: tools/release.sh milestones "$TAG"
