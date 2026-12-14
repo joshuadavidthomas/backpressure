@@ -10,6 +10,7 @@ Rust Edition 2024 CLI providing Tree-sitter-backed, language-agnostic code quali
 
 ## Architecture
 
+- `src/cli.rs` + `src/cli/`: the parser, global flags, and exit status in `cli.rs`; one submodule per command (`report`, `diff`, `explain`, `hotspots`, `lang`, `skill`, `selfupdate`) holding its arguments, `after_long_help`, and `run`, with `cli/analysis.rs` for options the analysis commands share. `main.rs` only installs the allocator and calls `Cli::run`.
 - `src/lang.rs`: unified `LanguageRegistry` and dynamic Tree-sitter shared library loader (`.dylib`/`.so`/`.dll`) with ABI validation.
 - `src/pack.rs` + `src/pack/install.rs`: all-packs architecture (`pack.toml` manifests, catalog derived from every `langs/*/pack.toml` embedded by `build.rs`, XDG pack storage, `bp lang add|list|remove|update|init` with on-install C compilation + ABI/query validation).
 - `langs/`: first-party language packs (`rust`, `typescript`, `javascript`, `python`, `go`, `swift`, `c`, `cpp`, `ruby`, `zig`, `java`, `csharp`, `php`, `elixir`, `kotlin`, `bash`, `scala`, `haskell`, `julia`, `ocaml`, `lua`, `dart`, `baml`, `exact`) (tests and benches install and load real packs via `BP_LANGS_DIR` or `target/test-langs` — zero grammar crates in `Cargo.toml`).

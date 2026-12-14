@@ -6,7 +6,7 @@ use std::process::Command;
 use std::sync::LazyLock;
 
 use backpressure::cli::Cli;
-use backpressure::cli::CommandMode;
+use backpressure::cli::Command as BpCommand;
 use backpressure::config::load_config;
 use backpressure::diff::analyze_diff;
 use backpressure::dupes::DuplicateCluster;
@@ -1536,7 +1536,7 @@ fn config_and_cli_enable_normalized_duplication_and_diff_against_untouched() {
 
     // Omitting `--normalized` on the CLI must preserve `[duplicates].normalized = true` from config.
     let cli = Cli::try_parse_from(["bp", "report", "--duplicates"]).expect("parse cli");
-    let CommandMode::Report(report_args) = cli.command_mode() else {
+    let BpCommand::Report(report_args) = cli.subcommand() else {
         panic!("expected report command");
     };
     let walk_from_cli = report_args

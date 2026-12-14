@@ -3,7 +3,7 @@ use std::num::NonZeroUsize;
 use std::sync::LazyLock;
 
 use backpressure::cli::Cli;
-use backpressure::cli::CommandMode;
+use backpressure::cli::Command;
 use backpressure::config::load_config;
 use backpressure::dupes::DuplicationConfig;
 use backpressure::dupes::DuplicationMode;
@@ -98,7 +98,7 @@ fn cli_definitions_are_valid_and_enforce_view_conflicts() {
     ])
     .expect("threshold filter flags should parse");
 
-    let CommandMode::Report(args) = parsed.command_mode() else {
+    let Command::Report(args) = parsed.subcommand() else {
         panic!("expected report command");
     };
     assert_eq!(args.view(), ViewMode::Functions);
@@ -121,7 +121,7 @@ fn report_walk_options_control_duplication_and_min_lines_target() {
 
     let dirs_cli =
         Cli::try_parse_from(["bp", "report", "--dirs", "--min-lines", "8"]).expect("parse --dirs");
-    let CommandMode::Report(dirs_args) = dirs_cli.command_mode() else {
+    let Command::Report(dirs_args) = dirs_cli.subcommand() else {
         panic!("expected report");
     };
     assert_eq!(
@@ -135,7 +135,7 @@ fn report_walk_options_control_duplication_and_min_lines_target() {
     let metric_text_cli =
         Cli::try_parse_from(["bp", "report", "--metric", "cognitive", "--min-lines", "25"])
             .expect("parse --metric");
-    let CommandMode::Report(metric_text_args) = metric_text_cli.command_mode() else {
+    let Command::Report(metric_text_args) = metric_text_cli.subcommand() else {
         panic!("expected report");
     };
     assert_eq!(
@@ -156,7 +156,7 @@ fn report_walk_options_control_duplication_and_min_lines_target() {
         "--json",
     ])
     .expect("parse --metric --json");
-    let CommandMode::Report(metric_json_args) = metric_json_cli.command_mode() else {
+    let Command::Report(metric_json_args) = metric_json_cli.subcommand() else {
         panic!("expected report");
     };
     assert_eq!(
