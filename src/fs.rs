@@ -440,7 +440,7 @@ pub fn parse_xdg_dir(var_name: &str) -> Option<Utf8PathBuf> {
 
 /// Resolve a path written in a config or manifest file.
 ///
-/// A leading `~/` expands from `$HOME` (left as written when `HOME` is unset),
+/// A leading `~/` expands from `$HOME` (when `HOME` is unset, the path is treated as relative),
 /// absolute paths are kept, and anything else is joined onto `base_dir`.
 #[must_use]
 pub fn resolve_path(base_dir: &Utf8Path, raw: &str) -> Utf8PathBuf {
