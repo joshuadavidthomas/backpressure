@@ -27,10 +27,10 @@ use crate::pack::install::maintain_cache;
 use crate::pack::install::remove_pack;
 use crate::pack::install::update_packs;
 use crate::pack::packs_dir;
-use crate::report::ColorPreference;
-use crate::report::PackListScope;
-use crate::report::render_languages;
-use crate::report::render_pack_list;
+use crate::render::ColorPreference;
+use crate::render::PackListScope;
+use crate::render::render_languages;
+use crate::render::render_pack_list;
 
 const ADD_AFTER_LONG_HELP: &str = "\
 Official packs come from the backpressure repository at the release or commit this bp was built from, so they always match this version of bp (`bp --version` names the commit when it is not a release). Installing fetches the pack with git and compiles its grammar with a C compiler (CC, or cc, clang, or gcc); analysis runs afterwards stay offline.

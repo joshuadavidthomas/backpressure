@@ -11,7 +11,7 @@ pub mod lang;
 pub mod metrics;
 pub mod pack;
 pub mod query;
-pub mod report;
+pub mod render;
 pub mod selfupdate;
 pub mod skill;
 pub mod walk;

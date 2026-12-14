@@ -16,11 +16,11 @@ use crate::config::load_config;
 use crate::dupes::TokenNormalization;
 use crate::error::Error;
 use crate::metrics::MetricKind;
-use crate::report::ColorPreference;
-use crate::report::OutputFormat;
-use crate::report::RenderOptions;
-use crate::report::SnippetMode;
-use crate::report::ViewMode;
+use crate::render::ColorPreference;
+use crate::render::OutputFormat;
+use crate::render::RenderOptions;
+use crate::render::SnippetMode;
+use crate::render::ViewMode;
 use crate::walk::WalkOptions;
 
 /// Discovery, filtering, and output options shared across analysis subcommands.

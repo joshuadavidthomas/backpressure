@@ -14,11 +14,11 @@ use crate::error::Error;
 use crate::explain::ExplainOptions;
 use crate::explain::ExplainTarget;
 use crate::explain::explain_target;
-use crate::report::ColorPreference;
-use crate::report::OutputFormat;
-use crate::report::RenderOptions;
-use crate::report::ViewMode;
-use crate::report::render_explain;
+use crate::render::ColorPreference;
+use crate::render::OutputFormat;
+use crate::render::RenderOptions;
+use crate::render::ViewMode;
+use crate::render::render_explain;
 
 pub(super) const AFTER_LONG_HELP: &str = "\
 TARGET is a file, or `FILE:LINE` to explain the innermost function spanning that line. A file alone explains every function in it, sorted by --sort; --function NAME selects functions by name.

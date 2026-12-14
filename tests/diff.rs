@@ -6,10 +6,10 @@ use backpressure::diff::DiffReport;
 use backpressure::diff::analyze_diff;
 use backpressure::dupes::DuplicationConfig;
 use backpressure::metrics::MetricKind;
-use backpressure::report::OutputFormat;
-use backpressure::report::RenderOptions;
-use backpressure::report::ViewMode;
-use backpressure::report::render_diff;
+use backpressure::render::OutputFormat;
+use backpressure::render::RenderOptions;
+use backpressure::render::ViewMode;
+use backpressure::render::render_diff;
 use backpressure::walk::WalkOptions;
 use camino::Utf8PathBuf;
 

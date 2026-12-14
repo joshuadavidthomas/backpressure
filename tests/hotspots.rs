@@ -4,9 +4,9 @@ use std::process::Command;
 use backpressure::churn::HOTSPOT_SCORE_FORMULA;
 use backpressure::churn::HotspotSort;
 use backpressure::churn::analyze_hotspots;
-use backpressure::report::HotspotsRenderOptions;
-use backpressure::report::OutputFormat;
-use backpressure::report::render_hotspots;
+use backpressure::render::HotspotsRenderOptions;
+use backpressure::render::OutputFormat;
+use backpressure::render::render_hotspots;
 use backpressure::walk::WalkOptions;
 use camino::Utf8PathBuf;
 
