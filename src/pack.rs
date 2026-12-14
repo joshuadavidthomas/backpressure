@@ -16,6 +16,7 @@ use serde::Serialize;
 use crate::error::Error;
 use crate::error::InvalidPackNameReason;
 use crate::fs::parse_xdg_dir;
+use crate::fs::resolve_path;
 use crate::lang::LanguageOrigin;
 use crate::lang::LanguageRegistry;
 use crate::lang::LanguageSlug;
@@ -969,7 +970,7 @@ pub fn load_pack_dir(registry: &mut LanguageRegistry, pack_dir: &Utf8Path) -> Re
         let symbol = entry.symbol(slug);
 
         let lib_path = resolve_pack_library_path(pack_dir, slug, entry, install_meta.as_ref());
-        let query_path = resolve_relative_path(pack_dir, entry.query());
+        let query_path = resolve_path(pack_dir, entry.query());
 
         let def = LazyLanguageDefinition::new(
             slug.clone(),
@@ -1094,24 +1095,10 @@ fn resolve_pack_library_path(
     if let Some(meta) = install_meta
         && let Some(rel) = meta.library_for(slug)
     {
-        return resolve_relative_path(pack_dir, rel);
+        return resolve_path(pack_dir, rel);
     }
     match entry.grammar() {
-        PackGrammarSource::Prebuilt(raw) => resolve_relative_path(pack_dir, raw),
+        PackGrammarSource::Prebuilt(raw) => resolve_path(pack_dir, raw),
         PackGrammarSource::Build(_) => pack_dir.join("lib").join(shared_lib_filename(slug)),
-    }
-}
-
-fn resolve_relative_path(base_dir: &Utf8Path, raw: &str) -> Utf8PathBuf {
-    if let Some(rest) = raw.strip_prefix("~/")
-        && let Ok(home) = std::env::var("HOME")
-    {
-        return Utf8PathBuf::from(home).join(rest);
-    }
-    let path = Utf8Path::new(raw);
-    if path.is_absolute() {
-        path.to_owned()
-    } else {
-        base_dir.join(path)
     }
 }
