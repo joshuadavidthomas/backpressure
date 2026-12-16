@@ -17,6 +17,8 @@ use super::format::write_dim_location;
 use super::format::write_heading;
 use super::format::write_heading_fmt;
 use super::format::write_json;
+use super::overview::render_no_packs_suggestion;
+use super::overview::render_skipped_packs_hint;
 use crate::diff::DiffRange;
 use crate::diff::DiffReport;
 use crate::diff::FunctionChange;
@@ -24,6 +26,7 @@ use crate::diff::FunctionDiff;
 use crate::dupes::DuplicateCluster;
 use crate::error::Error;
 use crate::metrics::Metrics;
+use crate::metrics::UninstalledPackHint;
 
 #[derive(Serialize)]
 struct DiffJsonEnvelope<'a> {
@@ -37,6 +40,8 @@ struct DiffJsonEnvelope<'a> {
     summary: &'a crate::diff::DiffSummary,
     functions: Vec<&'a FunctionDiff>,
     duplicates: Vec<&'a DuplicateCluster>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    uninstalled_packs: &'a [UninstalledPackHint],
 }
 
 pub(super) fn render_diff_json<W: Write>(
@@ -59,6 +64,7 @@ pub(super) fn render_diff_json<W: Write>(
         summary: report.summary(),
         functions: funcs,
         duplicates,
+        uninstalled_packs: report.uninstalled_packs(),
     };
     write_json(writer, &envelope)
 }
@@ -73,13 +79,17 @@ pub(super) fn render_diff_text<W: Write>(
     let total_fns = summary.added() + summary.changed() + summary.removed();
     let dupes = report.duplicates();
     let target_label = report.target_label();
+    let hints = report.uninstalled_packs();
+    if report.files_compared() == 0 && !hints.is_empty() {
+        return render_no_packs_suggestion(hints, "changed files", color, writer);
+    }
     if total_fns == 0 && dupes.is_empty() {
         writeln!(
             writer,
             "Diff {target_label}: no complexity or duplication changes."
         )
         .map_err(Error::Write)?;
-        return Ok(());
+        return render_skipped_packs_hint(hints, color, writer);
     }
 
     if total_fns > 0 {
@@ -103,7 +113,10 @@ pub(super) fn render_diff_text<W: Write>(
         )?;
     }
 
-    Ok(())
+    if !hints.is_empty() {
+        writeln!(writer).map_err(Error::Write)?;
+    }
+    render_skipped_packs_hint(hints, color, writer)
 }
 
 fn render_diff_functions<W: Write>(

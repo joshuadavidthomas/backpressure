@@ -12,10 +12,13 @@ use super::format::write_commas_usize;
 use super::format::write_dim;
 use super::format::write_heading_fmt;
 use super::format::write_json;
+use super::overview::render_no_packs_suggestion;
+use super::overview::render_skipped_packs_hint;
 use crate::churn::FileHotspot;
 use crate::churn::HOTSPOT_SCORE_FORMULA;
 use crate::churn::HotspotsReport;
 use crate::error::Error;
+use crate::metrics::UninstalledPackHint;
 
 #[derive(Serialize)]
 struct HotspotsJsonEnvelope<'a> {
@@ -25,6 +28,8 @@ struct HotspotsJsonEnvelope<'a> {
     score_formula: &'static str,
     files: usize,
     hotspots: Vec<&'a FileHotspot>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    uninstalled_packs: &'a [UninstalledPackHint],
 }
 
 pub(super) fn render_hotspots_json<W: Write>(
@@ -43,6 +48,7 @@ pub(super) fn render_hotspots_json<W: Write>(
         score_formula: HOTSPOT_SCORE_FORMULA,
         files: report.files(),
         hotspots: rows,
+        uninstalled_packs: report.uninstalled_packs(),
     };
     write_json(writer, &envelope)
 }
@@ -54,6 +60,10 @@ pub(super) fn render_hotspots_text<W: Write>(
     writer: &mut W,
 ) -> Result<(), Error> {
     let mut rows = report.sorted_hotspots(options.sort);
+    let hints = report.uninstalled_packs();
+    if rows.is_empty() && !hints.is_empty() {
+        return render_no_packs_suggestion(hints, "files found in this directory", color, writer);
+    }
     if rows.is_empty() {
         writeln!(writer, "No analyzed files found.").map_err(Error::Write)?;
         return Ok(());
@@ -94,5 +104,10 @@ pub(super) fn render_hotspots_text<W: Write>(
         write_commas_usize(&mut table, row.lines())?;
         writeln!(table, "\t{}", row.path()).map_err(Error::Write)?;
     }
-    flush_aligned_table(&table, writer)
+    flush_aligned_table(&table, writer)?;
+
+    if !hints.is_empty() {
+        writeln!(writer).map_err(Error::Write)?;
+    }
+    render_skipped_packs_hint(hints, color, writer)
 }

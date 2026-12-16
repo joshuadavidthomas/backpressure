@@ -40,11 +40,14 @@ use crate::metrics::FunctionMetrics;
 use crate::metrics::MetricKind;
 use crate::metrics::Metrics;
 use crate::metrics::TokenExtraction;
+use crate::metrics::UninstalledPackHint;
 use crate::metrics::analyze_bytes_in_registry;
 use crate::metrics::extract_file_tokens_in_registry;
 use crate::metrics::find_enclosing_function;
 use crate::walk::PathKind;
+use crate::walk::SkippedPackCounts;
 use crate::walk::WalkOptions;
+use crate::walk::record_uninstalled_pack;
 
 const CAT_FILE_BATCH_SIZE: usize = 128;
 
@@ -363,10 +366,14 @@ pub struct DiffReport {
     target_label: String,
     #[serde(skip)]
     repo_root: Utf8PathBuf,
+    #[serde(skip)]
+    files_compared: usize,
     summary: DiffSummary,
     functions: Vec<FunctionDiff>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     duplicates: Vec<DuplicateCluster>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    uninstalled_packs: Vec<UninstalledPackHint>,
 }
 
 impl DiffReport {
@@ -403,6 +410,12 @@ impl DiffReport {
         &self.repo_root
     }
 
+    /// Number of changed files analyzed, whether or not any of their functions changed.
+    #[must_use]
+    pub const fn files_compared(&self) -> usize {
+        self.files_compared
+    }
+
     #[must_use]
     pub const fn summary(&self) -> &DiffSummary {
         &self.summary
@@ -417,6 +430,13 @@ impl DiffReport {
     #[must_use]
     pub fn duplicates(&self) -> &[DuplicateCluster] {
         &self.duplicates
+    }
+
+    /// Changed files skipped because their official language packs are not installed, counted per
+    /// pack.
+    #[must_use]
+    pub fn uninstalled_packs(&self) -> &[UninstalledPackHint] {
+        &self.uninstalled_packs
     }
 
     /// Return functions sorted descending by delta for `metric`.
@@ -439,6 +459,12 @@ struct ChangedFile<'a> {
     rel_path: Utf8PathBuf,
     kind: FileChangeKind,
     spec: &'a LanguageSpec,
+}
+
+/// The changed files a diff compares, and those it skips for want of a language pack.
+struct ChangedFiles<'a> {
+    compared: Vec<ChangedFile<'a>>,
+    uninstalled_packs: Vec<UninstalledPackHint>,
 }
 
 struct ResolvedDiffRange {
@@ -518,7 +544,10 @@ pub fn analyze_diff_spec(
     let (repo_root, pathspecs) = resolve_repo_context(paths)?;
     let range = ResolvedDiffRange::resolve(&repo_root, spec)?;
 
-    let changed_files = collect_changed_files(&repo_root, &range, &pathspecs, registry, options)?;
+    let ChangedFiles {
+        compared: changed_files,
+        uninstalled_packs,
+    } = collect_changed_files(&repo_root, &range, &pathspecs, registry, options)?;
 
     let token_extraction = match options.duplication_mode() {
         DuplicationMode::Enabled(config) => TokenExtraction::Collect(config.normalization()),
@@ -578,9 +607,11 @@ pub fn analyze_diff_spec(
         merge_base: range.merge_base(),
         target_label: range.label,
         repo_root,
+        files_compared: changed_files.len(),
         summary,
         functions: all_diffs,
         duplicates,
+        uninstalled_packs,
     })
 }
 
@@ -663,7 +694,7 @@ fn collect_changed_files<'a>(
     pathspecs: &[String],
     registry: &'a LanguageRegistry,
     options: &WalkOptions,
-) -> Result<Vec<ChangedFile<'a>>, Error> {
+) -> Result<ChangedFiles<'a>, Error> {
     let mut diff_args = vec![
         String::from("diff"),
         String::from("--name-status"),
@@ -744,20 +775,25 @@ fn collect_untracked_files(
 }
 
 /// Keep the changed files `bp diff` compares: those with an active language that no
-/// `--lang`, `--glob`/`--exclude`, or config `exclude` rule filters out.
+/// `--lang`, `--glob`/`--exclude`, or config `exclude` rule filters out. Files that pass those
+/// rules but lack an installed language pack are counted instead.
 fn select_changed_files<'a>(
     repo_root: &Utf8Path,
     pathspecs: &[String],
     by_path: BTreeMap<Utf8PathBuf, FileChangeKind>,
     registry: &'a LanguageRegistry,
     options: &WalkOptions,
-) -> Result<Vec<ChangedFile<'a>>, Error> {
+) -> Result<ChangedFiles<'a>, Error> {
     let filter = PathFilter::build(repo_root, pathspecs, options)?;
-    let files = by_path
+    let mut skipped = SkippedPackCounts::default();
+    let compared = by_path
         .into_iter()
         .filter(|(rel_path, _)| filter.allows(rel_path))
         .filter_map(|(rel_path, kind)| {
-            let spec = registry.for_path(&rel_path)?;
+            let Some(spec) = registry.for_path(&rel_path) else {
+                record_uninstalled_pack(&rel_path, options, &mut skipped);
+                return None;
+            };
             options.allows_slug(spec.slug()).then_some(ChangedFile {
                 rel_path,
                 kind,
@@ -765,7 +801,10 @@ fn select_changed_files<'a>(
             })
         })
         .collect();
-    Ok(files)
+    Ok(ChangedFiles {
+        compared,
+        uninstalled_packs: skipped.into_hints(),
+    })
 }
 
 struct FileDiffResult {

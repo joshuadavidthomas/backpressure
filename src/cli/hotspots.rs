@@ -32,6 +32,9 @@ Output:
   max_nest  Deepest control-flow nesting in the file.
   lines     Total lines in the file.
 
+Missing language packs:
+  Files whose official language pack is not installed cannot be ranked. The output counts them per language and gives the `bp lang add` command to run: in place of the table when no file could be analyzed, otherwise in a `Skipped` line after it. --json lists them in `uninstalled_packs`, left out when empty. None are counted when --lang is given. The exit status stays 0.
+
 --since accepts a number followed by d, w, m, or y (days, weeks, months, years), or any date `git log --since` understands.
 
 Examples:

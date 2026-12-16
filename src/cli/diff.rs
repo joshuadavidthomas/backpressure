@@ -27,6 +27,9 @@ Output:
   Duplicates introduced: clusters the change creates, whether the block repeats within changed files or copies code from files the change did not touch, listed as in `bp report --duplicates`. --snippet adds each block's first 3 lines, and --normalized also matches copies of logic that differ only in identifier names or literal values, as in `bp report`.
   --json names the comparison in `range` (`working_tree`, `two_dot`, or `three_dot`) with `base_ref`, `head_ref` for commit ranges, and `merge_base` for the commit a three-dot range compared against.
 
+Missing language packs:
+  Changed files whose official language pack is not installed cannot be compared. The output counts them per language and gives the `bp lang add` command to run: in place of the comparison when no changed file could be compared, otherwise in a `Skipped` line after it. --json lists them in `uninstalled_packs`, left out when empty. Only files the comparison would have covered count, and none do when --lang is given. The exit status stays 0.
+
 Examples:
   bp diff
   bp diff main --top 20

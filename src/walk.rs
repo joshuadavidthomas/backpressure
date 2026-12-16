@@ -170,8 +170,11 @@ fn is_excluded(excludes: &[Gitignore], path: &std::path::Path, kind: PathKind) -
     })
 }
 
+/// Files skipped because their official language pack is not installed, counted per pack.
 #[derive(Default)]
-struct SkippedPackCounts(FxHashMap<&'static str, (&'static str, usize, BTreeSet<String>)>);
+pub(crate) struct SkippedPackCounts(
+    FxHashMap<&'static str, (&'static str, usize, BTreeSet<String>)>,
+);
 
 impl SkippedPackCounts {
     fn record(&mut self, pack: &'static str, display: &'static str, ext: String) {
@@ -194,7 +197,7 @@ impl SkippedPackCounts {
         }
     }
 
-    fn into_hints(self) -> Vec<UninstalledPackHint> {
+    pub(crate) fn into_hints(self) -> Vec<UninstalledPackHint> {
         let mut hints: Vec<UninstalledPackHint> = self
             .0
             .into_iter()
@@ -400,13 +403,20 @@ fn try_analyze_file(
         ));
     }
 
-    if !options.has_language_filter() {
-        record_uninstalled_pack(disk_path, skipped);
-    }
+    record_uninstalled_pack(disk_path, options, skipped);
     None
 }
 
-fn record_uninstalled_pack(path: &Utf8Path, skipped: &mut SkippedPackCounts) {
+/// Count `path`, which no active language matches, when an official pack would cover it.
+/// With `--lang`, files in other languages are skipped on purpose and not counted.
+pub(crate) fn record_uninstalled_pack(
+    path: &Utf8Path,
+    options: &WalkOptions,
+    skipped: &mut SkippedPackCounts,
+) {
+    if options.has_language_filter() {
+        return;
+    }
     let Some(file_name) = path.file_name() else {
         return;
     };

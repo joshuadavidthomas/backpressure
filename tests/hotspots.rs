@@ -246,3 +246,87 @@ fn cli_hotspots_json_and_sort_flags_work_end_to_end() {
     assert_eq!(parsed["hotspots"][0]["path"], "hot_simple.rs");
     assert_eq!(parsed["hotspots"][0]["commits"], 6);
 }
+
+/// Run `bp hotspots` in `dir` with the packs in `packs_dir`, requiring exit status 0.
+#[expect(clippy::expect_used, reason = "Integration test helper")]
+fn bp_hotspots(dir: &std::path::Path, packs_dir: &std::path::Path, args: &[&str]) -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_bp"))
+        .current_dir(dir)
+        .env("BP_LANGS_DIR", packs_dir)
+        .arg("hotspots")
+        .args(args)
+        .output()
+        .expect("run bp hotspots");
+    assert!(
+        output.status.success(),
+        "bp hotspots failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).expect("utf8")
+}
+
+#[test]
+fn hotspots_without_packs_names_the_packs_to_install() {
+    let dir = init_hotspots_repo();
+    std::fs::write(dir.path().join("script.py"), "def run():\n    return 1\n").expect("write py");
+    let no_packs = tempfile::tempdir().expect("tempdir");
+
+    assert_eq!(
+        bp_hotspots(dir.path(), no_packs.path(), &[]),
+        "\
+No language packs installed for files found in this directory:
+  rust    3 files  (.rs)
+  python  1 file   (.py)
+
+Install with:
+  bp lang add rust python
+"
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&bp_hotspots(dir.path(), no_packs.path(), &["--json"]))
+            .expect("valid json");
+    assert_eq!(json["schema_version"], 1);
+    assert_eq!(json["files"], 0);
+    assert_eq!(
+        json["uninstalled_packs"],
+        serde_json::json!([
+            { "pack": "rust", "display": "Rust", "files": 3, "extensions": ["rs"] },
+            { "pack": "python", "display": "Python", "files": 1, "extensions": ["py"] },
+        ])
+    );
+}
+
+#[test]
+fn hotspots_with_some_packs_adds_a_skipped_line() {
+    let dir = init_hotspots_repo();
+    let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 path");
+    let registry = support::pack_registry(&["rust"]).expect("rust pack");
+    let options = WalkOptions::new(HashSet::new());
+    let render = |format: OutputFormat| {
+        let report = analyze_hotspots(std::slice::from_ref(&root), "90d", &registry, &options)
+            .expect("analyze hotspots");
+        let mut out = Vec::new();
+        render::hotspots(
+            &report,
+            HotspotsRenderOptions::new(format, HotspotSort::Hotspot, None),
+            &mut out,
+        )
+        .expect("render hotspots");
+        String::from_utf8(out).expect("utf8")
+    };
+
+    assert!(!render(OutputFormat::Text).contains("bp lang add"));
+    assert!(!render(OutputFormat::Json).contains("uninstalled_packs"));
+
+    std::fs::write(root.join("script.py"), "def run():\n    return 1\n").expect("write py");
+    let text = render(OutputFormat::Text);
+    assert!(text.starts_with("Hotspots (since 90d, 3 files"), "{text}");
+    assert!(
+        text.ends_with("\n\nSkipped 1 Python file (no pack installed — run: bp lang add python)\n"),
+        "{text}"
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&render(OutputFormat::Json)).expect("valid json");
+    assert_eq!(json["files"], 3);
+    assert_eq!(json["uninstalled_packs"][0]["pack"], "python");
+}

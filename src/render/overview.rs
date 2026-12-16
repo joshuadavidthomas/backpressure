@@ -23,7 +23,12 @@ pub(super) fn render_overview<W: Write>(
     writer: &mut W,
 ) -> Result<(), Error> {
     if report.files() == 0 && !report.uninstalled_packs().is_empty() {
-        return render_no_packs_suggestion(report.uninstalled_packs(), color, writer);
+        return render_no_packs_suggestion(
+            report.uninstalled_packs(),
+            "files found in this directory",
+            color,
+            writer,
+        );
     }
 
     render_overview_counts(report, color, writer)?;
@@ -38,22 +43,18 @@ pub(super) fn render_overview<W: Write>(
     )?;
     writer.write_all(hint.as_slice()).map_err(Error::Write)?;
 
-    if !report.uninstalled_packs().is_empty() {
-        render_skipped_packs_hint(report.uninstalled_packs(), color, writer)?;
-    }
-    Ok(())
+    render_skipped_packs_hint(report.uninstalled_packs(), color, writer)
 }
 
-fn render_no_packs_suggestion<W: Write>(
+/// Say that no file could be analyzed and how to install the missing packs. `files` names the
+/// files the command looked at.
+pub(super) fn render_no_packs_suggestion<W: Write>(
     hints: &[UninstalledPackHint],
+    files: &str,
     color: ResolvedColor,
     writer: &mut W,
 ) -> Result<(), Error> {
-    writeln!(
-        writer,
-        "No language packs installed for files found in this directory:"
-    )
-    .map_err(Error::Write)?;
+    writeln!(writer, "No language packs installed for {files}:").map_err(Error::Write)?;
 
     let mut table = new_buffer(color);
     for hint in hints {
@@ -77,11 +78,16 @@ fn render_no_packs_suggestion<W: Write>(
     Ok(())
 }
 
-fn render_skipped_packs_hint<W: Write>(
+/// Add a line naming the files left out of otherwise normal output and how to install their
+/// packs. Writes nothing when `hints` is empty.
+pub(super) fn render_skipped_packs_hint<W: Write>(
     hints: &[UninstalledPackHint],
     color: ResolvedColor,
     writer: &mut W,
 ) -> Result<(), Error> {
+    if hints.is_empty() {
+        return Ok(());
+    }
     let summary = hints
         .iter()
         .map(|hint| format!("{} {}", hint.files(), hint.display()))
