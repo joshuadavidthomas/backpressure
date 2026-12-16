@@ -319,20 +319,22 @@ pub fn report<W: Write>(
         OutputFormat::Json => render_json(report, options, writer),
         OutputFormat::Text => {
             let color = options.color.resolve();
-            match options.view {
-                ViewMode::Overview => render_with_pack_hints(
-                    PackCoverage::new(report.files(), report.uninstalled_packs()),
-                    "files found in this directory",
-                    color,
-                    writer,
-                    |writer| render_overview(report, color, writer),
-                ),
-                ViewMode::Files => render_files(report, options, color, writer),
-                ViewMode::Functions => render_functions(report, options, color, writer),
-                ViewMode::Dirs => render_dirs(report, options, color, writer),
-                ViewMode::Duplicates => render_duplicates(report, options, color, writer),
-                ViewMode::Metric(metric) => render_metric(report, metric, options, color, writer),
-            }
+            render_with_pack_hints(
+                PackCoverage::new(report.files(), report.uninstalled_packs()),
+                "files found in this directory",
+                color,
+                writer,
+                |writer| match options.view {
+                    ViewMode::Overview => render_overview(report, color, writer),
+                    ViewMode::Files => render_files(report, options, color, writer),
+                    ViewMode::Functions => render_functions(report, options, color, writer),
+                    ViewMode::Dirs => render_dirs(report, options, color, writer),
+                    ViewMode::Duplicates => render_duplicates(report, options, color, writer),
+                    ViewMode::Metric(metric) => {
+                        render_metric(report, metric, options, color, writer)
+                    }
+                },
+            )
         }
     }
 }
