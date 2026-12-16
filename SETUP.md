@@ -14,7 +14,7 @@ curl -fsSL "https://github.com/joshuadavidthomas/backpressure/releases/latest/do
 On Windows, download `bp_windows_amd64.zip` (or `bp_windows_arm64.zip` on ARM) from https://github.com/joshuadavidthomas/backpressure/releases/latest and extract `bp.exe` into a directory on `PATH`.
 
 - If `bp` is not found afterwards, the directory is missing from `PATH`. Tell the user, and use the full path for the rest of setup.
-- If there is no prebuilt binary for this machine, build `bp` with `cargo install backpressure` instead. It needs Rust 1.99.1 or newer: if `cargo` is missing, ask the user before installing Rust with [rustup](https://rustup.rs), since it changes their system. The build takes a few minutes and installs `bp` to `~/.cargo/bin`.
+- If there is no prebuilt binary for this machine, build `bp` with `cargo install backpressure` instead. It needs the Rust version pinned in `rust-toolchain.toml` (or newer): if `cargo` is missing, ask the user before installing Rust with [rustup](https://rustup.rs), since it changes their system. The build takes a few minutes and installs `bp` to `~/.cargo/bin`.
 - Step 2 also needs `git` and a C compiler (`cc`, `clang`, or `gcc`) on `PATH`.
 
 ## 2. Install language packs for the repository

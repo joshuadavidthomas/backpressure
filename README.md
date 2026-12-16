@@ -19,7 +19,7 @@ Tests and type checkers tell a coding agent whether its code works, so it keeps 
 - **Feedback on every edit.** `bp diff` shows which functions became more complex in your uncommitted work, a commit range, or everything a branch changed since it left `main`, so an agent catches a tangled change before you have to.
 - **Complexity that keeps changing.** `bp hotspots` weights each file's complexity by how often git history shows it changing, so attention goes to tangled code that people keep touching.
 - **Copy-paste detection.** `bp` finds code blocks repeated across files, ignoring comments and whitespace, and flags duplicates a change introduces, including code copied from files the change did not touch, and can also match copies that only renamed variables or changed literal values.
-- **Any Tree-sitter language.** 24 official [language packs](#language-packs) cover languages from Rust and Python to Swift and Zig, and a pack for a new language is a manifest plus a `.scm` query over its Tree-sitter grammar.
+- **Any Tree-sitter language.** Official [language packs](#language-packs) cover mainstream and niche languages alike, and a pack for a new language is a manifest plus a `.scm` query over its Tree-sitter grammar.
 - **Advice, not a gate.** `bp` exits `0` whenever analysis succeeds. The numbers tell you which functions to read, not what to change.
 - **Updates when you ask.** `bp self update` replaces a prebuilt `bp` with the latest release and brings your language packs along. `bp` never checks for updates on its own.
 - **Built for agents.** `bp --help` carries the triage workflow, metric definitions, and refactoring moves, and a companion skill tells agents to use it.
@@ -103,7 +103,7 @@ On Windows, download `bp_windows_amd64.zip` (or `bp_windows_arm64.zip`) from the
 
 To update a prebuilt binary later, run `bp self update`: it installs the latest release and updates your language packs to match. `bp self check` only reports whether a newer release exists.
 
-Or build it with Rust ([rust-toolchain.toml](rust-toolchain.toml) pins `1.99.1`), from crates.io or from the latest source:
+Or build it with Rust (see [rust-toolchain.toml](rust-toolchain.toml) for the pinned toolchain), from crates.io or from the latest source:
 
 ```sh
 cargo install backpressure
@@ -180,8 +180,27 @@ A **language pack** is a directory containing a `pack.toml` manifest, one or mor
 
 ### Official catalog
 
-All 24 official packs live under [langs/](langs/). `bp lang add` installs them from the same release or commit `bp` was built from, so they always match your `bp`. Run `bp lang list --available` to browse them from the CLI.
+Official packs live under [langs/](langs/). `bp lang add` installs them from the same release or commit `bp` was built from, so they always match your `bp`. Run `bp lang list --available` to browse them from the CLI.
 
+<!-- [[[cog
+import glob
+import tomllib
+
+cog.outl("| Pack | Extensions |")
+cog.outl("| --- | --- |")
+for path in sorted(glob.glob(os.path.join(root, "langs", "*", "pack.toml"))):
+    with open(path, "rb") as f:
+        data = tomllib.load(f)
+    name = data["pack"]["name"]
+    langs = sorted(data["languages"].items(), key=lambda kv: kv[0] != name)
+    exts = []
+    for _, lang in langs:
+        for ext in lang.get("extensions", []):
+            if ext not in exts:
+                exts.append(ext)
+    ext_list = ", ".join(f"`.{ext}`" for ext in exts)
+    cog.outl(f"| [`{name}`](langs/{name}/) | {ext_list} |")
+]]] -->
 | Pack | Extensions |
 | --- | --- |
 | [`baml`](langs/baml/) | `.baml` |
@@ -208,6 +227,7 @@ All 24 official packs live under [langs/](langs/). `bp lang add` installs them f
 | [`swift`](langs/swift/) | `.swift` |
 | [`typescript`](langs/typescript/) | `.ts`, `.mts`, `.cts`, `.tsx` |
 | [`zig`](langs/zig/) | `.zig` |
+<!-- [[[end]]] -->
 
 ### Managing packs
 

@@ -52,69 +52,6 @@ mod support;
 fn embedded_catalog_and_official_pack_manifests_are_valid() {
     let catalog = Catalog::embedded();
     assert!(!catalog.packs().is_empty());
-    assert_eq!(
-        catalog
-            .find("ts")
-            .map(backpressure::pack::CatalogPack::name),
-        Some("typescript")
-    );
-    assert_eq!(
-        catalog
-            .pack_for_extension("rs")
-            .map(backpressure::pack::CatalogPack::name),
-        Some("rust")
-    );
-    assert_eq!(
-        catalog
-            .pack_for_extension("tsx")
-            .map(backpressure::pack::CatalogPack::name),
-        Some("typescript")
-    );
-    for (ext, expected) in [
-        ("cs", "csharp"),
-        ("php", "php"),
-        ("ex", "elixir"),
-        ("exs", "elixir"),
-        ("kt", "kotlin"),
-        ("kts", "kotlin"),
-        ("sh", "bash"),
-        ("bash", "bash"),
-        ("scala", "scala"),
-        ("sc", "scala"),
-        ("hs", "haskell"),
-        ("jl", "julia"),
-        ("ml", "ocaml"),
-        ("lua", "lua"),
-        ("dart", "dart"),
-        ("baml", "baml"),
-    ] {
-        assert_eq!(
-            catalog
-                .pack_for_extension(ext)
-                .map(backpressure::pack::CatalogPack::name),
-            Some(expected),
-            "extension .{ext} should map to pack `{expected}`"
-        );
-    }
-    for (alias, expected) in [
-        ("cs", "csharp"),
-        ("c#", "csharp"),
-        ("ex", "elixir"),
-        ("kt", "kotlin"),
-        ("sh", "bash"),
-        ("shell", "bash"),
-        ("hs", "haskell"),
-        ("jl", "julia"),
-        ("ml", "ocaml"),
-    ] {
-        assert_eq!(
-            catalog
-                .find(alias)
-                .map(backpressure::pack::CatalogPack::name),
-            Some(expected),
-            "alias `{alias}` should resolve to pack `{expected}`"
-        );
-    }
 
     let packs_root = Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("langs");
     let mut pack_dirs: Vec<String> = std::fs::read_dir(&packs_root)
@@ -140,6 +77,26 @@ fn embedded_catalog_and_official_pack_manifests_are_valid() {
         let manifest = PackManifest::load(&manifest_path)
             .expect("every catalog pack should have a valid pack.toml");
         assert_eq!(manifest.metadata().name().as_str(), entry.name());
+        for ext in entry.extensions() {
+            assert_eq!(
+                catalog
+                    .pack_for_extension(ext)
+                    .map(backpressure::pack::CatalogPack::name),
+                Some(entry.name()),
+                "extension .{ext} should map uniquely to pack `{}`",
+                entry.name()
+            );
+        }
+        for alias in entry.aliases() {
+            assert_eq!(
+                catalog
+                    .find(alias)
+                    .map(backpressure::pack::CatalogPack::name),
+                Some(entry.name()),
+                "alias `{alias}` should resolve to pack `{}`",
+                entry.name()
+            );
+        }
         for lang in manifest.languages().values() {
             assert!(
                 pack_dir.join(lang.query()).is_file(),
