@@ -110,12 +110,20 @@ impl LoadedGrammar {
     }
 }
 
+/// Whether a compiled language query declares any `@injection.content` captures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InjectionSupport {
+    None,
+    Present,
+}
+
 /// Loaded Tree-sitter grammar, compiled `.scm` query, and pre-resolved capture table.
 pub struct CompiledLanguage {
     // Keep `query` declared before `grammar`: Rust drops fields in declaration order,
     // ensuring the query drops before the grammar's library is closed.
     query: Query,
     capture_kinds: Vec<CaptureKind>,
+    injection_support: InjectionSupport,
     grammar: LoadedGrammar,
 }
 
@@ -133,6 +141,18 @@ impl CompiledLanguage {
     #[must_use]
     pub fn capture_kinds(&self) -> &[CaptureKind] {
         &self.capture_kinds
+    }
+
+    /// Whether the compiled query declares any `@injection.content` captures.
+    #[must_use]
+    pub const fn injection_support(&self) -> InjectionSupport {
+        self.injection_support
+    }
+
+    /// Whether the compiled query declares any `@injection.content` captures.
+    #[must_use]
+    pub const fn has_injections(&self) -> bool {
+        matches!(self.injection_support, InjectionSupport::Present)
     }
 
     #[must_use]
@@ -159,10 +179,16 @@ impl CompiledLanguage {
                 source: err,
             })?;
         let capture_kinds = CaptureKind::table_for_query(&query, display_name)?;
+        let injection_support = if capture_kinds.contains(&CaptureKind::InjectionContent) {
+            InjectionSupport::Present
+        } else {
+            InjectionSupport::None
+        };
 
         Ok(Self {
             query,
             capture_kinds,
+            injection_support,
             grammar,
         })
     }

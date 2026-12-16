@@ -1,0 +1,17 @@
+[pack]
+name = "templ"
+version = "0.1.0"
+format = 2
+description = "Go Templ component and script complexity metrics"
+requires = ["javascript"]
+
+[languages.templ]
+name = "Templ"
+extensions = ["templ"]
+aliases = []
+query = "templ.scm"
+symbol = "tree_sitter_templ"
+
+[languages.templ.grammar]
+repo = "https://github.com/vrischmann/tree-sitter-templ"
+rev = "825362ec1c6974e5403bf1a9f8773a6ad1ecd492"

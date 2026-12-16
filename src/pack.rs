@@ -36,7 +36,7 @@ pub const CURRENT_RECEIPT_SCHEMA: u32 = 1;
 ///
 /// The format covers the manifest layout and the query capture vocabulary
 /// ([`crate::query::CaptureKind`]). Raise it only for a change an older bp would misread.
-pub const SUPPORTED_PACK_FORMAT: u32 = 1;
+pub const SUPPORTED_PACK_FORMAT: u32 = 2;
 
 /// Environment variable overriding the default installed-languages directory.
 pub const PACKS_DIR_ENV: &str = "BP_LANGS_DIR";
@@ -75,6 +75,7 @@ pub struct CatalogPack {
     description: String,
     extensions: Vec<String>,
     aliases: Vec<String>,
+    requires: Vec<String>,
 }
 
 impl CatalogPack {
@@ -109,12 +110,20 @@ impl CatalogPack {
             }
         }
 
+        let requires = manifest
+            .metadata()
+            .requires()
+            .iter()
+            .map(|pack| pack.as_str().to_owned())
+            .collect();
+
         Self {
             name,
             display,
             description: manifest.metadata().description().to_owned(),
             extensions,
             aliases,
+            requires,
         }
     }
 
@@ -141,6 +150,11 @@ impl CatalogPack {
     #[must_use]
     pub fn aliases(&self) -> &[String] {
         &self.aliases
+    }
+
+    #[must_use]
+    pub fn requires(&self) -> &[String] {
+        &self.requires
     }
 }
 
@@ -317,6 +331,8 @@ pub struct PackMetadata {
     format: u32,
     #[serde(default)]
     description: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    requires: Vec<PackName>,
 }
 
 impl PackMetadata {
@@ -345,6 +361,12 @@ impl PackMetadata {
     #[must_use]
     pub fn description(&self) -> &str {
         &self.description
+    }
+
+    /// Official pack names that this pack injects into and benefits from installing alongside it.
+    #[must_use]
+    pub fn requires(&self) -> &[PackName] {
+        &self.requires
     }
 }
 

@@ -24,7 +24,7 @@ use crate::metrics::FileMetrics;
 use crate::metrics::RepoReport;
 use crate::metrics::TokenExtraction;
 use crate::metrics::UninstalledPackHint;
-use crate::metrics::analyze_bytes_with_tokens;
+use crate::metrics::analyze_bytes_in_registry;
 use crate::pack::Catalog;
 
 /// Whether a path names a file or a directory, for excludes that match only directories.
@@ -396,6 +396,7 @@ fn try_analyze_file(
             &display_path,
             spec,
             token_extraction,
+            registry,
         ));
     }
 
@@ -426,12 +427,13 @@ fn read_and_analyze(
     display_path: &Utf8Path,
     spec: &LanguageSpec,
     token_extraction: TokenExtraction,
+    registry: &LanguageRegistry,
 ) -> Result<FileMetrics, Error> {
     let bytes = std::fs::read(disk_path).map_err(|err| Error::ReadFile {
         path: display_path.to_owned(),
         source: err,
     })?;
-    analyze_bytes_with_tokens(display_path, spec, &bytes, token_extraction)
+    analyze_bytes_in_registry(display_path, spec, &bytes, token_extraction, Some(registry))
 }
 
 fn display_relative_to(root: &Utf8Path, path: &Utf8Path) -> Utf8PathBuf {

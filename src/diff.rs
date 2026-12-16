@@ -40,8 +40,8 @@ use crate::metrics::FunctionMetrics;
 use crate::metrics::MetricKind;
 use crate::metrics::Metrics;
 use crate::metrics::TokenExtraction;
-use crate::metrics::analyze_bytes_with_tokens;
-use crate::metrics::extract_file_tokens;
+use crate::metrics::analyze_bytes_in_registry;
+use crate::metrics::extract_file_tokens_in_registry;
 use crate::metrics::find_enclosing_function;
 use crate::walk::PathKind;
 use crate::walk::WalkOptions;
@@ -527,7 +527,7 @@ pub fn analyze_diff_spec(
     let per_file = run_with_threads(options.threads(), || {
         changed_files
             .par_iter()
-            .map(|entry| diff_single_file(&repo_root, &range, entry, token_extraction))
+            .map(|entry| diff_single_file(&repo_root, &range, entry, token_extraction, registry))
             .collect::<Result<Vec<_>, _>>()
     })?;
 
@@ -779,17 +779,19 @@ fn diff_single_file(
     range: &ResolvedDiffRange,
     entry: &ChangedFile<'_>,
     token_extraction: TokenExtraction,
+    registry: &LanguageRegistry,
 ) -> Result<FileDiffResult, Error> {
     let before = match entry.kind {
         FileChangeKind::Added => None,
         FileChangeKind::Modified | FileChangeKind::Deleted => {
             let spec_arg = format!("{}:{}", range.before_ref, entry.rel_path);
             let source = run_git_bytes(repo_root, &["show", &spec_arg])?;
-            Some(analyze_bytes_with_tokens(
+            Some(analyze_bytes_in_registry(
                 &entry.rel_path,
                 entry.spec,
                 &source,
                 token_extraction,
+                Some(registry),
             )?)
         }
     };
@@ -798,11 +800,12 @@ fn diff_single_file(
         FileChangeKind::Deleted => None,
         FileChangeKind::Added | FileChangeKind::Modified => {
             let source = read_after_bytes(repo_root, &range.target, &entry.rel_path)?;
-            Some(analyze_bytes_with_tokens(
+            Some(analyze_bytes_in_registry(
                 &entry.rel_path,
                 entry.spec,
                 &source,
                 token_extraction,
+                Some(registry),
             )?)
         }
     };
@@ -992,7 +995,13 @@ fn load_untouched_functions(
             bytes
         }
     };
-    match analyze_bytes_with_tokens(rel_path, spec, &bytes, TokenExtraction::Skip) {
+    match analyze_bytes_in_registry(
+        rel_path,
+        spec,
+        &bytes,
+        TokenExtraction::Skip,
+        Some(registry),
+    ) {
         Ok(metrics) => metrics.functions().to_vec(),
         Err(_) => Vec::new(),
     }
@@ -1058,6 +1067,7 @@ fn collect_matching_untouched_commit_files(
                         &file.rel_path,
                         file.spec,
                         &file.bytes,
+                        registry,
                         window_filter,
                         normalization,
                     )
@@ -1233,7 +1243,14 @@ fn try_scan_untouched_entry(
     if !options.allows_slug(spec.slug()) || !window_filter.wants_language(spec.slug().as_str()) {
         return None;
     }
-    match scan_untouched_file(&disk_path, rel_path, spec, window_filter, normalization) {
+    match scan_untouched_file(
+        &disk_path,
+        rel_path,
+        spec,
+        registry,
+        window_filter,
+        normalization,
+    ) {
         Ok(Some(file_tokens)) => Some(Ok(file_tokens)),
         Ok(None) => None,
         Err(err) => Some(Err(err)),
@@ -1261,6 +1278,7 @@ fn scan_untouched_file(
     disk_path: &Utf8Path,
     rel_path: &Utf8Path,
     spec: &LanguageSpec,
+    registry: &LanguageRegistry,
     window_filter: &DiffWindowFilter,
     normalization: TokenNormalization,
 ) -> Result<Option<UntouchedFileTokens>, Error> {
@@ -1268,17 +1286,26 @@ fn scan_untouched_file(
         path: rel_path.to_owned(),
         source: err,
     })?;
-    scan_untouched_bytes(rel_path, spec, &bytes, window_filter, normalization)
+    scan_untouched_bytes(
+        rel_path,
+        spec,
+        &bytes,
+        registry,
+        window_filter,
+        normalization,
+    )
 }
 
 fn scan_untouched_bytes(
     rel_path: &Utf8Path,
     spec: &LanguageSpec,
     bytes: &[u8],
+    registry: &LanguageRegistry,
     window_filter: &DiffWindowFilter,
     normalization: TokenNormalization,
 ) -> Result<Option<UntouchedFileTokens>, Error> {
-    let tokens = extract_file_tokens(rel_path, spec, bytes, normalization)?;
+    let tokens =
+        extract_file_tokens_in_registry(rel_path, spec, bytes, normalization, Some(registry))?;
     if !window_filter.matches_tokens(spec.slug().as_str(), tokens.tokens()) {
         return Ok(None);
     }

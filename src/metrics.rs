@@ -6,10 +6,13 @@ use std::sync::Arc;
 use bstr::ByteSlice;
 use camino::Utf8Path;
 use num_bigint::BigUint;
+use rustc_hash::FxHashMap;
 use serde::Serialize;
 use serde::ser::SerializeStruct;
 use tree_sitter::Node;
 use tree_sitter::Parser;
+use tree_sitter::Range;
+use tree_sitter::Tree;
 
 use crate::dupes::DuplicationConfig;
 use crate::dupes::DuplicationMode;
@@ -20,11 +23,17 @@ use crate::dupes::TokenNormalization;
 use crate::dupes::TokenStream;
 use crate::dupes::detect_duplicates;
 use crate::dupes::extract_tokens;
+use crate::dupes::extract_tokens_with_injections;
 use crate::error::Error;
+use crate::lang::LanguageRegistry;
 use crate::lang::LanguageSpec;
 use crate::query::ControlRole;
 use crate::query::LogicalOp;
 use crate::query::QueryIndex;
+use crate::query::count_merged_rows;
+
+/// Maximum nesting depth when re-parsing `@injection.content` regions into embedded languages.
+pub(crate) const MAX_INJECTION_DEPTH: usize = 4;
 
 struct CachedParser {
     language: Option<tree_sitter::Language>,
@@ -700,6 +709,23 @@ pub fn analyze_bytes(
     )
 }
 
+/// Analyze a UTF-8 source string for a known path and language specification, resolving any
+/// `@injection.content` regions against `registry`.
+pub fn analyze_source_in_registry(
+    path: &Utf8Path,
+    spec: &LanguageSpec,
+    source: &str,
+    registry: &LanguageRegistry,
+) -> Result<FileMetrics, Error> {
+    analyze_bytes_in_registry(
+        path,
+        spec,
+        source.as_bytes(),
+        TokenExtraction::Collect(TokenNormalization::Exact),
+        Some(registry),
+    )
+}
+
 /// Analyze raw source bytes, optionally skipping leaf-token extraction when duplication is disabled.
 pub fn analyze_bytes_with_tokens(
     path: &Utf8Path,
@@ -707,24 +733,71 @@ pub fn analyze_bytes_with_tokens(
     source: &[u8],
     token_extraction: TokenExtraction,
 ) -> Result<FileMetrics, Error> {
+    analyze_bytes_in_registry(path, spec, source, token_extraction, None)
+}
+
+/// Analyze raw source bytes, resolving any `@injection.content` regions against `registry`.
+pub fn analyze_bytes_in_registry(
+    path: &Utf8Path,
+    spec: &LanguageSpec,
+    source: &[u8],
+    token_extraction: TokenExtraction,
+    registry: Option<&LanguageRegistry>,
+) -> Result<FileMetrics, Error> {
     let compiled = spec.compiled()?;
     let tree = parse_with_cached_parser(path, spec, compiled, source)?;
-
     let index = QueryIndex::build(compiled, &tree, source);
-    let line_stats = count_lines(source, index.comment_line_count());
-    let tokens = match token_extraction {
-        TokenExtraction::Collect(normalization) => {
-            extract_tokens(&tree, source, &index, normalization)
-        }
-        TokenExtraction::Skip => TokenStream::default(),
-    };
+
     let shared_path: Arc<Utf8Path> = Arc::from(path);
     let shared_lang = spec.slug_arc();
 
-    let functions = collect_function_nodes(tree.root_node(), &index)
-        .into_iter()
-        .map(|(node, name)| measure_function(node, name, &shared_path, &shared_lang, &index))
-        .collect();
+    let Some(registry) =
+        registry.filter(|_| compiled.has_injections() && !index.injections().is_empty())
+    else {
+        let line_stats = count_lines(source, index.comment_line_count());
+        let tokens = match token_extraction {
+            TokenExtraction::Collect(normalization) => {
+                extract_tokens(&tree, source, &index, normalization)
+            }
+            TokenExtraction::Skip => TokenStream::default(),
+        };
+        let functions = collect_function_nodes(tree.root_node(), &index)
+            .into_iter()
+            .map(|(node, name)| measure_function(node, name, &shared_path, &shared_lang, &index))
+            .collect();
+
+        return Ok(FileMetrics {
+            path: shared_path,
+            language: shared_lang,
+            language_display: spec.display_name_arc(),
+            lines: line_stats.total,
+            code_lines: line_stats.code,
+            comment_lines: line_stats.comments,
+            blank_lines: line_stats.blanks,
+            functions,
+            tokens,
+        });
+    };
+
+    let mut ctx = InjectionAnalysisContext {
+        path,
+        shared_path: &shared_path,
+        shared_lang: &shared_lang,
+        source,
+        token_extraction,
+        registry,
+        functions: Vec::new(),
+        comment_spans: Vec::new(),
+    };
+    let tokens = collect_tree_with_injections(&tree, &index, 0, &mut ctx)?;
+    let mut functions = ctx.functions;
+    let mut comment_spans = ctx.comment_spans;
+    functions.sort_by(|a, b| {
+        a.line
+            .cmp(&b.line)
+            .then_with(|| a.end_line.cmp(&b.end_line))
+    });
+    let line_stats = count_lines(source, count_merged_rows(&mut comment_spans));
 
     Ok(FileMetrics {
         path: shared_path,
@@ -739,6 +812,99 @@ pub fn analyze_bytes_with_tokens(
     })
 }
 
+struct InjectionAnalysisContext<'a> {
+    path: &'a Utf8Path,
+    shared_path: &'a Arc<Utf8Path>,
+    shared_lang: &'a Arc<str>,
+    source: &'a [u8],
+    token_extraction: TokenExtraction,
+    registry: &'a LanguageRegistry,
+    functions: Vec<FunctionMetrics>,
+    comment_spans: Vec<(usize, usize)>,
+}
+
+pub(crate) fn parse_injected_tree(
+    path: &Utf8Path,
+    injection: &crate::query::InjectionRange,
+    source: &[u8],
+    registry: &LanguageRegistry,
+    comments_only: InjectionQueryMode,
+) -> Result<Option<(Tree, QueryIndex)>, Error> {
+    let Some(inj_spec) = registry.resolve_cli_name(injection.language()) else {
+        return Ok(None);
+    };
+    let inj_compiled = inj_spec.compiled()?;
+    let inj_tree = parse_range_with_cached_parser(
+        path,
+        inj_spec,
+        inj_compiled,
+        source,
+        Some(injection.range()),
+    )?;
+    let inj_index = match comments_only {
+        InjectionQueryMode::Full => QueryIndex::build(inj_compiled, &inj_tree, source),
+        InjectionQueryMode::CommentsOnly => {
+            QueryIndex::comments_only(inj_compiled, &inj_tree, source)
+        }
+    };
+    Ok(Some((inj_tree, inj_index)))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InjectionQueryMode {
+    Full,
+    CommentsOnly,
+}
+
+fn collect_tree_with_injections(
+    tree: &Tree,
+    index: &QueryIndex,
+    depth: usize,
+    ctx: &mut InjectionAnalysisContext<'_>,
+) -> Result<TokenStream, Error> {
+    ctx.comment_spans.extend_from_slice(index.comment_spans());
+    for (node, name) in collect_function_nodes(tree.root_node(), index) {
+        ctx.functions.push(measure_function(
+            node,
+            name,
+            ctx.shared_path,
+            ctx.shared_lang,
+            index,
+        ));
+    }
+
+    let mut injected_tokens: FxHashMap<usize, TokenStream> = FxHashMap::default();
+    if depth < MAX_INJECTION_DEPTH {
+        for injection in index.injections() {
+            let Some((inj_tree, inj_index)) = parse_injected_tree(
+                ctx.path,
+                injection,
+                ctx.source,
+                ctx.registry,
+                InjectionQueryMode::Full,
+            )?
+            else {
+                continue;
+            };
+            let sub_tokens = collect_tree_with_injections(&inj_tree, &inj_index, depth + 1, ctx)?;
+            if matches!(ctx.token_extraction, TokenExtraction::Collect(_)) {
+                injected_tokens.insert(injection.node_id(), sub_tokens);
+            }
+        }
+    }
+
+    Ok(match ctx.token_extraction {
+        TokenExtraction::Collect(normalization) => extract_tokens_with_injections(
+            tree,
+            ctx.source,
+            index,
+            normalization,
+            &mut injected_tokens,
+        ),
+        TokenExtraction::Skip => TokenStream::default(),
+    })
+}
+
 /// Parse `source` and extract only its non-comment leaf tokens (skipping complexity metrics).
 ///
 /// Used when scanning untouched repository files during `bp diff` to detect clones against
@@ -749,10 +915,70 @@ pub fn extract_file_tokens(
     source: &[u8],
     normalization: TokenNormalization,
 ) -> Result<TokenStream, Error> {
+    extract_file_tokens_in_registry(path, spec, source, normalization, None)
+}
+
+/// Parse `source` and extract leaf tokens, resolving `@injection.content` regions when `registry`
+/// is supplied.
+pub fn extract_file_tokens_in_registry(
+    path: &Utf8Path,
+    spec: &LanguageSpec,
+    source: &[u8],
+    normalization: TokenNormalization,
+    registry: Option<&LanguageRegistry>,
+) -> Result<TokenStream, Error> {
     let compiled = spec.compiled()?;
     let tree = parse_with_cached_parser(path, spec, compiled, source)?;
     let index = QueryIndex::comments_only(compiled, &tree, source);
-    Ok(extract_tokens(&tree, source, &index, normalization))
+    let Some(registry) =
+        registry.filter(|_| compiled.has_injections() && !index.injections().is_empty())
+    else {
+        return Ok(extract_tokens(&tree, source, &index, normalization));
+    };
+    extract_tokens_recursive(path, &tree, &index, source, normalization, registry, 0)
+}
+
+fn extract_tokens_recursive(
+    path: &Utf8Path,
+    tree: &Tree,
+    index: &QueryIndex,
+    source: &[u8],
+    normalization: TokenNormalization,
+    registry: &LanguageRegistry,
+    depth: usize,
+) -> Result<TokenStream, Error> {
+    let mut injected_tokens: FxHashMap<usize, TokenStream> = FxHashMap::default();
+    if depth < MAX_INJECTION_DEPTH {
+        for injection in index.injections() {
+            let Some((inj_tree, inj_index)) = parse_injected_tree(
+                path,
+                injection,
+                source,
+                registry,
+                InjectionQueryMode::CommentsOnly,
+            )?
+            else {
+                continue;
+            };
+            let sub = extract_tokens_recursive(
+                path,
+                &inj_tree,
+                &inj_index,
+                source,
+                normalization,
+                registry,
+                depth + 1,
+            )?;
+            injected_tokens.insert(injection.node_id(), sub);
+        }
+    }
+    Ok(extract_tokens_with_injections(
+        tree,
+        source,
+        index,
+        normalization,
+        &mut injected_tokens,
+    ))
 }
 
 pub(crate) fn parse_with_cached_parser(
@@ -760,6 +986,16 @@ pub(crate) fn parse_with_cached_parser(
     spec: &LanguageSpec,
     compiled: &crate::lang::CompiledLanguage,
     source: &[u8],
+) -> Result<tree_sitter::Tree, Error> {
+    parse_range_with_cached_parser(path, spec, compiled, source, None)
+}
+
+pub(crate) fn parse_range_with_cached_parser(
+    path: &Utf8Path,
+    spec: &LanguageSpec,
+    compiled: &crate::lang::CompiledLanguage,
+    source: &[u8],
+    range: Option<Range>,
 ) -> Result<tree_sitter::Tree, Error> {
     PARSER.with(|cell| {
         let mut cached = cell.borrow_mut();
@@ -774,13 +1010,30 @@ pub(crate) fn parse_with_cached_parser(
                 })?;
             cached.language = Some(target_lang.clone());
         }
+        let ranges = range.as_slice();
         cached
             .parser
-            .parse(source, None)
-            .ok_or_else(|| Error::ParseFailed {
+            .set_included_ranges(ranges)
+            .map_err(|source| Error::IncludedRange {
                 path: path.to_owned(),
                 language: spec.display_name().to_owned(),
-            })
+                source,
+            })?;
+        let parsed = cached.parser.parse(source, None);
+        if range.is_some() {
+            cached
+                .parser
+                .set_included_ranges(&[])
+                .map_err(|source| Error::IncludedRange {
+                    path: path.to_owned(),
+                    language: spec.display_name().to_owned(),
+                    source,
+                })?;
+        }
+        parsed.ok_or_else(|| Error::ParseFailed {
+            path: path.to_owned(),
+            language: spec.display_name().to_owned(),
+        })
     })
 }
 

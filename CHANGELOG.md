@@ -22,6 +22,9 @@ and this project attempts to adhere to [Semantic Versioning](https://semver.org/
 
 - Added language packs for WGSL, GLSL, HLSL, and Slang.
 - Added language packs for CUDA, Objective-C, Odin, Starlark, Luau, and Razor.
+- Added Tree-sitter language injection support (`@injection.content`, `@injection.language`, and `#set! injection.language`) so embedded scripts are analyzed with their original file line numbers across `report`, `diff`, `explain`, `hotspots`, and duplicate detection.
+- Added optional `[pack] requires` to pack manifests (pack format `2`) so `bp lang add` installs embedded-language packs alongside the host pack.
+- Added language packs for Astro, HTML, Svelte, Templ, and Vue.
 
 ### Fixed
 

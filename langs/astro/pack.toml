@@ -1,0 +1,17 @@
+[pack]
+name = "astro"
+version = "0.1.0"
+format = 2
+description = "Astro frontmatter and script complexity metrics"
+requires = ["typescript", "javascript"]
+
+[languages.astro]
+name = "Astro"
+extensions = ["astro"]
+aliases = []
+query = "astro.scm"
+symbol = "tree_sitter_astro"
+
+[languages.astro.grammar]
+repo = "https://github.com/virchau13/tree-sitter-astro"
+rev = "213f6e6973d9b456c6e50e86f19f66877e7ef0ee"

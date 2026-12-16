@@ -13,6 +13,7 @@ use crate::config::load_config;
 use crate::error::Error;
 use crate::error::InvalidPackNameReason;
 use crate::pack::Catalog;
+use crate::pack::CatalogPack;
 use crate::pack::PackName;
 use crate::pack::PackSource;
 use crate::pack::cache_dir;
@@ -56,8 +57,9 @@ const INIT_AFTER_LONG_HELP: &str = "\
 Writes two files into DIR: `pack.toml`, the manifest, and `<name>.scm`, the Tree-sitter query that marks the nodes bp measures. Edit both, then install the pack with `bp lang add --path DIR`, which compiles the grammar and checks the query.
 
 pack.toml:
-  [pack] format   The pack format the manifest and query are written for. bp refuses a pack whose format is newer than it understands, and says to upgrade bp. Keep the value the scaffold writes.
-  [pack] version  The pack's own version. Change it when you change the pack; `bp lang update` reinstalls a pack whose manifest or query changed.
+  [pack] format    The pack format the manifest and query are written for. bp refuses a pack whose format is newer than it understands, and says to upgrade bp. Keep the value the scaffold writes.
+  [pack] version   The pack's own version. Change it when you change the pack; `bp lang update` reinstalls a pack whose manifest or query changed.
+  [pack] requires  Optional list of official pack names installed alongside this pack (for languages using injections, such as `svelte` requiring `javascript` and `typescript`).
   [languages.<slug>]  One table per language: its extensions, aliases, query file, and grammar (a prebuilt shared library, or a grammar repository and rev to compile).
 
 Query captures:
@@ -71,6 +73,8 @@ Query captures:
   @exit                       return, throw, and other early exits.
   @jump.labeled               break or continue to a label.
   @comment                    Comments.
+  @injection.content          Node range to re-parse with an embedded language (set via @injection.language or `#set! injection.language \"...\"`).
+  @injection.language         Node whose text names the embedded language (resolved by slug or alias).
 A capture whose name starts with `_` is a helper (for example, one a predicate tests) and is ignored. Any other name is an error when the pack is installed.
 
 Examples:
@@ -216,9 +220,9 @@ impl LangCommand {
                 git,
                 reinstall,
             } => {
-                let sources: Vec<PackSource> = names
-                    .iter()
-                    .cloned()
+                let expanded = expand_required_catalog_packs(names);
+                let sources: Vec<PackSource> = expanded
+                    .into_iter()
                     .map(PackSource::Catalog)
                     .chain(paths.iter().cloned().map(PackSource::Path))
                     .chain(git.iter().cloned().map(PackSource::Git))
@@ -242,6 +246,26 @@ impl LangCommand {
             Self::Cache { action } => cache(*action, writer),
         }
     }
+}
+
+fn expand_required_catalog_packs(names: &[PackName]) -> Vec<PackName> {
+    let catalog = Catalog::embedded();
+    let mut expanded = Vec::with_capacity(names.len());
+    let mut seen = std::collections::HashSet::new();
+    let mut queue: std::collections::VecDeque<PackName> = names.iter().cloned().collect();
+    while let Some(name) = queue.pop_front() {
+        if !seen.insert(name.as_str().to_owned()) {
+            continue;
+        }
+        let deps = catalog
+            .find(name.as_str())
+            .into_iter()
+            .flat_map(CatalogPack::requires)
+            .filter_map(|dep| PackName::new(dep).ok());
+        queue.extend(deps);
+        expanded.push(name);
+    }
+    expanded
 }
 
 fn list_active<W: Write>(

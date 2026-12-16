@@ -465,6 +465,157 @@ impl DuplicationReport {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BranchBound {
+    Inclusive,
+    Exclusive,
+}
+
+struct NormalizedCollector<'a> {
+    branch_offsets: &'a [usize],
+    next_branch: usize,
+    tokens: Vec<SourceToken>,
+    verbatim_hashes: Vec<u64>,
+    branch_starts: Vec<u32>,
+}
+
+impl<'a> NormalizedCollector<'a> {
+    fn new(source_len: usize, branch_offsets: &'a [usize]) -> Self {
+        Self {
+            branch_offsets,
+            next_branch: 0,
+            tokens: Vec::with_capacity(source_len / 4),
+            verbatim_hashes: Vec::with_capacity(source_len / 4),
+            branch_starts: Vec::new(),
+        }
+    }
+
+    fn push_leaf(&mut self, node: tree_sitter::Node<'_>, source: &[u8]) {
+        let Some(verbatim) = push_leaf_token_normalized(&mut self.tokens, node, source) else {
+            return;
+        };
+        self.verbatim_hashes.push(verbatim);
+        // A construct starts at its first leaf; one opening on a skipped comment or blank maps
+        // to the next real token.
+        let token_idx = u32::try_from(self.tokens.len() - 1).unwrap_or(u32::MAX);
+        if self.advance_branches_to(node.start_byte(), BranchBound::Inclusive) {
+            self.branch_starts.push(token_idx);
+        }
+    }
+
+    fn splice(&mut self, sub: TokenStream, node_end_byte: usize) {
+        let base = u32::try_from(self.tokens.len()).unwrap_or(u32::MAX);
+        self.tokens.extend(sub.tokens);
+        self.verbatim_hashes.extend(sub.verbatim_hashes);
+        self.branch_starts.extend(
+            sub.branch_starts
+                .into_iter()
+                .map(|idx| base.saturating_add(idx)),
+        );
+        self.advance_branches_to(node_end_byte, BranchBound::Exclusive);
+    }
+
+    fn advance_branches_to(&mut self, limit: usize, bound: BranchBound) -> bool {
+        let mut crossed = false;
+        while self
+            .branch_offsets
+            .get(self.next_branch)
+            .is_some_and(|&offset| match bound {
+                BranchBound::Inclusive => offset <= limit,
+                BranchBound::Exclusive => offset < limit,
+            })
+        {
+            crossed = true;
+            self.next_branch += 1;
+        }
+        crossed
+    }
+
+    fn finish(mut self) -> TokenStream {
+        self.tokens.shrink_to_fit();
+        self.verbatim_hashes.shrink_to_fit();
+        TokenStream {
+            tokens: self.tokens,
+            verbatim_hashes: self.verbatim_hashes,
+            branch_starts: self.branch_starts,
+        }
+    }
+}
+
+enum LeafVisit<'a> {
+    Injected(TokenStream, usize),
+    Leaf(tree_sitter::Node<'a>),
+}
+
+/// Extract non-whitespace, non-comment leaf tokens from `tree`, replacing any host nodes present
+/// in `injected` with their parsed embedded-language [`TokenStream`].
+#[must_use]
+pub(crate) fn extract_tokens_with_injections(
+    tree: &Tree,
+    source: &[u8],
+    index: &QueryIndex,
+    normalization: TokenNormalization,
+    injected: &mut FxHashMap<usize, TokenStream>,
+) -> TokenStream {
+    if injected.is_empty() {
+        return extract_tokens(tree, source, index, normalization);
+    }
+
+    match normalization {
+        TokenNormalization::Exact => {
+            let mut tokens = Vec::with_capacity(source.len() / 4);
+            walk_non_comment_leaves(tree, index, injected, |visit| match visit {
+                LeafVisit::Injected(sub, _) => tokens.extend(sub.tokens),
+                LeafVisit::Leaf(node) => push_leaf_token(&mut tokens, node, source),
+            });
+            tokens.shrink_to_fit();
+            TokenStream {
+                tokens,
+                ..TokenStream::default()
+            }
+        }
+        TokenNormalization::Normalized => {
+            let mut collector = NormalizedCollector::new(source.len(), index.branch_offsets());
+            walk_non_comment_leaves(tree, index, injected, |visit| match visit {
+                LeafVisit::Injected(sub, end_byte) => collector.splice(sub, end_byte),
+                LeafVisit::Leaf(node) => collector.push_leaf(node, source),
+            });
+            collector.finish()
+        }
+    }
+}
+
+fn walk_non_comment_leaves<'tree, F>(
+    tree: &'tree Tree,
+    index: &QueryIndex,
+    injected: &mut FxHashMap<usize, TokenStream>,
+    mut on_visit: F,
+) where
+    F: FnMut(LeafVisit<'tree>),
+{
+    let mut cursor = tree.walk();
+    loop {
+        let node = cursor.node();
+        if let Some(sub) = injected.remove(&node.id()) {
+            on_visit(LeafVisit::Injected(sub, node.end_byte()));
+        } else {
+            let skip = node.is_extra() || node.is_missing() || index.is_comment(node);
+            if !skip && cursor.goto_first_child() {
+                continue;
+            }
+            if !skip {
+                on_visit(LeafVisit::Leaf(node));
+            }
+        }
+
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return;
+            }
+        }
+    }
+}
+
 /// Extract non-whitespace, non-comment leaf tokens from `tree` in source order.
 ///
 /// Uses an iterative `TreeCursor` walk so deeply nested or adversarial inputs never overflow
@@ -490,38 +641,14 @@ pub fn extract_tokens(
 /// Extract normalized tokens along with their verbatim hashes and the tokens that start each
 /// branching construct.
 fn extract_normalized_stream(tree: &Tree, source: &[u8], index: &QueryIndex) -> TokenStream {
-    let branch_offsets = index.branch_offsets();
-    let mut next_branch = 0usize;
-    let mut verbatim_hashes = Vec::with_capacity(source.len() / 4);
-    let mut branch_starts = Vec::new();
-
-    let tokens = extract_tokens_with(tree, source, index, |tokens, node, source| {
-        let Some(verbatim) = push_leaf_token_normalized(tokens, node, source) else {
-            return;
-        };
-        verbatim_hashes.push(verbatim);
-        // A construct starts at its first leaf; one opening on a skipped comment or blank maps
-        // to the next real token.
-        let token_idx = u32::try_from(tokens.len() - 1).unwrap_or(u32::MAX);
-        let mut starts_branch = false;
-        while branch_offsets
-            .get(next_branch)
-            .is_some_and(|&offset| offset <= node.start_byte())
-        {
-            starts_branch = true;
-            next_branch += 1;
-        }
-        if starts_branch {
-            branch_starts.push(token_idx);
+    let mut collector = NormalizedCollector::new(source.len(), index.branch_offsets());
+    let mut empty = FxHashMap::default();
+    walk_non_comment_leaves(tree, index, &mut empty, |visit| {
+        if let LeafVisit::Leaf(node) = visit {
+            collector.push_leaf(node, source);
         }
     });
-
-    verbatim_hashes.shrink_to_fit();
-    TokenStream {
-        tokens,
-        verbatim_hashes,
-        branch_starts,
-    }
+    collector.finish()
 }
 
 fn extract_tokens_with<F>(

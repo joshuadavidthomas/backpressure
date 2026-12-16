@@ -1,0 +1,17 @@
+[pack]
+name = "vue"
+version = "0.1.0"
+format = 2
+description = "Vue single-file component script complexity metrics"
+requires = ["javascript", "typescript"]
+
+[languages.vue]
+name = "Vue"
+extensions = ["vue"]
+aliases = []
+query = "vue.scm"
+symbol = "tree_sitter_vue"
+
+[languages.vue.grammar]
+repo = "https://github.com/tree-sitter-grammars/tree-sitter-vue"
+rev = "ce8011a414fdf8091f4e4071752efc376f4afb08"

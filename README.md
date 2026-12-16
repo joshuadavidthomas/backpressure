@@ -203,6 +203,7 @@ for path in sorted(glob.glob(os.path.join(root, "langs", "*", "pack.toml"))):
 ]]] -->
 | Pack | Extensions |
 | --- | --- |
+| [`astro`](langs/astro/) | `.astro` |
 | [`baml`](langs/baml/) | `.baml` |
 | [`bash`](langs/bash/) | `.sh`, `.bash` |
 | [`c`](langs/c/) | `.c`, `.h` |
@@ -216,6 +217,7 @@ for path in sorted(glob.glob(os.path.join(root, "langs", "*", "pack.toml"))):
 | [`go`](langs/go/) | `.go` |
 | [`haskell`](langs/haskell/) | `.hs` |
 | [`hlsl`](langs/hlsl/) | `.hlsl`, `.hlsli` |
+| [`html`](langs/html/) | `.html`, `.htm` |
 | [`java`](langs/java/) | `.java` |
 | [`javascript`](langs/javascript/) | `.js`, `.jsx`, `.mjs`, `.cjs` |
 | [`julia`](langs/julia/) | `.jl` |
@@ -233,8 +235,11 @@ for path in sorted(glob.glob(os.path.join(root, "langs", "*", "pack.toml"))):
 | [`scala`](langs/scala/) | `.scala`, `.sc` |
 | [`slang`](langs/slang/) | `.slang` |
 | [`starlark`](langs/starlark/) | `.bzl`, `.star` |
+| [`svelte`](langs/svelte/) | `.svelte` |
 | [`swift`](langs/swift/) | `.swift` |
+| [`templ`](langs/templ/) | `.templ` |
 | [`typescript`](langs/typescript/) | `.ts`, `.mts`, `.cts`, `.tsx` |
+| [`vue`](langs/vue/) | `.vue` |
 | [`wgsl`](langs/wgsl/) | `.wgsl`, `.wesl` |
 | [`zig`](langs/zig/) | `.zig` |
 <!-- [[[end]]] -->

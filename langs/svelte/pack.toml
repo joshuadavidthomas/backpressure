@@ -1,0 +1,17 @@
+[pack]
+name = "svelte"
+version = "0.1.0"
+format = 2
+description = "Svelte component script complexity metrics"
+requires = ["javascript", "typescript"]
+
+[languages.svelte]
+name = "Svelte"
+extensions = ["svelte"]
+aliases = []
+query = "svelte.scm"
+symbol = "tree_sitter_svelte"
+
+[languages.svelte.grammar]
+repo = "https://github.com/tree-sitter-grammars/tree-sitter-svelte"
+rev = "v1.0.2"

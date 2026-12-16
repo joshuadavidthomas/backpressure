@@ -187,6 +187,14 @@ pub enum Error {
     #[error("failed to parse {path} as `{language}`")]
     ParseFailed { path: Utf8PathBuf, language: String },
 
+    #[error("failed to set included parse range in {path} for `{language}`: {source}")]
+    IncludedRange {
+        path: Utf8PathBuf,
+        language: String,
+        #[source]
+        source: tree_sitter::IncludedRangesError,
+    },
+
     #[error("unknown language pack `{name}` (run `bp lang list --available` to see catalog packs)")]
     // ast-grep-ignore: rust-no-string-error-variant — raw CLI pack target or alias at external boundary
     UnknownPack { name: String },

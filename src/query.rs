@@ -5,11 +5,13 @@ use rustc_hash::FxHashSet;
 use tree_sitter::Node;
 use tree_sitter::Query;
 use tree_sitter::QueryCursor;
+use tree_sitter::Range;
 use tree_sitter::StreamingIterator;
 use tree_sitter::Tree;
 
 use crate::error::Error;
 use crate::lang::CompiledLanguage;
+use crate::lang::InjectionSupport;
 
 thread_local! {
     static QUERY_CURSOR: RefCell<QueryCursor> = RefCell::new(QueryCursor::new());
@@ -22,6 +24,8 @@ pub enum CaptureKind {
     FunctionName,
     Role(ControlRole),
     Comment,
+    InjectionContent,
+    InjectionLanguage,
     Ignored,
 }
 
@@ -66,6 +70,8 @@ impl CaptureKind {
             "exit" => Self::Role(ControlRole::Exit),
             "jump.labeled" => Self::Role(ControlRole::LabeledJump),
             "comment" => Self::Comment,
+            "injection.content" => Self::InjectionContent,
+            "injection.language" => Self::InjectionLanguage,
             _ => return None,
         };
         Some(kind)
@@ -118,6 +124,31 @@ impl ControlRole {
     }
 }
 
+/// A host-tree node whose byte/point range should be re-parsed with another language.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InjectionRange {
+    node_id: usize,
+    range: Range,
+    language: String,
+}
+
+impl InjectionRange {
+    #[must_use]
+    pub const fn node_id(&self) -> usize {
+        self.node_id
+    }
+
+    #[must_use]
+    pub const fn range(&self) -> Range {
+        self.range
+    }
+
+    #[must_use]
+    pub fn language(&self) -> &str {
+        &self.language
+    }
+}
+
 /// Captured metadata for a single file after running its language query.
 #[derive(Debug)]
 pub struct QueryIndex {
@@ -127,7 +158,9 @@ pub struct QueryIndex {
     decl_offsets: Vec<usize>,
     flow_offsets: Vec<usize>,
     branch_offsets: Vec<usize>,
+    comment_spans: Vec<(usize, usize)>,
     comment_line_count: usize,
+    injections: Vec<InjectionRange>,
 }
 
 impl QueryIndex {
@@ -136,33 +169,44 @@ impl QueryIndex {
     pub fn build(compiled: &CompiledLanguage, tree: &Tree, source: &[u8]) -> Self {
         let query = compiled.query();
         let capture_kinds = compiled.capture_kinds();
+        let injection_support = compiled.injection_support();
         let mut builder = IndexBuilder::default();
 
         QUERY_CURSOR.with(|cell| {
             let mut cursor = cell.borrow_mut();
             let mut matches = cursor.matches(query, tree.root_node(), source);
             while let Some(query_match) = matches.next() {
-                builder.record_match(query_match.captures(), capture_kinds, source);
+                builder.record_match(
+                    query_match.captures(),
+                    capture_kinds,
+                    query,
+                    query_match.pattern_index,
+                    injection_support,
+                    source,
+                );
             }
         });
 
         builder.finish()
     }
 
-    /// Build a lightweight index for token extraction: non-`extra` `@comment` nodes and the start
-    /// of each branching construct.
+    /// Build a lightweight index for token extraction: non-`extra` `@comment` nodes, branching
+    /// construct starts, and any `@injection.content` ranges.
     #[must_use]
     pub fn comments_only(compiled: &CompiledLanguage, tree: &Tree, source: &[u8]) -> Self {
         let query = compiled.query();
         let capture_kinds = compiled.capture_kinds();
+        let has_injections = compiled.has_injections();
         let mut comment_nodes = FxHashSet::default();
         let mut branch_offsets = Vec::new();
+        let mut injections = InjectionCollector::default();
 
         QUERY_CURSOR.with(|cell| {
             let mut cursor = cell.borrow_mut();
             let mut matches = cursor.matches(query, tree.root_node(), source);
             while let Some(query_match) = matches.next() {
-                for capture in query_match.captures() {
+                let captures = query_match.captures();
+                for capture in captures {
                     match capture_kinds.get(capture.index as usize) {
                         Some(CaptureKind::Comment) if !capture.node.is_extra() => {
                             comment_nodes.insert(capture.node.id());
@@ -172,6 +216,15 @@ impl QueryIndex {
                         }
                         _ => {}
                     }
+                }
+                if has_injections {
+                    injections.record_match(
+                        captures,
+                        capture_kinds,
+                        query,
+                        query_match.pattern_index,
+                        source,
+                    );
                 }
             }
         });
@@ -183,7 +236,9 @@ impl QueryIndex {
             decl_offsets: Vec::new(),
             flow_offsets: Vec::new(),
             branch_offsets: sorted_unique(branch_offsets),
+            comment_spans: Vec::new(),
             comment_line_count: 0,
+            injections: injections.finish(),
         }
     }
 
@@ -235,6 +290,17 @@ impl QueryIndex {
     pub const fn comment_line_count(&self) -> usize {
         self.comment_line_count
     }
+
+    #[must_use]
+    pub fn comment_spans(&self) -> &[(usize, usize)] {
+        &self.comment_spans
+    }
+
+    /// Embedded-language regions matched by `@injection.content`, in source order.
+    #[must_use]
+    pub fn injections(&self) -> &[InjectionRange] {
+        &self.injections
+    }
 }
 
 /// Where a branching construct makes its choice: its first keyword or operator token, such as
@@ -262,6 +328,86 @@ fn has_offset_in(offsets: &[usize], start_byte: usize, end_byte: usize) -> bool 
 }
 
 #[derive(Default)]
+struct InjectionCollector {
+    seen_nodes: FxHashSet<usize>,
+    seen_spans: FxHashSet<(usize, usize)>,
+    injections: Vec<InjectionRange>,
+}
+
+impl InjectionCollector {
+    fn record_match(
+        &mut self,
+        captures: &[tree_sitter::QueryCapture<'_>],
+        capture_kinds: &[CaptureKind],
+        query: &Query,
+        pattern_index: usize,
+        source: &[u8],
+    ) {
+        let mut content_nodes = Vec::new();
+        let mut dynamic_lang: Option<String> = None;
+
+        for capture in captures {
+            match capture_kinds.get(capture.index as usize) {
+                Some(CaptureKind::InjectionContent) => content_nodes.push(capture.node),
+                Some(CaptureKind::InjectionLanguage) => {
+                    dynamic_lang =
+                        trimmed_lowercase_node_text(capture.node, source).or(dynamic_lang);
+                }
+                _ => {}
+            }
+        }
+        if content_nodes.is_empty() {
+            return;
+        }
+
+        let Some(language) =
+            dynamic_lang.or_else(|| static_injection_language(query, pattern_index))
+        else {
+            return;
+        };
+
+        for node in content_nodes {
+            self.push_node(node, &language);
+        }
+    }
+
+    fn push_node(&mut self, node: Node<'_>, language: &str) {
+        let range = node.range();
+        if range.start_byte >= range.end_byte {
+            return;
+        }
+        let span = (range.start_byte, range.end_byte);
+        if self.seen_nodes.insert(node.id()) && self.seen_spans.insert(span) {
+            self.injections.push(InjectionRange {
+                node_id: node.id(),
+                range,
+                language: language.to_owned(),
+            });
+        }
+    }
+
+    fn finish(mut self) -> Vec<InjectionRange> {
+        self.injections.sort_by_key(|item| item.range.start_byte);
+        self.injections
+    }
+}
+
+fn trimmed_lowercase_node_text(node: Node<'_>, source: &[u8]) -> Option<String> {
+    let trimmed = node.utf8_text(source).ok()?.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_ascii_lowercase())
+}
+
+fn static_injection_language(query: &Query, pattern_index: usize) -> Option<String> {
+    query
+        .property_settings(pattern_index)
+        .iter()
+        .find(|prop| prop.key.as_ref() == "injection.language")
+        .and_then(|prop| prop.value.as_deref())
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| !value.is_empty())
+}
+
+#[derive(Default)]
 struct IndexBuilder {
     functions: FxHashMap<usize, String>,
     roles: FxHashMap<usize, ControlRole>,
@@ -270,6 +416,7 @@ struct IndexBuilder {
     flow_offsets: Vec<usize>,
     branch_offsets: Vec<usize>,
     comment_spans: Vec<(usize, usize)>,
+    injections: InjectionCollector,
 }
 
 impl IndexBuilder {
@@ -277,6 +424,9 @@ impl IndexBuilder {
         &mut self,
         captures: &[tree_sitter::QueryCapture<'_>],
         capture_kinds: &[CaptureKind],
+        query: &Query,
+        pattern_index: usize,
+        injection_support: InjectionSupport,
         source: &[u8],
     ) {
         let mut matched_fn: Option<(usize, usize)> = None;
@@ -303,7 +453,9 @@ impl IndexBuilder {
                     self.comment_spans
                         .push((node.start_position().row, node.end_position().row));
                 }
-                CaptureKind::Ignored => {}
+                CaptureKind::InjectionContent
+                | CaptureKind::InjectionLanguage
+                | CaptureKind::Ignored => {}
                 CaptureKind::Role(role) => {
                     if role.branches() {
                         self.branch_offsets.push(branch_marker_offset(node));
@@ -311,6 +463,11 @@ impl IndexBuilder {
                     self.record_role(node.id(), node.start_byte(), role);
                 }
             }
+        }
+
+        if injection_support == InjectionSupport::Present {
+            self.injections
+                .record_match(captures, capture_kinds, query, pattern_index, source);
         }
 
         if let Some((fn_id, start_byte)) = matched_fn {
@@ -378,7 +535,9 @@ impl IndexBuilder {
             decl_offsets: self.decl_offsets,
             flow_offsets: self.flow_offsets,
             branch_offsets: sorted_unique(self.branch_offsets),
+            comment_spans: self.comment_spans,
             comment_line_count,
+            injections: self.injections.finish(),
         }
     }
 }
