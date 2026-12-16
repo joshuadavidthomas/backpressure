@@ -155,6 +155,7 @@ jobs:
       - name: Check that bp self check sees the published release
         if: ${{ !contains(github.ref_name, '-') }}
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           SMOKE: ${{ runner.temp }}/smoke
         run: |
           set -uo pipefail

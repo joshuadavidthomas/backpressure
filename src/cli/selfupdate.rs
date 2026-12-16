@@ -23,11 +23,13 @@ Examples:
 const CHECK_AFTER_LONG_HELP: &str = "\
 Asks GitHub for the latest stable release of bp and compares its version with this one. A pre-release, or a development build such as one built from a git checkout (`bp --version` names its commit), has no stable version to compare.
 
+If GITHUB_TOKEN or GH_TOKEN is set (GITHUB_TOKEN takes precedence), bp sends it to api.github.com to raise GitHub's API rate limit on shared runners, CI fleets, and VPNs.
+
 Exit status:
   0  This bp is the latest release, or newer.
   1  A newer release is available.
   2  This bp is a pre-release or development build, so the versions can't be compared.
-  3  The check failed, for example because GitHub couldn't be reached.
+  3  The check failed, for example because GitHub couldn't be reached or rate-limited the request.
 
 Examples:
   bp self check";
@@ -36,6 +38,8 @@ const UPDATE_AFTER_LONG_HELP: &str = "\
 Downloads the latest stable release's archive for this platform from GitHub, checks it against the SHA-256 digest GitHub reports for it, and replaces this executable with the `bp` inside. Then it runs the new bp's `bp lang update`, so installed packs match the new version.
 
 Only a bp installed from a release archive replaces itself. A bp installed with `cargo install` is left alone (run `cargo install backpressure` to update it), and a pre-release or development build can't update itself.
+
+If GITHUB_TOKEN or GH_TOKEN is set (GITHUB_TOKEN takes precedence), bp sends it to api.github.com (never to asset download redirects) to raise GitHub's API rate limit on shared runners, CI fleets, and VPNs.
 
 Exits 0 when bp was updated or is already the latest release, and 1 when the update or the pack update failed.
 

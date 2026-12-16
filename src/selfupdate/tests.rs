@@ -43,12 +43,40 @@ impl Route {
             body: Vec::new(),
         }
     }
+
+    fn with_header(mut self, name: &str, value: &str) -> Self {
+        self.headers.push((name.to_owned(), value.to_owned()));
+        self
+    }
+}
+
+#[derive(Debug, Clone)]
+struct RecordedRequest {
+    path: String,
+    headers: HashMap<String, String>,
+}
+
+fn read_request(stream: &std::net::TcpStream) -> Option<RecordedRequest> {
+    let mut reader = BufReader::new(stream.try_clone().expect("test fixture"));
+    let mut request_line = String::new();
+    reader.read_line(&mut request_line).ok()?;
+    let mut headers = HashMap::new();
+    let mut header = String::new();
+    while reader.read_line(&mut header).is_ok_and(|n| n > 2) {
+        if let Some((name, value)) = header.split_once(':') {
+            headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_owned());
+        }
+        header.clear();
+    }
+    let path = request_line.split(' ').nth(1).unwrap_or("/").to_owned();
+    Some(RecordedRequest { path, headers })
 }
 
 /// A local HTTP server standing in for the GitHub API and release downloads.
 struct Fixture {
     base: String,
     routes: Arc<Mutex<HashMap<String, Route>>>,
+    requests: Arc<Mutex<Vec<RecordedRequest>>>,
     dir: tempfile::TempDir,
 }
 
@@ -57,20 +85,17 @@ impl Fixture {
         let listener = TcpListener::bind("127.0.0.1:0").expect("test fixture");
         let base = format!("http://{}", listener.local_addr().expect("test fixture"));
         let routes: Arc<Mutex<HashMap<String, Route>>> = Arc::default();
+        let requests: Arc<Mutex<Vec<RecordedRequest>>> = Arc::default();
         let served = Arc::clone(&routes);
+        let recorded = Arc::clone(&requests);
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
-                let mut reader = BufReader::new(stream.try_clone().expect("test fixture"));
-                let mut request_line = String::new();
-                if reader.read_line(&mut request_line).is_err() {
+                let Some(req) = read_request(&stream) else {
                     continue;
-                }
-                let mut header = String::new();
-                while reader.read_line(&mut header).is_ok_and(|n| n > 2) {
-                    header.clear();
-                }
-                let path = request_line.split(' ').nth(1).unwrap_or("/").to_owned();
+                };
+                let path = req.path.clone();
+                recorded.lock().expect("test fixture").push(req);
                 let route = served
                     .lock()
                     .expect("test fixture")
@@ -95,6 +120,7 @@ impl Fixture {
         Self {
             base,
             routes,
+            requests,
             dir: tempfile::tempdir().expect("test fixture"),
         }
     }
@@ -106,13 +132,31 @@ impl Fixture {
             .insert(path.to_owned(), route);
     }
 
+    fn route_latest(&self, route: Route) {
+        self.route(&format!("/repos/{REPOSITORY}/releases/latest"), route);
+    }
+
+    fn requests(&self) -> Vec<RecordedRequest> {
+        self.requests.lock().expect("test fixture").clone()
+    }
+
     fn updater(&self, platform: Platform, current: CurrentBuild) -> Updater {
+        self.updater_with_token(platform, current, None)
+    }
+
+    fn updater_with_token(
+        &self,
+        platform: Platform,
+        current: CurrentBuild,
+        token: Option<&str>,
+    ) -> Updater {
         Updater::new(
             self.base.clone(),
             UrlPolicy::Loopback,
             platform,
             current,
             Swap::Rename,
+            token.and_then(GitHubToken::new),
         )
     }
 
@@ -568,4 +612,266 @@ fn stable_versions_order_numerically() {
     ] {
         assert_eq!(StableVersion::parse_tag(bad), None, "{bad}");
     }
+}
+
+#[test]
+fn token_sent_to_metadata_only_not_download_or_redirect_host() {
+    let api = Fixture::new();
+    let storage = Fixture::new();
+    let archive = archive_for(LINUX, NEW_BINARY);
+    let storage_path = "/storage/bp_linux_amd64.tar.gz";
+    let download_path = "/download/v0.2.0/bp_linux_amd64.tar.gz";
+    storage.route(storage_path, Route::ok(archive.clone()));
+    api.route(
+        download_path,
+        Route::redirect(&format!("{}{storage_path}", storage.base)),
+    );
+    api.release_json(
+        "v0.2.0",
+        &serde_json::json!([{
+            "name": "bp_linux_amd64.tar.gz",
+            "browser_download_url": format!("{}{download_path}", api.base),
+            "size": archive.len(),
+            "digest": digest_of(&archive),
+        }]),
+        false,
+    );
+
+    let token = "ghp_secret_test_token";
+    let executable = api.installed_binary(LINUX);
+    let updater = api.updater_with_token(LINUX, release("v0.1.0"), Some(token));
+    assert!(
+        !format!("{updater:?}").contains(token),
+        "token leaked into Debug output"
+    );
+
+    let check = updater.check().expect("test fixture");
+    assert!(matches!(
+        updater.apply(&check, &executable).expect("test fixture"),
+        Applied::Installed(_)
+    ));
+    assert_eq!(contents(&executable), NEW_BINARY);
+
+    let api_requests = api.requests();
+    let metadata_path = format!("/repos/{REPOSITORY}/releases/latest");
+    let metadata_req = api_requests
+        .iter()
+        .find(|req| req.path == metadata_path)
+        .expect("metadata request recorded");
+    assert_eq!(
+        metadata_req
+            .headers
+            .get("authorization")
+            .map(String::as_str),
+        Some("Bearer ghp_secret_test_token")
+    );
+
+    let download_req = api_requests
+        .iter()
+        .find(|req| req.path == download_path)
+        .expect("download request recorded");
+    assert_eq!(download_req.headers.get("authorization"), None);
+
+    let storage_requests = storage.requests();
+    assert_eq!(storage_requests.len(), 1);
+    assert_eq!(storage_requests[0].path, storage_path);
+    assert_eq!(storage_requests[0].headers.get("authorization"), None);
+}
+
+#[test]
+fn no_authorization_header_without_token() {
+    let fixture = Fixture::new();
+    fixture.publish("v0.2.0", LINUX);
+    let executable = fixture.installed_binary(LINUX);
+
+    let updater = fixture.updater(LINUX, release("v0.1.0"));
+    let check = updater.check().expect("test fixture");
+    assert!(matches!(
+        updater.apply(&check, &executable).expect("test fixture"),
+        Applied::Installed(_)
+    ));
+
+    let requests = fixture.requests();
+    assert_eq!(requests.len(), 2);
+    for req in &requests {
+        assert_eq!(
+            req.headers.get("authorization"),
+            None,
+            "unexpected auth header on {}",
+            req.path
+        );
+    }
+}
+
+#[test]
+fn github_token_lookup_and_redaction() {
+    let from = |pairs: &[(&str, &str)]| {
+        GitHubToken::from_lookup(|name| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).to_owned())
+        })
+    };
+
+    assert_eq!(
+        from(&[("GITHUB_TOKEN", "primary"), ("GH_TOKEN", "fallback")])
+            .as_ref()
+            .map(GitHubToken::bearer_header),
+        Some("Bearer primary".to_owned())
+    );
+    assert_eq!(
+        from(&[("GITHUB_TOKEN", "   "), ("GH_TOKEN", " fallback ")])
+            .as_ref()
+            .map(GitHubToken::bearer_header),
+        Some("Bearer fallback".to_owned())
+    );
+    assert_eq!(
+        from(&[("GH_TOKEN", "only_gh")])
+            .as_ref()
+            .map(GitHubToken::bearer_header),
+        Some("Bearer only_gh".to_owned())
+    );
+    assert_eq!(from(&[]), None);
+    assert_eq!(from(&[("GITHUB_TOKEN", ""), ("GH_TOKEN", "\n")]), None);
+    assert_eq!(from(&[("GITHUB_TOKEN", "bad\r\ntoken")]), None);
+
+    let token = GitHubToken::new("super_secret").expect("valid token");
+    let debug = format!("{token:?}");
+    assert!(!debug.contains("super_secret"), "{debug}");
+    assert!(debug.contains("redacted"), "{debug}");
+}
+
+#[test]
+fn github_policy_allows_token_only_on_api_github_com() {
+    let policy = UrlPolicy::GitHub;
+    assert!(policy.allows_github_token(
+        "https://api.github.com/repos/joshuadavidthomas/backpressure/releases/latest",
+        GITHUB_API
+    ));
+    for disallowed in [
+        "https://github.com/joshuadavidthomas/backpressure/releases/download/v0.1.0/bp_linux_amd64.tar.gz",
+        "https://release-assets.githubusercontent.com/github-production-release-asset/1",
+        "https://objects.githubusercontent.com/a",
+        "http://api.github.com/repos/joshuadavidthomas/backpressure/releases/latest",
+        "https://api.github.com.example.com/a",
+        "https://user@api.github.com/a",
+    ] {
+        assert!(
+            !policy.allows_github_token(disallowed, GITHUB_API),
+            "{disallowed}"
+        );
+    }
+}
+
+#[test]
+fn rate_limit_responses_report_rate_limited_and_reset_time() {
+    let fixture = Fixture::new();
+    let cases: [(&str, Route, u16, Option<RateLimitReset>, &str); 5] = [
+        (
+            "403 primary with reset",
+            Route::status(403)
+                .with_header("x-ratelimit-remaining", "0")
+                .with_header("x-ratelimit-reset", "1700000000"),
+            403,
+            Some(RateLimitReset::AtUnix(1_700_000_000)),
+            "2023-11-14 22:13:20 UTC",
+        ),
+        (
+            "403 primary without reset",
+            Route::status(403).with_header("x-ratelimit-remaining", "0"),
+            403,
+            None,
+            "rate limit",
+        ),
+        (
+            "403 secondary with retry-after",
+            Route::status(403).with_header("retry-after", "60"),
+            403,
+            Some(RateLimitReset::After(Duration::from_secs(60))),
+            "in 1m",
+        ),
+        (
+            "429 with numeric retry-after",
+            Route::status(429).with_header("retry-after", "90"),
+            429,
+            Some(RateLimitReset::After(Duration::from_secs(90))),
+            "1m 30s",
+        ),
+        (
+            "429 with HTTP-date retry-after",
+            Route::status(429).with_header("retry-after", "Wed, 21 Oct 2015 07:28:00 GMT"),
+            429,
+            Some(RateLimitReset::HttpDate(
+                "Wed, 21 Oct 2015 07:28:00 GMT".to_owned(),
+            )),
+            "Wed, 21 Oct 2015 07:28:00 GMT",
+        ),
+    ];
+
+    for (label, route, expected_status, expected_reset, expected_substring) in cases {
+        fixture.route_latest(route);
+        let err = fixture.failed_check();
+        assert!(
+            matches!(
+                &err,
+                SelfUpdateError::RateLimited { status, reset }
+                    if *status == expected_status && *reset == expected_reset
+            ),
+            "{label}: {err}"
+        );
+        let message = err.to_string();
+        assert!(message.contains("rate limit"), "{label}: {message}");
+        assert!(message.contains(expected_substring), "{label}: {message}");
+        assert!(message.contains("GITHUB_TOKEN"), "{label}: {message}");
+        assert!(message.contains("GH_TOKEN"), "{label}: {message}");
+    }
+}
+
+#[test]
+fn forbidden_403_without_rate_limit_headers_stays_http_status() {
+    let fixture = Fixture::new();
+    for route in [
+        Route::status(403),
+        Route::status(403).with_header("x-ratelimit-remaining", "59"),
+    ] {
+        fixture.route_latest(route);
+        let err = fixture.failed_check();
+        assert!(
+            matches!(err, SelfUpdateError::HttpStatus { status: 403, .. }),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn rate_limit_reset_formatting() {
+    assert_eq!(
+        RateLimitReset::AtUnix(0).to_string(),
+        "at 1970-01-01 00:00:00 UTC"
+    );
+    assert_eq!(
+        RateLimitReset::AtUnix(951_782_400).to_string(),
+        "at 2000-02-29 00:00:00 UTC"
+    );
+    assert_eq!(
+        RateLimitReset::AtUnix(1_709_164_800).to_string(),
+        "at 2024-02-29 00:00:00 UTC"
+    );
+    assert_eq!(
+        RateLimitReset::After(Duration::from_secs(0)).to_string(),
+        "in 0s"
+    );
+    assert_eq!(
+        RateLimitReset::After(Duration::from_secs(45)).to_string(),
+        "in 45s"
+    );
+    assert_eq!(
+        RateLimitReset::After(Duration::from_secs(60)).to_string(),
+        "in 1m"
+    );
+    assert_eq!(
+        RateLimitReset::After(Duration::from_mins(61)).to_string(),
+        "in 1h 1m"
+    );
 }

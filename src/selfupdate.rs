@@ -70,6 +70,15 @@ pub enum SelfUpdateError {
     #[error("request to {url} failed: HTTP {status}")]
     HttpStatus { url: String, status: u16 },
 
+    #[error(
+        "GitHub API rate limit exceeded{}; set GITHUB_TOKEN or GH_TOKEN to raise the limit",
+        format_rate_limit_reset(reset.as_ref())
+    )]
+    RateLimited {
+        status: u16,
+        reset: Option<RateLimitReset>,
+    },
+
     #[error("refusing to fetch {url}: {reason}")]
     UnsafeUrl { url: String, reason: &'static str },
 
@@ -159,6 +168,125 @@ pub enum SelfUpdateError {
         #[source]
         source: io::Error,
     },
+}
+
+/// When GitHub says a rate-limited request can be retried.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RateLimitReset {
+    /// Wait this long, from a numeric `retry-after` header.
+    After(Duration),
+    /// Unix timestamp in seconds when the window resets, from `x-ratelimit-reset`.
+    AtUnix(u64),
+    /// HTTP-date from a non-numeric `retry-after` header.
+    HttpDate(String),
+}
+
+impl fmt::Display for RateLimitReset {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::After(duration) => {
+                f.write_str("in ")?;
+                write_duration(f, *duration)
+            }
+            Self::AtUnix(timestamp) => {
+                f.write_str("at ")?;
+                write_unix_utc(f, *timestamp)
+            }
+            Self::HttpDate(date) => write!(f, "at {date}"),
+        }
+    }
+}
+
+fn format_rate_limit_reset(reset: Option<&RateLimitReset>) -> String {
+    match reset {
+        Some(reset) => format!(" (resets {reset})"),
+        None => String::new(),
+    }
+}
+
+fn write_duration(f: &mut fmt::Formatter<'_>, duration: Duration) -> fmt::Result {
+    let total = duration.as_secs();
+    if total == 0 {
+        return f.write_str("0s");
+    }
+    let parts = [
+        (total / 3600, 'h'),
+        ((total % 3600) / 60, 'm'),
+        (total % 60, 's'),
+    ];
+    let mut sep = "";
+    for (value, unit) in parts.into_iter().filter(|(value, _)| *value > 0) {
+        write!(f, "{sep}{value}{unit}")?;
+        sep = " ";
+    }
+    Ok(())
+}
+
+/// 9999-12-31 23:59:59 UTC: upper bound for 4-digit civil year formatting.
+const MAX_CIVIL_UNIX_SECS: u64 = 253_402_300_799;
+
+/// Format a Unix timestamp in seconds as `YYYY-MM-DD HH:MM:SS UTC`.
+fn write_unix_utc(f: &mut fmt::Formatter<'_>, timestamp: u64) -> fmt::Result {
+    if timestamp > MAX_CIVIL_UNIX_SECS {
+        return write!(f, "unix timestamp {timestamp}");
+    }
+    let days = timestamp / 86_400;
+    let rem = timestamp % 86_400;
+    let hour = rem / 3600;
+    let minute = (rem % 3600) / 60;
+    let second = rem % 60;
+
+    // Howard Hinnant's civil-from-days algorithm, shifted so epoch 1970-01-01 is day 719_468.
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + u64::from(month <= 2);
+
+    write!(
+        f,
+        "{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02} UTC"
+    )
+}
+
+/// A GitHub API token, kept out of `Debug` output so it is never logged.
+#[derive(Clone, PartialEq, Eq)]
+struct GitHubToken(String);
+
+impl GitHubToken {
+    fn from_env() -> Option<Self> {
+        Self::from_lookup(|name| std::env::var(name).ok())
+    }
+
+    fn from_lookup(mut lookup: impl FnMut(&str) -> Option<String>) -> Option<Self> {
+        ["GITHUB_TOKEN", "GH_TOKEN"]
+            .into_iter()
+            .find_map(|name| lookup(name).as_deref().and_then(Self::new))
+    }
+
+    fn new(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let header = format!("Bearer {trimmed}");
+        ureq::http::HeaderValue::from_str(&header).ok()?;
+        Some(Self(trimmed.to_owned()))
+    }
+
+    fn bearer_header(&self) -> String {
+        format!("Bearer {}", self.0)
+    }
+}
+
+impl fmt::Debug for GitHubToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("GitHubToken(<redacted>)")
+    }
 }
 
 /// Why GitHub's latest release can't be installed.
@@ -367,34 +495,55 @@ enum UrlPolicy {
     Loopback,
 }
 
+struct ParsedUrl<'a> {
+    scheme: &'a str,
+    #[cfg(test)]
+    authority: &'a str,
+    host: String,
+}
+
+fn parse_url(url: &str) -> Result<ParsedUrl<'_>, SelfUpdateError> {
+    let unsafe_url = |reason| SelfUpdateError::UnsafeUrl {
+        url: url.to_owned(),
+        reason,
+    };
+    let (scheme, rest) = url
+        .split_once("://")
+        .ok_or_else(|| unsafe_url("not an absolute URL"))?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.contains('@') {
+        return Err(unsafe_url("it has credentials"));
+    }
+    if url.contains('#') {
+        return Err(unsafe_url("it has a fragment"));
+    }
+    let host = authority
+        .rsplit_once(':')
+        .map_or(authority, |(host, _port)| host)
+        .to_ascii_lowercase();
+    Ok(ParsedUrl {
+        scheme,
+        #[cfg(test)]
+        authority,
+        host,
+    })
+}
+
 impl UrlPolicy {
     fn check(self, url: &str) -> Result<(), SelfUpdateError> {
         let unsafe_url = |reason| SelfUpdateError::UnsafeUrl {
             url: url.to_owned(),
             reason,
         };
-        let (scheme, rest) = url
-            .split_once("://")
-            .ok_or_else(|| unsafe_url("not an absolute URL"))?;
-        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-        if authority.contains('@') {
-            return Err(unsafe_url("it has credentials"));
-        }
-        if url.contains('#') {
-            return Err(unsafe_url("it has a fragment"));
-        }
-        let host = authority
-            .rsplit_once(':')
-            .map_or(authority, |(host, _port)| host)
-            .to_ascii_lowercase();
+        let parsed = parse_url(url)?;
         match self {
             Self::GitHub => {
-                if scheme != "https" {
+                if parsed.scheme != "https" {
                     return Err(unsafe_url("it is not HTTPS"));
                 }
-                let github = host == "github.com"
-                    || host == "api.github.com"
-                    || host.ends_with(".githubusercontent.com");
+                let github = parsed.host == "github.com"
+                    || parsed.host == "api.github.com"
+                    || parsed.host.ends_with(".githubusercontent.com");
                 if github {
                     Ok(())
                 } else {
@@ -403,11 +552,33 @@ impl UrlPolicy {
             }
             #[cfg(test)]
             Self::Loopback => {
-                if scheme == "http" && host == "127.0.0.1" {
+                if parsed.scheme == "http" && parsed.host == "127.0.0.1" {
                     Ok(())
                 } else {
                     Err(unsafe_url("it is not the loopback test server"))
                 }
+            }
+        }
+    }
+
+    /// Whether `url` may receive the `GITHUB_TOKEN`/`GH_TOKEN` bearer header.
+    fn allows_github_token(self, url: &str, api_base: &str) -> bool {
+        let Ok(parsed) = parse_url(url) else {
+            return false;
+        };
+        match self {
+            Self::GitHub => {
+                let _ = api_base;
+                parsed.scheme == "https" && parsed.host == "api.github.com"
+            }
+            #[cfg(test)]
+            Self::Loopback => {
+                let Ok(base) = parse_url(api_base) else {
+                    return false;
+                };
+                parsed.scheme == "http"
+                    && parsed.host == "127.0.0.1"
+                    && parsed.authority.eq_ignore_ascii_case(base.authority)
             }
         }
     }
@@ -572,6 +743,7 @@ pub struct Updater {
     platform: Platform,
     current: CurrentBuild,
     swap: Swap,
+    token: Option<GitHubToken>,
     agent: ureq::Agent,
 }
 
@@ -592,6 +764,7 @@ impl Updater {
             Platform::this_platform()?,
             CurrentBuild::this_build(),
             swap,
+            GitHubToken::from_env(),
         ))
     }
 
@@ -601,6 +774,7 @@ impl Updater {
         platform: Platform,
         current: CurrentBuild,
         swap: Swap,
+        token: Option<GitHubToken>,
     ) -> Self {
         let tls = ureq::tls::TlsConfig::builder()
             .provider(ureq::tls::TlsProvider::Rustls)
@@ -621,6 +795,7 @@ impl Updater {
             platform,
             current,
             swap,
+            token,
             agent,
         }
     }
@@ -638,20 +813,24 @@ impl Updater {
     pub fn check(&self) -> Result<Check, SelfUpdateError> {
         let url = format!("{}/repos/{REPOSITORY}/releases/latest", self.api_base);
         self.urls.check(&url)?;
-        let mut response = self
+        let mut request = self
             .agent
             .get(&url)
             .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
-            .call()
-            .map_err(|source| SelfUpdateError::Http {
-                url: url.clone(),
-                source,
-            })?;
+            .header("X-GitHub-Api-Version", GITHUB_API_VERSION);
+        if let Some(token) = &self.token
+            && self.urls.allows_github_token(&url, &self.api_base)
+        {
+            request = request.header("Authorization", token.bearer_header());
+        }
+        let mut response = request.call().map_err(|source| SelfUpdateError::Http {
+            url: url.clone(),
+            source,
+        })?;
         match response.status().as_u16() {
             200 => {}
             404 => return Err(SelfUpdateError::NoStableRelease),
-            status => return Err(SelfUpdateError::HttpStatus { url, status }),
+            status => return Err(api_status_error(url, status, response.headers())),
         }
         let body = response
             .body_mut()
@@ -950,6 +1129,38 @@ impl Updater {
             url: url.to_owned(),
         })
     }
+}
+
+/// Map a non-200 GitHub API status to either a rate-limit error or a plain HTTP status error.
+fn api_status_error(url: String, status: u16, headers: &ureq::http::HeaderMap) -> SelfUpdateError {
+    if matches!(status, 403 | 429) {
+        let remaining_zero = header_str(headers, "x-ratelimit-remaining") == Some("0");
+        let retry_after = header_str(headers, "retry-after").map(parse_retry_after);
+        if remaining_zero || retry_after.is_some() {
+            let reset = retry_after.or_else(|| {
+                header_str(headers, "x-ratelimit-reset")
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .map(RateLimitReset::AtUnix)
+            });
+            return SelfUpdateError::RateLimited { status, reset };
+        }
+    }
+    SelfUpdateError::HttpStatus { url, status }
+}
+
+fn header_str<'a>(headers: &'a ureq::http::HeaderMap, name: &str) -> Option<&'a str> {
+    headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+fn parse_retry_after(raw: &str) -> RateLimitReset {
+    raw.parse::<u64>().map_or_else(
+        |_| RateLimitReset::HttpDate(raw.to_owned()),
+        |secs| RateLimitReset::After(Duration::from_secs(secs)),
+    )
 }
 
 /// rustls with *ring*, which builds with only a C compiler on every release target. rustls
