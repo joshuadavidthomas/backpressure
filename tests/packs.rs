@@ -539,13 +539,26 @@ fn every_official_pack_declares_the_supported_format() {
     for pack in Catalog::embedded().packs() {
         let manifest = PackManifest::load(&langs.join(pack.name()).join(PACK_MANIFEST_FILE))
             .expect("official manifest loads");
-        assert_eq!(
-            manifest.metadata().format(),
-            SUPPORTED_PACK_FORMAT,
-            "{}",
+        let format = manifest.metadata().format();
+        assert!(
+            (1..=SUPPORTED_PACK_FORMAT).contains(&format),
+            "{} declared unsupported format {format}",
             pack.name()
         );
+        for required in pack.requires() {
+            assert!(
+                Catalog::embedded().find(required).is_some(),
+                "{} requires unknown official pack `{required}`",
+                pack.name()
+            );
+        }
     }
+    assert_eq!(
+        Catalog::embedded()
+            .find("svelte")
+            .map(backpressure::pack::CatalogPack::requires),
+        Some(["javascript", "typescript"].map(String::from).as_slice())
+    );
 }
 
 #[test]

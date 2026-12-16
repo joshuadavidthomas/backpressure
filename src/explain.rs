@@ -16,9 +16,12 @@ use crate::lang::LanguageSpec;
 use crate::metrics::FlowScore;
 use crate::metrics::FlowSink;
 use crate::metrics::FunctionMetrics;
+use crate::metrics::InjectionQueryMode;
+use crate::metrics::MAX_INJECTION_DEPTH;
 use crate::metrics::MetricKind;
 use crate::metrics::collect_function_nodes;
 use crate::metrics::finish_function_metrics;
+use crate::metrics::parse_injected_tree;
 use crate::metrics::parse_with_cached_parser;
 use crate::metrics::walk_function_flow;
 use crate::pack::Catalog;
@@ -347,6 +350,20 @@ pub fn explain_source(
     explain_bytes(path, spec, source.as_bytes())
 }
 
+/// Explain every function in a UTF-8 source string, resolving `@injection.content` regions against
+/// `registry`.
+pub fn explain_source_in_registry(
+    path: &Utf8Path,
+    spec: &LanguageSpec,
+    source: &str,
+    registry: &LanguageRegistry,
+) -> Result<FileExplanation, Error> {
+    let target = ExplainTarget::File {
+        path: path.to_owned(),
+    };
+    explain_bytes_for_target_in_registry(&target, spec, source.as_bytes(), &[], Some(registry))
+}
+
 /// Explain every function in raw source bytes for a known path and language specification.
 pub fn explain_bytes(
     path: &Utf8Path,
@@ -371,7 +388,7 @@ pub fn explain_target(
         path: path.to_owned(),
         source,
     })?;
-    explain_bytes_for_target(target, spec, &source, options.functions())
+    explain_bytes_for_target_in_registry(target, spec, &source, options.functions(), Some(registry))
 }
 
 /// Explain raw source bytes for a parsed [`ExplainTarget`] and optional `--function` filter.
@@ -381,6 +398,18 @@ pub fn explain_bytes_for_target(
     source: &[u8],
     function_filter: &[String],
 ) -> Result<FileExplanation, Error> {
+    explain_bytes_for_target_in_registry(target, spec, source, function_filter, None)
+}
+
+/// Explain raw source bytes for a parsed [`ExplainTarget`], resolving `@injection.content` regions
+/// against `registry`.
+pub fn explain_bytes_for_target_in_registry(
+    target: &ExplainTarget,
+    spec: &LanguageSpec,
+    source: &[u8],
+    function_filter: &[String],
+    registry: Option<&LanguageRegistry>,
+) -> Result<FileExplanation, Error> {
     let path = target.path();
     let compiled = spec.compiled()?;
     let tree = parse_with_cached_parser(path, spec, compiled, source)?;
@@ -389,22 +418,57 @@ pub fn explain_bytes_for_target(
 
     let shared_path: Arc<Utf8Path> = Arc::from(path);
     let shared_lang = spec.slug_arc();
-    let env = ExplainEnv {
-        path: &shared_path,
-        language_slug: &shared_lang,
-        index: &index,
+
+    let Some(registry) =
+        registry.filter(|_| compiled.has_injections() && !index.injections().is_empty())
+    else {
+        let env = ExplainEnv {
+            path: &shared_path,
+            language_slug: &shared_lang,
+            index: &index,
+            source,
+            source_lines: &source_lines,
+        };
+        let nodes = collect_function_nodes(tree.root_node(), env.index);
+        let functions = match target {
+            ExplainTarget::File { .. } => collect_file_explanations(nodes, &env, function_filter)?,
+            ExplainTarget::Line { line, .. } => {
+                collect_line_explanation(nodes, &env, *line, function_filter)?
+            }
+        };
+        return Ok(FileExplanation {
+            path: shared_path,
+            language: shared_lang,
+            language_display: spec.display_name_arc(),
+            functions,
+        });
+    };
+
+    let mut collected = Vec::new();
+    let mut ctx = InjectionExplainContext {
+        path,
+        shared_path: &shared_path,
+        shared_lang: &shared_lang,
         source,
         source_lines: &source_lines,
+        registry,
+        collected: &mut collected,
     };
+    collect_explanations_with_injections(&tree, &index, 0, &mut ctx)?;
+    collected.sort_by(|a, b| {
+        a.explanation
+            .metrics
+            .line()
+            .cmp(&b.explanation.metrics.line())
+            .then_with(|| {
+                a.explanation
+                    .metrics
+                    .end_line()
+                    .cmp(&b.explanation.metrics.end_line())
+            })
+    });
 
-    let nodes = collect_function_nodes(tree.root_node(), env.index);
-
-    let functions = match target {
-        ExplainTarget::File { .. } => collect_file_explanations(nodes, &env, function_filter)?,
-        ExplainTarget::Line { line, .. } => {
-            collect_line_explanation(nodes, &env, *line, function_filter)?
-        }
-    };
+    let functions = select_injected_explanations(collected, target, &shared_path, function_filter)?;
 
     Ok(FileExplanation {
         path: shared_path,
@@ -412,6 +476,122 @@ pub fn explain_bytes_for_target(
         language_display: spec.display_name_arc(),
         functions,
     })
+}
+
+struct SpannedExplanation {
+    start_byte: usize,
+    end_byte: usize,
+    explanation: FunctionExplanation,
+}
+
+struct InjectionExplainContext<'a> {
+    path: &'a Utf8Path,
+    shared_path: &'a Arc<Utf8Path>,
+    shared_lang: &'a Arc<str>,
+    source: &'a [u8],
+    source_lines: &'a [&'a [u8]],
+    registry: &'a LanguageRegistry,
+    collected: &'a mut Vec<SpannedExplanation>,
+}
+
+fn collect_explanations_with_injections(
+    tree: &tree_sitter::Tree,
+    index: &QueryIndex,
+    depth: usize,
+    ctx: &mut InjectionExplainContext<'_>,
+) -> Result<(), Error> {
+    let env = ExplainEnv {
+        path: ctx.shared_path,
+        language_slug: ctx.shared_lang,
+        index,
+        source: ctx.source,
+        source_lines: ctx.source_lines,
+    };
+    for (node, name) in collect_function_nodes(tree.root_node(), index) {
+        ctx.collected.push(SpannedExplanation {
+            start_byte: node.start_byte(),
+            end_byte: node.end_byte(),
+            explanation: explain_function(node, name, &env),
+        });
+    }
+
+    if depth < MAX_INJECTION_DEPTH {
+        for injection in index.injections() {
+            let Some((inj_tree, inj_index)) = parse_injected_tree(
+                ctx.path,
+                injection,
+                ctx.source,
+                ctx.registry,
+                InjectionQueryMode::Full,
+            )?
+            else {
+                continue;
+            };
+            collect_explanations_with_injections(&inj_tree, &inj_index, depth + 1, ctx)?;
+        }
+    }
+
+    Ok(())
+}
+
+fn select_injected_explanations(
+    collected: Vec<SpannedExplanation>,
+    target: &ExplainTarget,
+    path: &Arc<Utf8Path>,
+    function_filter: &[String],
+) -> Result<Vec<FunctionExplanation>, Error> {
+    match target {
+        ExplainTarget::File { .. } => {
+            let explanations: Vec<FunctionExplanation> = collected
+                .into_iter()
+                .map(|item| item.explanation)
+                .filter(|exp| {
+                    function_filter.is_empty()
+                        || function_filter
+                            .iter()
+                            .any(|wanted| wanted == exp.metrics.name())
+                })
+                .collect();
+            if !function_filter.is_empty() && explanations.is_empty() {
+                return Err(Error::FunctionNotFound {
+                    path: path.to_path_buf(),
+                    names: function_filter.to_vec(),
+                });
+            }
+            Ok(explanations)
+        }
+        ExplainTarget::Line { line, .. } => {
+            let innermost = collected
+                .into_iter()
+                .filter(|item| {
+                    item.explanation.metrics.line() <= *line
+                        && *line <= item.explanation.metrics.end_line()
+                })
+                .min_by_key(|item| {
+                    (
+                        item.end_byte.saturating_sub(item.start_byte),
+                        Reverse(item.start_byte),
+                    )
+                });
+            let Some(item) = innermost else {
+                return Err(Error::NoFunctionAtLine {
+                    path: path.to_path_buf(),
+                    line: *line,
+                });
+            };
+            if !function_filter.is_empty()
+                && !function_filter
+                    .iter()
+                    .any(|wanted| wanted == item.explanation.metrics.name())
+            {
+                return Err(Error::FunctionNotFound {
+                    path: path.to_path_buf(),
+                    names: function_filter.to_vec(),
+                });
+            }
+            Ok(vec![item.explanation])
+        }
+    }
 }
 
 fn resolve_language<'a>(

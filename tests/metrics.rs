@@ -4,16 +4,23 @@ use std::sync::LazyLock;
 
 use backpressure::config::apply_config_file;
 use backpressure::config::load_config;
+use backpressure::dupes::DuplicationConfig;
+use backpressure::dupes::TokenNormalization;
 use backpressure::error::Error;
+use backpressure::explain::ExplainTarget;
+use backpressure::explain::explain_bytes_for_target_in_registry;
 use backpressure::lang::LanguageRegistry;
 use backpressure::lang::LanguageSlug;
 use backpressure::metrics::FileMetrics;
 use backpressure::metrics::FunctionMetrics;
 use backpressure::metrics::MetricKind;
 use backpressure::metrics::RepoReport;
+use backpressure::metrics::TokenExtraction;
 use backpressure::metrics::WorstFunction;
 use backpressure::metrics::analyze_bytes;
+use backpressure::metrics::analyze_bytes_in_registry;
 use backpressure::metrics::analyze_source;
+use backpressure::metrics::analyze_source_in_registry;
 use backpressure::pack::Catalog;
 use backpressure::render;
 use backpressure::render::ColorPreference;
@@ -1005,25 +1012,12 @@ local function scale(n: number, active: boolean): number
     return total
 end
 ";
-    let razor = r#"@page "/counter"
-@code {
-    private int scale(int n, bool active) {
-        if (!active || n <= 0) { return 0; }
-        int total = 0;
-        for (int i = 0; i < n; i++) {
-            if (i > 2) { total += i; }
-        }
-        return total;
-    }
-}
-"#;
     for (path, slug, src) in [
         ("kernel.cu", "cuda", cuda),
         ("Counter.m", "objc", objc),
         ("main.odin", "odin", odin),
         ("rules.bzl", "starlark", starlark),
         ("script.luau", "luau", luau),
-        ("Counter.razor", "razor", razor),
     ] {
         let file = analyze(path, slug, src);
         assert_eq!(file.functions().len(), 1, "functions for {path}");
@@ -1034,4 +1028,277 @@ end
         assert_eq!(func.metrics().cyclomatic(), 5, "cyclomatic for {path}");
         assert_eq!(func.metrics().nesting(), 2, "nesting for {path}");
     }
+}
+
+#[test]
+fn svelte_and_vue_inject_javascript_and_typescript_scripts() {
+    let svelte = r#"<script lang="ts">
+function compute(x: number, active: boolean): number {
+  if (!active || x < 0) {
+    return 0;
+  }
+  return x > 10 ? 10 : x;
+}
+</script>
+
+<style lang="scss">
+.ignored { color: red; }
+</style>
+
+<div>{compute(5, true)}</div>
+"#;
+    let vue = r#"<script setup lang="ts">
+function compute(x: number, active: boolean): number {
+  if (!active || x < 0) {
+    return 0;
+  }
+  return x > 10 ? 10 : x;
+}
+</script>
+
+<script>
+function helper(flag) {
+  if (flag) {
+    return 1;
+  }
+  return 0;
+}
+</script>
+
+<template><div>{{ compute(5, true) }}</div></template>
+"#;
+    let reg = registry();
+
+    let svelte_spec = reg.get(&LanguageSlug::new("svelte")).expect("svelte pack");
+    let svelte_file =
+        analyze_source_in_registry(Utf8Path::new("App.svelte"), svelte_spec, svelte, reg)
+            .expect("analyze svelte");
+    assert_eq!(svelte_file.language(), "svelte");
+    assert_eq!(svelte_file.functions().len(), 1);
+    let func = &svelte_file.functions()[0];
+    assert_eq!(func.name(), "compute");
+    assert_eq!(func.line(), 2);
+    assert_eq!(func.end_line(), 7);
+    assert_eq!(func.metrics().cognitive(), 3);
+    assert_eq!(func.metrics().cyclomatic(), 4);
+    assert_eq!(func.metrics().exits(), 2);
+
+    // Line-targeted explain inside an injected script resolves exact original line numbers.
+    let target = ExplainTarget::Line {
+        path: Utf8PathBuf::from("App.svelte"),
+        line: 4,
+    };
+    let explained = explain_bytes_for_target_in_registry(
+        &target,
+        svelte_spec,
+        svelte.as_bytes(),
+        &[],
+        Some(reg),
+    )
+    .expect("explain svelte line");
+    assert_eq!(explained.functions().len(), 1);
+    assert_eq!(explained.functions()[0].metrics().name(), "compute");
+    assert_eq!(explained.functions()[0].metrics().metrics().cognitive(), 3);
+
+    let vue_spec = reg.get(&LanguageSlug::new("vue")).expect("vue pack");
+    let vue_file = analyze_source_in_registry(Utf8Path::new("App.vue"), vue_spec, vue, reg)
+        .expect("analyze vue");
+    let names: Vec<&str> = vue_file
+        .functions()
+        .iter()
+        .map(FunctionMetrics::name)
+        .collect();
+    assert_eq!(names, ["compute", "helper"]);
+    assert_eq!(vue_file.functions()[0].line(), 2);
+    assert_eq!(vue_file.functions()[1].line(), 11);
+    assert_eq!(vue_file.functions()[0].metrics().cognitive(), 3);
+    assert_eq!(vue_file.functions()[1].metrics().cognitive(), 1);
+}
+
+#[test]
+fn injected_scripts_detect_duplicates_and_strip_embedded_comments() {
+    let reg = registry();
+    let svelte_spec = reg.get(&LanguageSlug::new("svelte")).expect("svelte pack");
+    let first = r#"<script lang="ts">
+function scoreA(items: number[]): number {
+  // comment only in A
+  let total = 0;
+  for (const item of items) {
+    if (item > 0 && item < 100) {
+      total += item * 2;
+    } else if (item >= 100) {
+      total += item + 10;
+    }
+  }
+  return total;
+}
+</script>
+"#;
+    let second = r#"<script lang="ts">
+function scoreB(values: number[]): number {
+  let sum = 0;
+  for (const val of values) {
+    if (val > 0 && val < 100) {
+      sum += val * 2;
+    } else if (val >= 100) {
+      sum += val + 10;
+    }
+  }
+  return sum;
+}
+</script>
+"#;
+    let extract = TokenExtraction::Collect(TokenNormalization::Normalized);
+    let file_a = analyze_bytes_in_registry(
+        Utf8Path::new("A.svelte"),
+        svelte_spec,
+        first.as_bytes(),
+        extract,
+        Some(reg),
+    )
+    .expect("A.svelte");
+    let file_b = analyze_bytes_in_registry(
+        Utf8Path::new("B.svelte"),
+        svelte_spec,
+        second.as_bytes(),
+        extract,
+        Some(reg),
+    )
+    .expect("B.svelte");
+
+    let config = DuplicationConfig::new(20, 4).with_normalization(TokenNormalization::Normalized);
+    let report = RepoReport::from_files_with_duplication(vec![file_a, file_b], config);
+    assert!(
+        !report.duplication().clusters().is_empty(),
+        "normalized duplicate inside injected TS scripts should be detected"
+    );
+}
+
+#[test]
+fn html_and_astro_inject_scripts_and_skip_json_data_blocks() {
+    let html = r#"<!doctype html>
+{% if user.is_authenticated %}
+<script id="boot-data" type="application/json">
+function notRealJs() { if (a && b) { return 1; } }
+</script>
+<script type="module">
+function toggleMenu(open, mobile) {
+  if (open && !mobile) {
+    return true;
+  }
+  return false;
+}
+</script>
+{% endif %}
+"#;
+    let astro = r#"---
+function formatPrice(cents: number, free: boolean): string {
+  if (free || cents <= 0) {
+    return "Free";
+  }
+  return `$${cents / 100}`;
+}
+---
+<div>{formatPrice(500, false)}</div>
+<script>
+function init(ready: boolean) {
+  if (ready) {
+    return 1;
+  }
+  return 0;
+}
+</script>
+"#;
+    let reg = registry();
+
+    let html_spec = reg.get(&LanguageSlug::new("html")).expect("html pack");
+    let html_file = analyze_source_in_registry(Utf8Path::new("page.html"), html_spec, html, reg)
+        .expect("analyze html");
+    assert_eq!(html_file.functions().len(), 1);
+    assert_eq!(html_file.functions()[0].name(), "toggleMenu");
+    assert_eq!(html_file.functions()[0].line(), 7);
+    assert_eq!(html_file.functions()[0].metrics().cognitive(), 2);
+    assert_eq!(html_file.functions()[0].metrics().cyclomatic(), 3);
+
+    let astro_spec = reg.get(&LanguageSlug::new("astro")).expect("astro pack");
+    let astro_file =
+        analyze_source_in_registry(Utf8Path::new("Card.astro"), astro_spec, astro, reg)
+            .expect("analyze astro");
+    let names: Vec<&str> = astro_file
+        .functions()
+        .iter()
+        .map(FunctionMetrics::name)
+        .collect();
+    assert_eq!(names, ["formatPrice", "init"]);
+    assert_eq!(astro_file.functions()[0].line(), 2);
+    assert_eq!(astro_file.functions()[0].metrics().cognitive(), 2);
+    assert_eq!(astro_file.functions()[1].line(), 11);
+    assert_eq!(astro_file.functions()[1].metrics().cognitive(), 1);
+}
+
+#[test]
+fn templ_and_razor_measure_components_scripts_and_methods() {
+    let templ = r"package ui
+
+templ Greeting(items []string, show bool) {
+	if show {
+		for _, item := range items {
+			<p>{ item }</p>
+		}
+	}
+}
+
+script trackClick(enabled bool) {
+	function emit(flag) {
+		if (flag) {
+			return 1;
+		}
+		return 0;
+	}
+}
+";
+    let razor = r#"@page "/counter"
+
+<h1>Counter</h1>
+
+@code {
+    private int Compute(int n, bool active)
+    {
+        if (!active || n <= 0)
+        {
+            return 0;
+        }
+        int total = 0;
+        for (int i = 0; i < n; i++)
+        {
+            if (i > 2)
+            {
+                total += i;
+            }
+        }
+        return total;
+    }
+}
+"#;
+    let reg = registry();
+
+    let templ_spec = reg.get(&LanguageSlug::new("templ")).expect("templ pack");
+    let templ_file = analyze_source_in_registry(Utf8Path::new("ui.templ"), templ_spec, templ, reg)
+        .expect("analyze templ");
+    let names: Vec<&str> = templ_file
+        .functions()
+        .iter()
+        .map(FunctionMetrics::name)
+        .collect();
+    assert_eq!(names, ["Greeting", "emit"]);
+    assert_eq!(templ_file.functions()[0].metrics().cognitive(), 3);
+    assert_eq!(templ_file.functions()[0].metrics().nesting(), 2);
+    assert_eq!(templ_file.functions()[1].metrics().cognitive(), 1);
+
+    let razor_file = analyze("Counter.razor", "razor", razor);
+    assert_eq!(razor_file.functions().len(), 1);
+    assert_eq!(razor_file.functions()[0].name(), "Compute");
+    assert_eq!(razor_file.functions()[0].metrics().cognitive(), 5);
+    assert_eq!(razor_file.functions()[0].metrics().cyclomatic(), 5);
+    assert_eq!(razor_file.functions()[0].metrics().nesting(), 2);
 }

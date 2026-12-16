@@ -1,0 +1,17 @@
+[pack]
+name = "html"
+version = "0.1.0"
+format = 2
+description = "HTML inline script complexity metrics"
+requires = ["javascript"]
+
+[languages.html]
+name = "HTML"
+extensions = ["html", "htm"]
+aliases = []
+query = "html.scm"
+symbol = "tree_sitter_html"
+
+[languages.html.grammar]
+repo = "https://github.com/tree-sitter/tree-sitter-html"
+rev = "v0.23.2"
