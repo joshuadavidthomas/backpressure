@@ -1,0 +1,16 @@
+[pack]
+name = "razor"
+version = "0.1.0"
+format = 1
+description = "Razor and Blazor C# complexity metrics"
+
+[languages.razor]
+name = "Razor"
+extensions = ["razor", "cshtml"]
+aliases = ["blazor"]
+query = "razor.scm"
+symbol = "tree_sitter_razor"
+
+[languages.razor.grammar]
+repo = "https://github.com/tris203/tree-sitter-razor"
+rev = "d4664e409caaea12f73c9525484e3cf88b1cf718"

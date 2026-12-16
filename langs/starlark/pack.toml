@@ -1,0 +1,16 @@
+[pack]
+name = "starlark"
+version = "0.1.0"
+format = 1
+description = "Starlark complexity metrics"
+
+[languages.starlark]
+name = "Starlark"
+extensions = ["bzl", "star"]
+aliases = ["bazel"]
+query = "starlark.scm"
+symbol = "tree_sitter_starlark"
+
+[languages.starlark.grammar]
+repo = "https://github.com/tree-sitter-grammars/tree-sitter-starlark"
+rev = "v1.3.0"

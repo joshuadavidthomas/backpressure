@@ -934,3 +934,104 @@ fn color_preference_controls_ansi_escape_sequences() {
     .expect("ansi render");
     assert!(String::from_utf8_lossy(&colored).contains('\x1b'));
 }
+
+#[test]
+fn top_tier_packs_measure_functions_and_control_flow() {
+    let cuda = r"
+__global__ void scale(float* data, int n, bool active) {
+    if (!active || n <= 0) {
+        return;
+    }
+    for (int i = 0; i < n; i++) {
+        if (data[i] > 0.0f) {
+            data[i] *= 2.0f;
+        }
+    }
+}
+";
+    let objc = r"
+@implementation Counter
+- (int)scale:(int)n active:(BOOL)active {
+    if (!active || n <= 0) {
+        return 0;
+    }
+    int total = 0;
+    for (int i = 0; i < n; i++) {
+        if (i > 2) {
+            total += i;
+        }
+    }
+    return total;
+}
+@end
+";
+    let odin = r"
+package main
+
+scale :: proc(n: int, active: bool) -> int {
+    if !active || n <= 0 {
+        return 0
+    }
+    total := 0
+    for i := 0; i < n; i += 1 {
+        if i > 2 {
+            total += i
+        }
+    }
+    return total
+}
+";
+    let starlark = r"
+def scale(n, active):
+    if not active or n <= 0:
+        return 0
+    total = 0
+    for i in range(n):
+        if i > 2:
+            total += i
+    return total
+";
+    let luau = r"
+local function scale(n: number, active: boolean): number
+    if not active or n <= 0 then
+        return 0
+    end
+    local total = 0
+    for i = 1, n do
+        if i > 2 then
+            total += i
+        end
+    end
+    return total
+end
+";
+    let razor = r#"@page "/counter"
+@code {
+    private int scale(int n, bool active) {
+        if (!active || n <= 0) { return 0; }
+        int total = 0;
+        for (int i = 0; i < n; i++) {
+            if (i > 2) { total += i; }
+        }
+        return total;
+    }
+}
+"#;
+    for (path, slug, src) in [
+        ("kernel.cu", "cuda", cuda),
+        ("Counter.m", "objc", objc),
+        ("main.odin", "odin", odin),
+        ("rules.bzl", "starlark", starlark),
+        ("script.luau", "luau", luau),
+        ("Counter.razor", "razor", razor),
+    ] {
+        let file = analyze(path, slug, src);
+        assert_eq!(file.functions().len(), 1, "functions for {path}");
+        let func = &file.functions()[0];
+        assert_eq!(func.name(), "scale", "name for {path}");
+        // if (+1) + || (+1) + for (+1) + nested if (+2) = 5
+        assert_eq!(func.metrics().cognitive(), 5, "cognitive for {path}");
+        assert_eq!(func.metrics().cyclomatic(), 5, "cyclomatic for {path}");
+        assert_eq!(func.metrics().nesting(), 2, "nesting for {path}");
+    }
+}

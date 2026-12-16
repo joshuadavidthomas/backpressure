@@ -208,6 +208,7 @@ for path in sorted(glob.glob(os.path.join(root, "langs", "*", "pack.toml"))):
 | [`c`](langs/c/) | `.c`, `.h` |
 | [`cpp`](langs/cpp/) | `.cc`, `.cpp`, `.cxx`, `.hh`, `.hpp`, `.hxx` |
 | [`csharp`](langs/csharp/) | `.cs` |
+| [`cuda`](langs/cuda/) | `.cu`, `.cuh` |
 | [`dart`](langs/dart/) | `.dart` |
 | [`elixir`](langs/elixir/) | `.ex`, `.exs` |
 | [`exact`](langs/exact/) | `.contract`, `.forma` |
@@ -220,13 +221,18 @@ for path in sorted(glob.glob(os.path.join(root, "langs", "*", "pack.toml"))):
 | [`julia`](langs/julia/) | `.jl` |
 | [`kotlin`](langs/kotlin/) | `.kt`, `.kts` |
 | [`lua`](langs/lua/) | `.lua` |
+| [`luau`](langs/luau/) | `.luau` |
+| [`objc`](langs/objc/) | `.m`, `.mm` |
 | [`ocaml`](langs/ocaml/) | `.ml` |
+| [`odin`](langs/odin/) | `.odin` |
 | [`php`](langs/php/) | `.php` |
 | [`python`](langs/python/) | `.py`, `.pyi` |
+| [`razor`](langs/razor/) | `.razor`, `.cshtml` |
 | [`ruby`](langs/ruby/) | `.rb`, `.rake` |
 | [`rust`](langs/rust/) | `.rs` |
 | [`scala`](langs/scala/) | `.scala`, `.sc` |
 | [`slang`](langs/slang/) | `.slang` |
+| [`starlark`](langs/starlark/) | `.bzl`, `.star` |
 | [`swift`](langs/swift/) | `.swift` |
 | [`typescript`](langs/typescript/) | `.ts`, `.mts`, `.cts`, `.tsx` |
 | [`wgsl`](langs/wgsl/) | `.wgsl`, `.wesl` |
