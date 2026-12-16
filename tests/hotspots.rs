@@ -322,7 +322,7 @@ fn hotspots_with_some_packs_adds_a_skipped_line() {
     let text = render(OutputFormat::Text);
     assert!(text.starts_with("Hotspots (since 90d, 3 files"), "{text}");
     assert!(
-        text.ends_with("\n\nSkipped 1 Python file (no pack installed — run: bp lang add python)\n"),
+        text.ends_with("\nSkipped 1 Python file (no pack installed — run: bp lang add python)\n"),
         "{text}"
     );
     let json: serde_json::Value =

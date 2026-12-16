@@ -17,8 +17,6 @@ use super::format::write_dim_location;
 use super::format::write_heading;
 use super::format::write_heading_fmt;
 use super::format::write_json;
-use super::overview::render_no_packs_suggestion;
-use super::overview::render_skipped_packs_hint;
 use crate::diff::DiffRange;
 use crate::diff::DiffReport;
 use crate::diff::FunctionChange;
@@ -79,17 +77,13 @@ pub(super) fn render_diff_text<W: Write>(
     let total_fns = summary.added() + summary.changed() + summary.removed();
     let dupes = report.duplicates();
     let target_label = report.target_label();
-    let hints = report.uninstalled_packs();
-    if report.files_compared() == 0 && !hints.is_empty() {
-        return render_no_packs_suggestion(hints, "changed files", color, writer);
-    }
     if total_fns == 0 && dupes.is_empty() {
         writeln!(
             writer,
             "Diff {target_label}: no complexity or duplication changes."
         )
         .map_err(Error::Write)?;
-        return render_skipped_packs_hint(hints, color, writer);
+        return Ok(());
     }
 
     if total_fns > 0 {
@@ -113,10 +107,7 @@ pub(super) fn render_diff_text<W: Write>(
         )?;
     }
 
-    if !hints.is_empty() {
-        writeln!(writer).map_err(Error::Write)?;
-    }
-    render_skipped_packs_hint(hints, color, writer)
+    Ok(())
 }
 
 fn render_diff_functions<W: Write>(

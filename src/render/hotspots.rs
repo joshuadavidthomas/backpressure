@@ -12,8 +12,6 @@ use super::format::write_commas_usize;
 use super::format::write_dim;
 use super::format::write_heading_fmt;
 use super::format::write_json;
-use super::overview::render_no_packs_suggestion;
-use super::overview::render_skipped_packs_hint;
 use crate::churn::FileHotspot;
 use crate::churn::HOTSPOT_SCORE_FORMULA;
 use crate::churn::HotspotsReport;
@@ -60,10 +58,6 @@ pub(super) fn render_hotspots_text<W: Write>(
     writer: &mut W,
 ) -> Result<(), Error> {
     let mut rows = report.sorted_hotspots(options.sort);
-    let hints = report.uninstalled_packs();
-    if rows.is_empty() && !hints.is_empty() {
-        return render_no_packs_suggestion(hints, "files found in this directory", color, writer);
-    }
     if rows.is_empty() {
         writeln!(writer, "No analyzed files found.").map_err(Error::Write)?;
         return Ok(());
@@ -104,10 +98,5 @@ pub(super) fn render_hotspots_text<W: Write>(
         write_commas_usize(&mut table, row.lines())?;
         writeln!(table, "\t{}", row.path()).map_err(Error::Write)?;
     }
-    flush_aligned_table(&table, writer)?;
-
-    if !hints.is_empty() {
-        writeln!(writer).map_err(Error::Write)?;
-    }
-    render_skipped_packs_hint(hints, color, writer)
+    flush_aligned_table(&table, writer)
 }

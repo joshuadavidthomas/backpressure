@@ -543,7 +543,7 @@ fn diff_with_some_packs_adds_a_skipped_line() {
         text.starts_with("Diff vs HEAD (1 files, 1 functions)\n"),
         "{text}"
     );
-    assert!(text.ends_with(&format!("\n\n{hint}")), "{text}");
+    assert!(text.ends_with(&format!("\n{hint}")), "{text}");
     let json = render_json(&report);
     assert_eq!(json["functions"][0]["name"], "value");
     assert_eq!(json["uninstalled_packs"][0]["pack"], "python");
