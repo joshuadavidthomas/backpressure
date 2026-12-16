@@ -14,6 +14,7 @@ Rust Edition 2024 CLI providing Tree-sitter-backed, language-agnostic code quali
 - All-packs architecture: zero grammar crates in `Cargo.toml`. `build.rs` embeds every `langs/*/pack.toml`; tests and benches install and load real packs via `BP_LANGS_DIR` or `target/test-langs`.
 - Config layers apply in order: installed packs → user config → nearest `.bp.toml` → `--config <FILE>`.
 - `src/skill.rs` embeds `skills/backpressure/SKILL.md` and modifies only `backpressure`'s own skill directory under `~/.agents/skills` and Claude Code's skills directory.
+- `integrations/swamp/` is the `@josh/backpressure` Swamp extension (TypeScript). It reads `bp --json` output, so a change to that JSON or its `schema_version` updates the extension too. `just swamp` checks it.
 - Write idiomatic Rust that satisfies strict Clippy and `ast-grep-rules`: use enums over `bool` fields/params, `thiserror` error enums, private struct fields with accessors, and `foo.rs` + `foo/bar.rs` modules.
 - Read [CONTRIBUTING.md](CONTRIBUTING.md) when adding a language pack, updating snapshots, or cutting a release.
 

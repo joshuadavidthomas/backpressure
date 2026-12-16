@@ -1,0 +1,4 @@
+version: 1
+accept:
+  - rule: behavior-spelling
+    reason: A new extension with no users on older clients, and the behavior spelling is the one Swamp recommends.

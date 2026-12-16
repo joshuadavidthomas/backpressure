@@ -1,0 +1,39 @@
+name: swamp
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: swamp-${{ github.head_ref || github.ref }}
+  # Runs on main finish so they can save the caches pull requests restore.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  FORCE_COLOR: "1"
+
+jobs:
+  # The extension reads bp's JSON, so it runs against the bp built from the same commit.
+  extension:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: $/.github/actions/setup-devenv
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: swamp
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Check the Swamp extension
+        shell: devenv shell -- bash -e {0}
+        run: just swamp

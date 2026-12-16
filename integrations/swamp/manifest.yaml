@@ -1,0 +1,21 @@
+manifestVersion: 1
+name: "@josh/backpressure"
+version: "2026.12.16.1"
+license: MIT
+description: >-
+  Code complexity and duplication as versioned Swamp data, for any language with
+  a Tree-sitter grammar. Runs backpressure (bp) to score a repository, compare a
+  change against a git ref, rank hotspots, or explain one function's score, and
+  keeps every run. Needs bp installed.
+repository: https://github.com/joshuadavidthomas/backpressure
+behaviors:
+  - backpressure.ts
+additionalFiles:
+  - README.md
+  - LICENSE
+labels:
+  - code-quality
+  - complexity
+  - duplication
+  - static-analysis
+  - refactoring
