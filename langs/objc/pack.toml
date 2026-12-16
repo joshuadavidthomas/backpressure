@@ -1,0 +1,16 @@
+[pack]
+name = "objc"
+version = "0.1.0"
+format = 1
+description = "Objective-C complexity metrics"
+
+[languages.objc]
+name = "Objective-C"
+extensions = ["m", "mm"]
+aliases = ["objective-c", "objectivec"]
+query = "objc.scm"
+symbol = "tree_sitter_objc"
+
+[languages.objc.grammar]
+repo = "https://github.com/tree-sitter-grammars/tree-sitter-objc"
+rev = "v3.0.2"

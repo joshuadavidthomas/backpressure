@@ -1,0 +1,16 @@
+[pack]
+name = "cuda"
+version = "0.1.0"
+format = 1
+description = "CUDA C++ complexity metrics"
+
+[languages.cuda]
+name = "CUDA"
+extensions = ["cu", "cuh"]
+aliases = []
+query = "cuda.scm"
+symbol = "tree_sitter_cuda"
+
+[languages.cuda.grammar]
+repo = "https://github.com/tree-sitter-grammars/tree-sitter-cuda"
+rev = "v0.21.2"

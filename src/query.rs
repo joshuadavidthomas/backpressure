@@ -314,10 +314,20 @@ impl IndexBuilder {
         }
 
         if let Some((fn_id, start_byte)) = matched_fn {
-            let fn_name = matched_fn_name.unwrap_or_else(|| String::from("<anonymous>"));
-            self.functions.entry(fn_id).or_insert(fn_name);
-            self.decl_offsets.push(start_byte);
-            self.flow_offsets.push(start_byte);
+            match self.functions.get_mut(&fn_id) {
+                Some(existing) if existing == "<anonymous>" => {
+                    if let Some(name) = matched_fn_name {
+                        *existing = name;
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    let fn_name = matched_fn_name.unwrap_or_else(|| String::from("<anonymous>"));
+                    self.functions.insert(fn_id, fn_name);
+                    self.decl_offsets.push(start_byte);
+                    self.flow_offsets.push(start_byte);
+                }
+            }
         }
     }
 

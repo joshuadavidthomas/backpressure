@@ -1,0 +1,16 @@
+[pack]
+name = "luau"
+version = "0.1.0"
+format = 1
+description = "Luau complexity metrics"
+
+[languages.luau]
+name = "Luau"
+extensions = ["luau"]
+aliases = []
+query = "luau.scm"
+symbol = "tree_sitter_luau"
+
+[languages.luau.grammar]
+repo = "https://github.com/tree-sitter-grammars/tree-sitter-luau"
+rev = "v1.2.0"

@@ -21,6 +21,11 @@ and this project attempts to adhere to [Semantic Versioning](https://semver.org/
 ### Added
 
 - Added language packs for WGSL, GLSL, HLSL, and Slang.
+- Added language packs for CUDA, Objective-C, Odin, Starlark, Luau, and Razor.
+
+### Fixed
+
+- Fixed named `@function.name` captures so they always take precedence over an `<anonymous>` fallback on the same node.
 
 ## [0.1.0] - 2026-12-14
 

@@ -1,0 +1,16 @@
+[pack]
+name = "odin"
+version = "0.1.0"
+format = 1
+description = "Odin complexity metrics"
+
+[languages.odin]
+name = "Odin"
+extensions = ["odin"]
+aliases = []
+query = "odin.scm"
+symbol = "tree_sitter_odin"
+
+[languages.odin.grammar]
+repo = "https://github.com/tree-sitter-grammars/tree-sitter-odin"
+rev = "v1.3.0"
