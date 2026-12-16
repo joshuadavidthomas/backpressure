@@ -317,12 +317,38 @@ func classify(_ x: Int) -> Int {
     }
 }
 ";
+    let wgsl = r"
+fn classify(x: i32) -> i32 {
+    if x < 0 {
+        return -1;
+    } else if x == 0 {
+        return 0;
+    } else {
+        return 1;
+    }
+}
+";
+    let glsl = r"
+int classify(int x) {
+    if (x < 0) {
+        return -1;
+    } else if (x == 0) {
+        return 0;
+    } else {
+        return 1;
+    }
+}
+";
     for (path, slug, src) in [
         ("c.rs", "rust", rust),
         ("c.ts", "typescript", ts),
         ("c.py", "python", py),
         ("c.go", "go", go),
         ("c.swift", "swift", swift),
+        ("c.wgsl", "wgsl", wgsl),
+        ("c.glsl", "glsl", glsl),
+        ("c.hlsl", "hlsl", glsl),
+        ("c.slang", "slang", glsl),
     ] {
         let file = analyze(path, slug, src);
         let func = &file.functions()[0];
@@ -404,6 +430,31 @@ fn label(n: u8) -> &'static str {
     assert_eq!(file.functions()[0].metrics().npath(), &BigUint::from(4u8));
 }
 
+fn assert_default_arms_ignored(cases: &[(&str, &str, &str)]) {
+    for &(path, slug, src) in cases {
+        let file = analyze(path, slug, src);
+        assert!(!file.functions().is_empty(), "functions for {path}");
+        for func in file.functions() {
+            let name = func.name();
+            assert_eq!(
+                func.metrics().cognitive(),
+                1,
+                "cognitive for {name} in {path}"
+            );
+            assert_eq!(
+                func.metrics().cyclomatic(),
+                3,
+                "cyclomatic for {name} in {path}"
+            );
+            assert_eq!(
+                func.metrics().npath(),
+                &BigUint::from(3u8),
+                "npath for {name} in {path}"
+            );
+        }
+    }
+}
+
 #[test]
 fn default_arms_do_not_count_as_decisions_across_languages() {
     let c = r"
@@ -467,32 +518,113 @@ def inline_suite(n):
         case 1: return 1
         case _: return 2
 ";
-    for (path, slug, src) in [
+    assert_default_arms_ignored(&[
         ("d.c", "c", c),
         ("D.java", "java", java),
         ("d.zig", "zig", zig),
         ("d.py", "python", py),
+    ]);
+}
+
+#[test]
+fn shader_default_arms_do_not_count_as_decisions() {
+    let wgsl = r"
+fn label(n: u32) -> u32 {
+    switch n {
+        case 0u: { return 0u; }
+        case 1u: { return 1u; }
+        default: { return 2u; }
+    }
+}
+
+fn case_default(n: u32) -> u32 {
+    switch n {
+        case 0u: { return 0u; }
+        case 1u: { return 1u; }
+        case default: { return 2u; }
+    }
+}
+";
+    let c_like = r"
+int label(int n) {
+    switch (n) {
+        case 0: return 0;
+        case 1: return 1;
+        default: return 2;
+    }
+}
+";
+    assert_default_arms_ignored(&[
+        ("d.wgsl", "wgsl", wgsl),
+        ("d.glsl", "glsl", c_like),
+        ("d.hlsl", "hlsl", c_like),
+        ("d.slang", "slang", c_like),
+    ]);
+}
+
+#[test]
+fn shader_languages_count_discard_and_control_flow() {
+    let wgsl = r"
+@fragment
+fn shade(alpha: f32, active: bool, n: i32) -> vec4f {
+    if alpha < 0.1 || !active {
+        discard;
+    }
+    var sum = 0.0;
+    for (var i = 0; i < n; i++) {
+        if i > 2 {
+            sum += 1.0;
+        }
+    }
+    return vec4f(sum, 0.0, 0.0, 1.0);
+}
+";
+    let glsl = r"
+#version 450
+vec4 shade(float alpha, bool active, int n) {
+    if (alpha < 0.1 || !active) {
+        discard;
+    }
+    float sum = 0.0;
+    for (int i = 0; i < n; i++) {
+        if (i > 2) {
+            sum += 1.0;
+        }
+    }
+    return vec4(sum, 0.0, 0.0, 1.0);
+}
+";
+    let hlsl = r"
+float4 shade(float alpha, bool active, int n) : SV_Target {
+    if (alpha < 0.1 || !active) {
+        discard;
+    }
+    float sum = 0.0;
+    for (int i = 0; i < n; i++) {
+        if (i > 2) {
+            sum += 1.0;
+        }
+    }
+    return float4(sum, 0.0, 0.0, 1.0);
+}
+";
+    for (path, slug, src) in [
+        ("shade.wgsl", "wgsl", wgsl),
+        ("shade.frag", "glsl", glsl),
+        ("shade.hlsl", "hlsl", hlsl),
+        ("shade.slang", "slang", hlsl),
     ] {
         let file = analyze(path, slug, src);
-        assert!(!file.functions().is_empty(), "functions for {path}");
-        for func in file.functions() {
-            let name = func.name();
-            assert_eq!(
-                func.metrics().cognitive(),
-                1,
-                "cognitive for {name} in {path}"
-            );
-            assert_eq!(
-                func.metrics().cyclomatic(),
-                3,
-                "cyclomatic for {name} in {path}"
-            );
-            assert_eq!(
-                func.metrics().npath(),
-                &BigUint::from(3u8),
-                "npath for {name} in {path}"
-            );
-        }
+        assert_eq!(file.functions().len(), 1, "functions for {path}");
+        let func = &file.functions()[0];
+        assert_eq!(func.name(), "shade", "name for {path}");
+        // if (+1) + || (+1) + for (+1) + nested if (+2) = 5
+        assert_eq!(func.metrics().cognitive(), 5, "cognitive for {path}");
+        // 1 + if + || + for + if = 5
+        assert_eq!(func.metrics().cyclomatic(), 5, "cyclomatic for {path}");
+        assert_eq!(func.metrics().nesting(), 2, "nesting for {path}");
+        // discard + return = 2
+        assert_eq!(func.metrics().exits(), 2, "exits for {path}");
     }
 }
 

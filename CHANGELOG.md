@@ -18,6 +18,10 @@ and this project attempts to adhere to [Semantic Versioning](https://semver.org/
 
 ## [Unreleased]
 
+### Added
+
+- Added language packs for WGSL, GLSL, HLSL, and Slang.
+
 ## [0.1.0] - 2026-12-14
 
 Initial release! 🎉

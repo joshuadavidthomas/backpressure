@@ -1,0 +1,16 @@
+[pack]
+name = "wgsl"
+version = "0.1.0"
+format = 1
+description = "WGSL and WESL shader complexity metrics"
+
+[languages.wgsl]
+name = "WGSL"
+extensions = ["wgsl", "wesl"]
+aliases = ["wesl"]
+query = "wgsl.scm"
+symbol = "tree_sitter_wesl"
+
+[languages.wgsl.grammar]
+repo = "https://github.com/webgpu-tools/tree-sitter-wesl"
+rev = "v0.1.0"
