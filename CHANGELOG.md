@@ -29,6 +29,7 @@ and this project attempts to adhere to [Semantic Versioning](https://semver.org/
 ### Fixed
 
 - Fixed named `@function.name` captures so they always take precedence over an `<anonymous>` fallback on the same node.
+- `bp self check` and `bp self update` now send `GITHUB_TOKEN` or `GH_TOKEN` to `api.github.com` (never to asset download redirects) and report GitHub API rate-limit errors with reset times and token guidance.
 
 ## [0.1.0] - 2026-12-14
 
