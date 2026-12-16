@@ -1,0 +1,16 @@
+[pack]
+name = "glsl"
+version = "0.1.0"
+format = 1
+description = "GLSL shader complexity metrics"
+
+[languages.glsl]
+name = "GLSL"
+extensions = ["glsl", "vert", "frag", "comp", "geom", "tesc", "tese"]
+aliases = []
+query = "glsl.scm"
+symbol = "tree_sitter_glsl"
+
+[languages.glsl.grammar]
+repo = "https://github.com/tree-sitter-grammars/tree-sitter-glsl"
+rev = "v0.2.0"

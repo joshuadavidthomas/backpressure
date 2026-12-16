@@ -211,8 +211,10 @@ for path in sorted(glob.glob(os.path.join(root, "langs", "*", "pack.toml"))):
 | [`dart`](langs/dart/) | `.dart` |
 | [`elixir`](langs/elixir/) | `.ex`, `.exs` |
 | [`exact`](langs/exact/) | `.contract`, `.forma` |
+| [`glsl`](langs/glsl/) | `.glsl`, `.vert`, `.frag`, `.comp`, `.geom`, `.tesc`, `.tese` |
 | [`go`](langs/go/) | `.go` |
 | [`haskell`](langs/haskell/) | `.hs` |
+| [`hlsl`](langs/hlsl/) | `.hlsl`, `.hlsli` |
 | [`java`](langs/java/) | `.java` |
 | [`javascript`](langs/javascript/) | `.js`, `.jsx`, `.mjs`, `.cjs` |
 | [`julia`](langs/julia/) | `.jl` |
@@ -224,8 +226,10 @@ for path in sorted(glob.glob(os.path.join(root, "langs", "*", "pack.toml"))):
 | [`ruby`](langs/ruby/) | `.rb`, `.rake` |
 | [`rust`](langs/rust/) | `.rs` |
 | [`scala`](langs/scala/) | `.scala`, `.sc` |
+| [`slang`](langs/slang/) | `.slang` |
 | [`swift`](langs/swift/) | `.swift` |
 | [`typescript`](langs/typescript/) | `.ts`, `.mts`, `.cts`, `.tsx` |
+| [`wgsl`](langs/wgsl/) | `.wgsl`, `.wesl` |
 | [`zig`](langs/zig/) | `.zig` |
 <!-- [[[end]]] -->
 

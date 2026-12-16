@@ -1,0 +1,16 @@
+[pack]
+name = "slang"
+version = "0.1.0"
+format = 1
+description = "Slang shader complexity metrics"
+
+[languages.slang]
+name = "Slang"
+extensions = ["slang"]
+aliases = []
+query = "slang.scm"
+symbol = "tree_sitter_slang"
+
+[languages.slang.grammar]
+repo = "https://github.com/tree-sitter-grammars/tree-sitter-slang"
+rev = "v0.3.1"
