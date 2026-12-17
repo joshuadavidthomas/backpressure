@@ -14,6 +14,7 @@ in
 
   packages = [
     pkgs.cargo-insta
+    pkgs.deno
     pkgs.git
     pkgs.just
     pkgs.prek
@@ -29,6 +30,7 @@ in
   enterTest = ''
     rustc --version
     cargo --version
+    deno --version
     "$RUSTFMT" --version
     just --version
     prek --version

@@ -5,8 +5,12 @@ use clap::CommandFactory;
 use clap::Parser;
 use clap::error::ErrorKind;
 
-const DOCS: [(&str, &str); 3] = [
+const DOCS: [(&str, &str); 4] = [
     ("README.md", include_str!("../README.md")),
+    (
+        "integrations/swamp/README.md",
+        include_str!("../integrations/swamp/README.md"),
+    ),
     ("SETUP.md", include_str!("../SETUP.md")),
     (
         "skills/backpressure/SKILL.md",

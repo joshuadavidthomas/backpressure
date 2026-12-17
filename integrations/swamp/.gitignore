@@ -1,0 +1,16 @@
+# BEGIN swamp managed section - DO NOT EDIT
+
+# Runtime data (not needed in version control)
+.swamp/
+
+# Local extension sources (developer-specific, not shared)
+.swamp-sources.yaml
+# END swamp managed section
+
+# What `swamp repo init` adds belongs to the developer's checkout, not the package.
+.swamp.yaml
+/behaviors/
+/grants/
+/models/
+/vaults/
+/workflows/

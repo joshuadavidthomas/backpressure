@@ -2,7 +2,7 @@
 
 ## Development Environment
 
-This repository uses [`devenv`](https://devenv.sh/) to provide the pinned Rust toolchain (from `rust-toolchain.toml`), nightly `rustfmt` (for `.rustfmt.toml` import grouping), `just`, `prek`, `zizmor`, and `cargo-insta`:
+This repository uses [`devenv`](https://devenv.sh/) to provide the pinned Rust toolchain (from `rust-toolchain.toml`), nightly `rustfmt` (for `.rustfmt.toml` import grouping), `just`, `prek`, `zizmor`, `deno` (for the Swamp extension), and `cargo-insta`:
 
 ```bash
 devenv shell
@@ -25,6 +25,7 @@ Run `just` to list all recipes:
 | `just lint` | Run all `prek` hooks (`pre-commit-hooks`, `ast-grep-rules`, `zizmor`, `jactionlint`, `just --fmt --check`, `cargo fmt`, `cargo clippy`) |
 | `just bench` | Run `divan` CPU and allocation benchmarks (`pipeline` and `walk`) |
 | `just bp [ARGS...]` | Run `bp` directly via `cargo run` |
+| `just swamp` | Format-check, lint, type-check, and test the Swamp extension in `integrations/swamp/` against this checkout's `bp` |
 | `just cog` | Regenerate the README's sample output with [cog](https://cog.readthedocs.io) (`just cog --check` verifies it; CI runs the check) |
 
 ## Code Conventions
@@ -65,3 +66,22 @@ Pushing a `vX.Y.Z` or `vX.Y.Z-rcN` tag runs `.github/workflows/release.yml`. It 
 3. Watch the `release` workflow. A failure before the crates.io step changes nothing public: delete the tag (and the draft release, if one was created), fix the problem, and tag again.
 
 `tools/release.sh notes vX.Y.Z` prints the notes a tag will get, so you can check them before tagging.
+
+## Swamp Extension
+
+`integrations/swamp/` is the `@josh/backpressure` extension for [Swamp](https://github.com/swamp-club/swamp), versioned and published separately from `bp`. `just swamp` tests it against this checkout's `bp`.
+
+Its documentation has two parts:
+
+- `description` in `manifest.yaml` is the extension's page in the Swamp registry: what it does, how to install it, and a first example.
+- `integrations/swamp/README.md` ships with the extension and is the full reference.
+
+The Swamp CLI checks the package itself. Run these from `integrations/swamp/`, with `swamp repo init --tool none` once beforehand:
+
+```bash
+swamp extension fmt manifest.yaml --check
+swamp extension quality manifest.yaml
+swamp extension push manifest.yaml --dry-run
+```
+
+To release a change, set the same new version in `manifest.yaml` and `extensions/behaviors/backpressure.ts` (`swamp extension version --manifest manifest.yaml` prints the next one). After it merges, run `swamp extension push manifest.yaml` from `main`. A published version can't be replaced.

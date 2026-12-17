@@ -1,0 +1,80 @@
+manifestVersion: 1
+name: "@josh/backpressure"
+version: "2026.12.16.1"
+license: MIT
+minSwampVersion: "20261026.182207.0"
+repository: https://github.com/joshuadavidthomas/backpressure
+paths:
+  base: manifest
+
+description: |
+  Code complexity and duplication as versioned Swamp data, for any language with
+  a Tree-sitter grammar. Runs [backpressure](https://github.com/joshuadavidthomas/backpressure)
+  (`bp`) to score a repository, find repeated code, compare a change against a
+  git ref, rank hotspots, or explain one function's score, and keeps every result
+  so later workflow steps can act on it.
+
+  ## Installation
+
+  ```sh
+  swamp extension pull @josh/backpressure
+  ```
+
+  `bp` newer than 0.1.0 has to be [installed](https://github.com/joshuadavidthomas/backpressure#installation)
+  on the machine that runs the methods. The `install_packs` method adds the
+  language packs it needs, with `git` and a C compiler.
+
+  ## Usage
+
+  ```sh
+  swamp behavior create @josh/backpressure bp
+  swamp behavior run bp install_packs --input 'packs:json=["rust", "python"]'
+  swamp behavior run bp report
+  swamp behavior run bp diff --input ref=main...HEAD
+  ```
+
+  ## Methods
+
+  | Method | Stores |
+  | --- | --- |
+  | `report` | Complexity and duplication totals, and the worst directories, files, or functions. |
+  | `duplicates` | Repeated blocks with their locations, or how much of each file is repeated. |
+  | `diff` | Each function a change touched, the net change, and duplicates it added. |
+  | `hotspots` | Complex files ranked by how often git history changes them. |
+  | `explain` | The lines that drive each function's score in a file. |
+  | `install_packs` | What was installed. |
+
+  A method succeeds whatever the numbers say, so your workflow decides what they
+  mean. This step fails a workflow when a change made any function much more
+  complex:
+
+  ```yaml
+  - name: within-limit
+    dependsOn:
+      - step: diff
+        condition:
+          type: succeeded
+    task:
+      type: assert
+      expr: >-
+        data.latest("bp", "diff-main-HEAD").attributes.functions.all(f, f.cognitive_delta <= 10)
+      message: A function's cognitive complexity rose by more than 10
+  ```
+
+  See the README for the whole workflow, every argument, and how records are
+  named and kept.
+
+behaviors:
+  - extensions/behaviors/backpressure.ts
+
+additionalFiles:
+  - LICENSE
+  - README.md
+
+platforms: []
+labels:
+  - code-quality
+  - complexity
+  - duplication
+  - static-analysis
+  - refactoring
