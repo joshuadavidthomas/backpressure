@@ -31,11 +31,11 @@ check:
     just clippy
     just test
 
-# Regenerate README sample output with cog (`just cog --check` verifies it)
+# Regenerate README and evals README output with cog (`just cog --check` verifies it)
 cog *ARGS:
     cargo build -q
     BP_LANGS_DIR="${BP_LANGS_DIR:-target/test-langs}" cargo run -q -- lang add --path langs/go --path langs/python --path langs/rust --path langs/swift --path langs/typescript > /dev/null
-    uvx --from cogapp==3.6.1 cog {{ if ARGS == "" { "-r" } else { ARGS } }} README.md
+    uvx --from cogapp==3.6.1 cog {{ if ARGS == "" { "-r" } else { ARGS } }} README.md evals/README.md
 
 # Run the bp CLI
 bp *ARGS:

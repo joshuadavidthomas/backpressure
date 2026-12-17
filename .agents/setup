@@ -107,6 +107,37 @@ install_git_hooks() {
   devenv --no-tui --quiet shell -- prek install --prepare-hooks
 }
 
+# Enable the preinstalled Docker daemon plus compose/buildx plugins so Harbor
+# evals and container workflows work without sudo across orb snapshots.
+configure_docker() {
+  if ! command -v docker >/dev/null 2>&1 || ! command -v systemctl >/dev/null 2>&1; then
+    echo "docker/systemd unavailable; skipping"
+    return
+  fi
+
+  if ! sudo docker compose version >/dev/null 2>&1 || ! sudo docker buildx version >/dev/null 2>&1; then
+    sudo apt-get update -qq
+    sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+      docker-compose-plugin docker-buildx-plugin
+  fi
+
+  local dropin="/etc/systemd/system/docker.socket.d/orb-user.conf"
+  local group
+  group="$(id -gn)"
+  local expected
+  expected="$(printf '[Socket]\nSocketUser=root\nSocketGroup=%s\nSocketMode=0660' "$group")"
+  if [ ! -f "$dropin" ] || [ "$(cat "$dropin")" != "$expected" ]; then
+    sudo install -d /etc/systemd/system/docker.socket.d
+    printf '%s\n' "$expected" | sudo tee "$dropin" >/dev/null
+    sudo systemctl daemon-reload
+    sudo systemctl stop docker.service docker.socket 2>/dev/null || true
+  fi
+
+  sudo systemctl enable --now docker.socket docker.service
+  docker info >/dev/null
+  docker compose version
+}
+
 # .agents/resume sources this file for hook_profile only.
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 
@@ -120,3 +151,4 @@ step "hook login shells" hook_profile
 step "verify login shell" verify_login_shell
 step "build targets" build_targets
 step "install git hooks" install_git_hooks
+step "configure docker" configure_docker

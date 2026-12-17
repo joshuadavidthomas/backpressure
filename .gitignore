@@ -15,3 +15,10 @@ devenv.local.yaml
 
 # Amp
 .amp/portals/*
+
+# Harbor eval runs
+/evals/results
+__pycache__/
+
+# Local secrets for evals (see .env.example)
+.env
