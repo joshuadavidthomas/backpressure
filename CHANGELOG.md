@@ -20,11 +20,9 @@ and this project attempts to adhere to [Semantic Versioning](https://semver.org/
 
 ### Added
 
-- Added language packs for WGSL, GLSL, HLSL, and Slang.
-- Added language packs for CUDA, Objective-C, Odin, Starlark, Luau, and Razor.
-- Added Tree-sitter language injection support (`@injection.content`, `@injection.language`, and `#set! injection.language`) so embedded scripts are analyzed with their original file line numbers across `report`, `diff`, `explain`, `hotspots`, and duplicate detection.
-- Added optional `[pack] requires` to pack manifests (pack format `2`) so `bp lang add` installs embedded-language packs alongside the host pack.
-- Added language packs for Astro, HTML, Svelte, Templ, and Vue.
+- Added language packs for Astro, CUDA, GLSL, HLSL, HTML, Luau, Objective-C, Odin, Razor, Slang, Starlark, Svelte, Templ, Vue, and WGSL.
+- Added analysis of code embedded in other languages, such as scripts in Svelte and Vue components, using Tree-sitter language injections.
+- Added `requires` to pack manifests (pack format `2`) so `bp lang add` also installs the packs a language embeds.
 - Added `bp duplicates` to list repeated code by block or by file.
 - Added `bp report --by range` to count the functions in each range of every metric.
 - Added a `lines` row for function length to the `bp report` overview.
@@ -45,9 +43,9 @@ and this project attempts to adhere to [Semantic Versioning](https://semver.org/
 
 ### Fixed
 
-- Fixed named `@function.name` captures so they always take precedence over an `<anonymous>` fallback on the same node.
-- `bp self check` and `bp self update` now send `GITHUB_TOKEN` or `GH_TOKEN` to `api.github.com` (never to asset download redirects) and report GitHub API rate-limit errors with reset times and token guidance.
-- `bp diff`, `bp hotspots`, and every `bp report` view now say when they skipped files because language packs are not installed and give the `bp lang add` command to run, as the `bp report` overview already did. `bp diff --json` and `bp hotspots --json` list the packs in `uninstalled_packs`, as `bp report --json` does.
+- Fixed named functions showing as `<anonymous>` when a query matched both.
+- `bp self check` and `bp self update` now use `GITHUB_TOKEN` or `GH_TOKEN`, and explain GitHub rate-limit errors.
+- `bp diff`, `bp hotspots`, and every `bp report` view now name missing language packs, as the `bp report` overview already did.
 
 ## [0.1.0] - 2026-12-14
 
