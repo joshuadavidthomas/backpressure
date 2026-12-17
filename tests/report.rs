@@ -4,6 +4,7 @@ use std::sync::LazyLock;
 
 use backpressure::cli::Cli;
 use backpressure::cli::Command;
+use backpressure::cli::ReportArgs;
 use backpressure::config::load_config;
 use backpressure::dupes::DuplicationConfig;
 use backpressure::dupes::DuplicationMode;
@@ -70,21 +71,75 @@ fn make_rust_fn(name: &str, if_count: usize) -> String {
     src
 }
 
+#[expect(clippy::expect_used, clippy::panic, reason = "Integration test helper")]
+fn with_report_args<T>(args: &[&str], check: impl FnOnce(&ReportArgs) -> T) -> T {
+    let cli = Cli::try_parse_from(["bp", "report"].iter().chain(args)).expect("parse report");
+    let Command::Report(args) = cli.subcommand() else {
+        panic!("expected report command");
+    };
+    check(args)
+}
+
 #[test]
-fn cli_definitions_are_valid_and_enforce_view_conflicts() {
+fn by_chooses_the_view() {
     Cli::command().debug_assert();
 
-    assert!(Cli::try_parse_from(["bp", "report", "--dirs", "--depth", "1"]).is_ok());
-    assert!(Cli::try_parse_from(["bp", "report", "--depth", "1"]).is_err());
-    assert!(Cli::try_parse_from(["bp", "report", "--dirs", "--files"]).is_err());
-    assert!(Cli::try_parse_from(["bp", "report", "--dirs", "--metric", "cognitive"]).is_err());
-    assert!(Cli::try_parse_from(["bp", "report", "--metric", "npath", "--functions"]).is_err());
-    assert!(Cli::try_parse_from(["bp", "report", "--metric", "lines", "--duplicates"]).is_err());
+    for (args, view) in [
+        (&[][..], ViewMode::Overview),
+        (&["--by", "dir"], ViewMode::Dirs),
+        (&["--by", "file"], ViewMode::Files),
+        (&["--by", "function"], ViewMode::Functions),
+    ] {
+        assert_eq!(with_report_args(args, ReportArgs::view), view, "{args:?}");
+    }
+}
 
-    let parsed = Cli::try_parse_from([
-        "bp",
-        "report",
-        "--functions",
+#[test]
+fn row_options_need_by() {
+    for option in [
+        &["--sort", "nesting"][..],
+        &["--top", "3"],
+        &["--all"],
+        &["--depth", "1"],
+        &["--min-cognitive", "5"],
+        &["--min-cyclomatic", "5"],
+        &["--min-nesting", "5"],
+        &["--min-exits", "5"],
+        &["--min-lines", "5"],
+    ] {
+        let args = ["bp", "report"].iter().chain(option);
+        assert!(Cli::try_parse_from(args).is_err(), "{option:?}");
+    }
+    assert!(
+        Cli::try_parse_from(["bp", "report", "--by", "file", "--top", "3", "--all"]).is_err(),
+        "--top and --all conflict"
+    );
+}
+
+#[test]
+fn options_for_another_unit_are_usage_errors() {
+    let error = |args: &[&str]| {
+        with_report_args(args, |args| {
+            args.render_options(ColorPreference::Never)
+                .expect_err("option should not apply")
+                .to_string()
+        })
+    };
+    assert_eq!(
+        error(&["--by", "dir", "--min-nesting", "4"]),
+        "`--min-nesting` needs `--by function` or `--by file`"
+    );
+    assert_eq!(
+        error(&["--by", "function", "--depth", "1"]),
+        "`--depth` needs `--by dir`"
+    );
+}
+
+#[test]
+fn threshold_options_become_filters() {
+    let args = [
+        "--by",
+        "function",
         "--min-cognitive",
         "5",
         "--min-cyclomatic",
@@ -95,15 +150,9 @@ fn cli_definitions_are_valid_and_enforce_view_conflicts() {
         "2",
         "--min-lines",
         "10",
-    ])
-    .expect("threshold filter flags should parse");
-
-    let Command::Report(args) = parsed.subcommand() else {
-        panic!("expected report command");
-    };
-    assert_eq!(args.view(), ViewMode::Functions);
+    ];
     assert_eq!(
-        args.metric_filters(),
+        with_report_args(&args, ReportArgs::metric_filters).expect("filters"),
         MetricFilters::new()
             .with_min_cognitive(5)
             .with_min_cyclomatic(3)
@@ -114,58 +163,69 @@ fn cli_definitions_are_valid_and_enforce_view_conflicts() {
 }
 
 #[test]
-fn report_walk_options_control_duplication_and_min_lines_target() {
+fn duplicates_are_detected_only_for_output_that_shows_them() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 path");
     let config = load_config(&root, None).expect("load config");
+    let enabled = DuplicationMode::Enabled(DuplicationConfig::default());
 
-    let dirs_cli =
-        Cli::try_parse_from(["bp", "report", "--dirs", "--min-lines", "8"]).expect("parse --dirs");
-    let Command::Report(dirs_args) = dirs_cli.subcommand() else {
-        panic!("expected report");
+    for (args, mode) in [
+        (&[][..], enabled),
+        (&["--by", "dir"], enabled),
+        (&["--by", "file"], DuplicationMode::Disabled),
+        (&["--by", "function"], DuplicationMode::Disabled),
+        // The JSON totals include duplication. `--min-lines` is about functions here, so it
+        // leaves the size of a duplicate alone.
+        (
+            &["--by", "function", "--min-lines", "25", "--json"],
+            enabled,
+        ),
+    ] {
+        let options = with_report_args(args, |args| args.walk_options(&config));
+        assert_eq!(
+            options.expect("walk options").duplication_mode(),
+            mode,
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn text_shows_ten_rows_by_default_and_says_how_many_there_are() {
+    let source: String = (0..25)
+        .map(|idx| make_rust_fn(&format!("fn_{idx:02}"), idx))
+        .collect();
+    let report = RepoReport::from_files(vec![analyze("src/many.rs", "rust", &source)]);
+    let render = |args: &[&str]| {
+        let options = with_report_args(args, |args| args.render_options(ColorPreference::Never));
+        render_str(&report, options.expect("render options"))
     };
-    assert_eq!(
-        dirs_args
-            .walk_options(&config)
-            .expect("walk options")
-            .duplication_mode(),
-        DuplicationMode::Enabled(DuplicationConfig::default().with_min_lines(8))
+
+    let default = render(&["--by", "function"]);
+    assert!(default.contains("fn_15"), "{default}");
+    assert!(!default.contains("fn_14"), "{default}");
+    assert!(
+        default.ends_with("\n\nShowing 10 of 25 functions. --all shows every one.\n"),
+        "{default}"
     );
 
-    let metric_text_cli =
-        Cli::try_parse_from(["bp", "report", "--metric", "cognitive", "--min-lines", "25"])
-            .expect("parse --metric");
-    let Command::Report(metric_text_args) = metric_text_cli.subcommand() else {
-        panic!("expected report");
-    };
-    assert_eq!(
-        metric_text_args
-            .walk_options(&config)
-            .expect("walk options")
-            .duplication_mode(),
-        DuplicationMode::Disabled
+    let top = render(&["--by", "function", "--top", "3"]);
+    assert!(top.contains("Showing 3 of 25 functions."), "{top}");
+
+    // The total counts the functions that pass the thresholds, not every function.
+    let filtered = render(&["--by", "function", "--min-cognitive", "13"]);
+    assert!(
+        filtered.contains("Showing 10 of 12 functions."),
+        "{filtered}"
     );
 
-    let metric_json_cli = Cli::try_parse_from([
-        "bp",
-        "report",
-        "--metric",
-        "cognitive",
-        "--min-lines",
-        "25",
-        "--json",
-    ])
-    .expect("parse --metric --json");
-    let Command::Report(metric_json_args) = metric_json_cli.subcommand() else {
-        panic!("expected report");
-    };
-    assert_eq!(
-        metric_json_args
-            .walk_options(&config)
-            .expect("walk options")
-            .duplication_mode(),
-        DuplicationMode::Enabled(DuplicationConfig::default())
-    );
+    let all = render(&["--by", "function", "--all"]);
+    assert!(all.contains("fn_00"), "{all}");
+    assert!(!all.contains("Showing"), "{all}");
+
+    let json: Value =
+        serde_json::from_str(&render(&["--by", "function", "--json"])).expect("valid json");
+    assert_eq!(json["functions"].as_array().map(Vec::len), Some(25));
 }
 
 #[test]
@@ -419,82 +479,46 @@ fn dirs_view_groups_by_depth_and_computes_per_dir_duplication() {
 }
 
 #[test]
-fn metric_view_renders_distribution_bands_and_default_top_20() {
-    let mut source = String::new();
-    for idx in 0..25 {
-        source.push_str(&make_rust_fn(&format!("fn_{idx:02}"), idx));
-    }
-    let file = analyze("src/many.rs", "rust", &source);
-    let report = RepoReport::from_files(vec![file]);
+fn overview_shows_how_complexity_is_spread_across_functions() {
+    // Cognitive complexity 0 to 24, one function each: 300 in all.
+    let source: String = (0..25)
+        .map(|idx| make_rust_fn(&format!("fn_{idx:02}"), idx))
+        .collect();
+    let report = RepoReport::from_files(vec![analyze("src/many.rs", "rust", &source)]);
 
-    // Default `--top` for `--metric` is 20 even when 25 functions exist.
-    let json = render_json(
-        &report,
-        RenderOptions::new(
-            ViewMode::Metric(MetricKind::Cognitive),
-            OutputFormat::Json,
-            MetricKind::Cognitive,
-            None,
+    let options =
+        |format| RenderOptions::new(ViewMode::Overview, format, MetricKind::Cognitive, None);
+    let text = render_str(&report, options(OutputFormat::Text));
+    assert!(
+        text.contains(
+            "\
+Functions by cognitive complexity
+  cognitive  functions  % of functions  total  % of total
+  0          1          4.0%            0      0.0%
+  1-5        5          20.0%           15     5.0%
+  6-15       10         40.0%           105    35.0%
+  16-30      9          36.0%           180    60.0%
+  31+        0          0.0%            0      0.0%
+"
         ),
+        "{text}"
     );
-    let metric = &json["metric"];
-    assert_eq!(metric["metric"], "cognitive");
-    assert_eq!(metric["count"], 25);
-    assert_eq!(metric["p50"], "12");
-    assert_eq!(metric["p75"], "18");
-    assert_eq!(metric["p90"], "22");
-    assert_eq!(metric["p95"], "23");
-    assert_eq!(metric["p99"], "24");
-    assert_eq!(metric["max"], "24");
-    assert_eq!(metric["functions"].as_array().expect("functions").len(), 20);
-    assert_eq!(metric["functions"][0]["name"], "fn_24");
 
-    let band_sum: u64 = metric["bands"]
-        .as_array()
-        .expect("bands")
-        .iter()
-        .map(|band| band["count"].as_u64().expect("count"))
-        .sum();
-    assert_eq!(band_sum, 25);
-
-    // Explicit `--top 3` overrides default 20.
-    let text = render_str(
-        &report,
-        RenderOptions::new(
-            ViewMode::Metric(MetricKind::Cognitive),
-            OutputFormat::Text,
-            MetricKind::Cognitive,
-            Some(3),
-        ),
+    let json = render_json(&report, options(OutputFormat::Json));
+    assert_eq!(
+        json["cognitive_bands"][3],
+        serde_json::json!({
+            "range": "16-30",
+            "functions": 9,
+            "functions_pct": 36.0,
+            "cognitive": 180,
+            "cognitive_pct": 60.0,
+        })
     );
-    assert!(text.contains("Metric: cognitive (25 functions)"));
-    assert!(text.contains("Bands"));
-    assert!(text.contains("Worst (top 3)"));
-    assert!(text.contains("fn_24"));
-    assert!(text.contains("fn_22"));
-    assert!(!text.contains("fn_21"));
-
-    // NPath metric handles BigUint values > u64::MAX cleanly.
-    let huge_file = analyze("src/huge.rs", "rust", &make_rust_fn("huge", 70));
-    let huge_report = RepoReport::from_files(vec![huge_file]);
-    let huge_json = render_json(
-        &huge_report,
-        RenderOptions::new(
-            ViewMode::Metric(MetricKind::NPath),
-            OutputFormat::Json,
-            MetricKind::Cognitive,
-            None,
-        ),
-    );
-    let expected = (BigUint::from(1u8) << 70usize).to_string();
-    assert_eq!(huge_json["metric"]["max"], expected);
-    assert_eq!(huge_json["metric"]["p99"], expected);
-    assert_eq!(huge_json["metric"]["bands"][4]["label"], "1,001+");
-    assert_eq!(huge_json["metric"]["bands"][4]["count"], 1);
 }
 
 #[test]
-fn threshold_filters_apply_to_functions_metric_and_files_views() {
+fn threshold_filters_apply_to_functions_and_files_views() {
     let small_file = analyze(
         "src/small.rs",
         "rust",
@@ -521,7 +545,7 @@ fn plain(x: i32) -> i32 {
 }
 ",
     );
-    // Long file with only simple functions (tests `--min-lines` against file lines when alone).
+    // One long but simple function.
     let mut long_simple_src = String::from("fn linear() -> i32 {\n    let mut a = 0;\n");
     for _ in 0..25 {
         long_simple_src.push_str("    a += 1;\n");
@@ -531,7 +555,7 @@ fn plain(x: i32) -> i32 {
 
     let report = RepoReport::from_files(vec![small_file, medium_file, long_file]);
 
-    // `--functions` filtered by `--min-cognitive 4 --min-nesting 2 --min-exits 3` keeps only `branchy`.
+    // `--by function` filtered by `--min-cognitive 4 --min-nesting 2 --min-exits 3` keeps only `branchy`.
     let fn_filters = MetricFilters::new()
         .with_min_cognitive(4)
         .with_min_nesting(2)
@@ -550,35 +574,21 @@ fn plain(x: i32) -> i32 {
     assert_eq!(fns.len(), 1);
     assert_eq!(fns[0]["name"], "branchy");
 
-    // `--metric cognitive` with `--min-cognitive 4` filters distribution, bands, and worst table.
-    let metric_json = render_json(
-        &report,
-        RenderOptions::new(
-            ViewMode::Metric(MetricKind::Cognitive),
-            OutputFormat::Json,
-            MetricKind::Cognitive,
-            None,
-        )
-        .with_filters(MetricFilters::new().with_min_cognitive(4)),
-    );
-    assert_eq!(metric_json["metric"]["count"], 1);
-    assert_eq!(metric_json["metric"]["functions"][0]["name"], "branchy");
+    // Thresholds nothing meets say so instead of printing an empty table.
+    for (view, message) in [
+        (ViewMode::Functions, "No matching functions.\n"),
+        (ViewMode::Files, "No matching files.\n"),
+    ] {
+        let text = render_str(
+            &report,
+            RenderOptions::new(view, OutputFormat::Text, MetricKind::Cognitive, None)
+                .with_filters(MetricFilters::new().with_min_cognitive(999)),
+        );
+        assert_eq!(text, message);
+    }
 
-    // `--metric` with unmatched filter renders clean empty state.
-    let empty_metric_text = render_str(
-        &report,
-        RenderOptions::new(
-            ViewMode::Metric(MetricKind::Cognitive),
-            OutputFormat::Text,
-            MetricKind::Cognitive,
-            None,
-        )
-        .with_filters(MetricFilters::new().with_min_cognitive(999)),
-    );
-    assert!(empty_metric_text.contains("Metric: cognitive (0 functions)"));
-    assert!(empty_metric_text.contains("No matching functions."));
-
-    // `--files` with only `--min-lines 20` filters by total file lines (keeps only `src/long_simple.rs`).
+    // `--by file --min-lines 20` keeps files with a function that long. `src/medium.rs` has 17
+    // lines and no long function.
     let files_lines_only = render_json(
         &report,
         RenderOptions::new(ViewMode::Files, OutputFormat::Json, MetricKind::Lines, None)
@@ -588,7 +598,7 @@ fn plain(x: i32) -> i32 {
     assert_eq!(rows_lines.len(), 1);
     assert_eq!(rows_lines[0]["path"], "src/long_simple.rs");
 
-    // `--files` with `--min-cognitive 4` keeps files containing at least one matching function (`src/medium.rs`).
+    // `--by file --min-cognitive 4` keeps files containing at least one matching function (`src/medium.rs`).
     let files_cog = render_json(
         &report,
         RenderOptions::new(

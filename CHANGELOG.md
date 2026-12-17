@@ -25,6 +25,20 @@ and this project attempts to adhere to [Semantic Versioning](https://semver.org/
 - Added Tree-sitter language injection support (`@injection.content`, `@injection.language`, and `#set! injection.language`) so embedded scripts are analyzed with their original file line numbers across `report`, `diff`, `explain`, `hotspots`, and duplicate detection.
 - Added optional `[pack] requires` to pack manifests (pack format `2`) so `bp lang add` installs embedded-language packs alongside the host pack.
 - Added language packs for Astro, HTML, Svelte, Templ, and Vue.
+- Added `bp duplicates` to list repeated blocks, or with `--by file` the files they are in. `--json` has its own schema, version `1`.
+- `bp report` now shows how many functions fall in each band of cognitive complexity and how much of the total each band holds. `--json` has them in `cognitive_bands`.
+- Added `--all` to `bp report`, `bp duplicates`, and `bp hotspots` to show every row. A last line says how many rows there are when some are left out.
+
+### Changed
+
+- **Breaking:** `bp report --by dir`, `--by file`, and `--by function` replace `--dirs`, `--files`, and `--functions`.
+- `bp report` and `bp hotspots` tables now show the 10 worst rows by default. `bp report` showed all of them and `bp hotspots` showed 20. `--json` still has every row.
+- `bp report --by file --min-lines N` now keeps files with a function at least `N` lines long, as the other thresholds do, instead of files that long.
+
+### Removed
+
+- **Breaking:** Removed `bp report --duplicates`, `--by-file`, `--dupe-sort`, `--snippet`, `--normalized`, and `--min-tokens`. Use `bp duplicates`, with `--by file` for `--by-file` and `--sort` for `--dupe-sort`.
+- **Breaking:** Removed `bp report --metric`. Use `bp report` for its bands and `bp report --by function --sort <METRIC>` for its worst functions.
 
 ### Fixed
 

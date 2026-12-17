@@ -9,7 +9,7 @@
 - [x] All-packs architecture (`pack.toml` + `.scm` + Tree-sitter shared library with lazy loading & ABI validation): zero baked-in grammars in the `bp` binary, first-party packs under `langs/`, `bp lang add|list|remove|update|init|cache`, and scan-and-suggest first-run UX.
 - [x] Resilient pack storage & caching: per-pack/per-repo advisory locks, atomic installs with content-keyed `lib/<hash>/` paths, versioned `installed.toml` receipts, sanitized `git` invocations, and two-tier `git-v0` grammar cache (`bp lang cache clean|prune`).
 - [x] Parallel file discovery (`ignore` + `ThreadBatch`) with glob and exclude overrides, raw byte parsing (`bstr`), and colored `tabwriter` / `--json` output.
-- [x] Progressive-disclosure CLI: a compact `bp report` overview that drills down to directories, files, functions, one metric's distribution, or duplicate clusters, with help that explains every view and its output.
+- [x] One analysis command per question (`bp report`, `bp duplicates`, `bp hotspots`, `bp explain`, `bp diff`): a compact `bp report` overview drills down to directories, files, or functions with `--by`, tables show the 10 worst rows unless asked for more, and help explains every command and its output.
 - [x] Tree-sitter language injections (`@injection.content` / `@injection.language` and pack `requires` dependencies) for embedded scripts in component and markup files, preserving original file line numbers across metrics, `explain`, `diff`, and duplication.
 
 ### Workflow & Extensibility

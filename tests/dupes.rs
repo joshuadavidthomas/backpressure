@@ -26,6 +26,7 @@ use backpressure::query::QueryIndex;
 use backpressure::render;
 use backpressure::render::ColorPreference;
 use backpressure::render::DuplicateLayout;
+use backpressure::render::DuplicatesRenderOptions;
 use backpressure::render::OutputFormat;
 use backpressure::render::RenderOptions;
 use backpressure::render::SnippetMode;
@@ -135,15 +136,9 @@ fn detects_repeated_context_manager_setup_across_files_ignoring_comments_and_wra
     assert!(dup.duplicated_lines() <= report.lines());
 
     let mut text = Vec::new();
-    render::report(
+    render::duplicates(
         &report,
-        RenderOptions::new(
-            ViewMode::Duplicates,
-            OutputFormat::Text,
-            MetricKind::Cognitive,
-            None,
-        )
-        .with_color(ColorPreference::Never),
+        DuplicatesRenderOptions::new(OutputFormat::Text, None).with_color(ColorPreference::Never),
         &mut text,
     )
     .expect("render duplicates text");
@@ -153,19 +148,14 @@ fn detects_repeated_context_manager_setup_across_files_ignoring_comments_and_wra
     assert!(text.contains("session.py:"));
 
     let mut json_buf = Vec::new();
-    render::report(
+    render::duplicates(
         &report,
-        RenderOptions::new(
-            ViewMode::Duplicates,
-            OutputFormat::Json,
-            MetricKind::Cognitive,
-            None,
-        ),
+        DuplicatesRenderOptions::new(OutputFormat::Json, None),
         &mut json_buf,
     )
     .expect("render duplicates json");
     let json: serde_json::Value = serde_json::from_slice(&json_buf).expect("valid json");
-    assert_eq!(json["overview"]["duplication"]["clusters"], 1);
+    assert_eq!(json["duplication"]["clusters"], 1);
     assert_eq!(
         json["duplicates"][0]["occurrences"]
             .as_array()
@@ -702,9 +692,9 @@ def shifted_b(other_b):
 }
 
 #[expect(clippy::expect_used, reason = "Integration test helper")]
-fn render_to_string(report: &RepoReport, options: RenderOptions) -> String {
+fn render_to_string(report: &RepoReport, options: DuplicatesRenderOptions) -> String {
     let mut buf = Vec::new();
-    render::report(report, options, &mut buf).expect("render should succeed");
+    render::duplicates(report, options, &mut buf).expect("render should succeed");
     String::from_utf8(buf).expect("valid utf8")
 }
 
@@ -789,8 +779,7 @@ CONFIG_B = build_registry(
             .all(|o| o.function().is_none())
     );
 
-    let dupes_opts =
-        |fmt| RenderOptions::new(ViewMode::Duplicates, fmt, MetricKind::Cognitive, None);
+    let dupes_opts = |fmt| DuplicatesRenderOptions::new(fmt, None);
     let text = render_to_string(&report, dupes_opts(OutputFormat::Text));
     assert!(text.contains("  (inner_helper)"));
     assert!(text.contains("  (direct_post)"));
@@ -824,12 +813,7 @@ fn snippet_preview_caps_long_blocks_at_three_lines() {
     let report =
         analyze_paths(&[root], registry(), &WalkOptions::new(HashSet::new())).expect("analyze");
 
-    let base_opts = RenderOptions::new(
-        ViewMode::Duplicates,
-        OutputFormat::Text,
-        MetricKind::Cognitive,
-        None,
-    );
+    let base_opts = DuplicatesRenderOptions::new(OutputFormat::Text, None);
     let hidden = render_to_string(&report, base_opts.with_snippet(SnippetMode::Hidden));
     assert!(!hidden.contains("      | "));
 
@@ -878,13 +862,8 @@ def two(req, cfg):
     )
     .expect("analyze short");
 
-    let preview_opts = RenderOptions::new(
-        ViewMode::Duplicates,
-        OutputFormat::Text,
-        MetricKind::Cognitive,
-        None,
-    )
-    .with_snippet(SnippetMode::Preview);
+    let preview_opts =
+        DuplicatesRenderOptions::new(OutputFormat::Text, None).with_snippet(SnippetMode::Preview);
     let short_text = render_to_string(&short_report, preview_opts);
     let short_snippet_lines: Vec<&str> = short_text
         .lines()
@@ -1049,13 +1028,7 @@ fn duplicate_sort_orders_by_impact_tokens_lines_and_count() {
     let first_file_for = |sort: DuplicateSort| -> String {
         let json_raw = render_to_string(
             &report,
-            RenderOptions::new(
-                ViewMode::Duplicates,
-                OutputFormat::Json,
-                MetricKind::Cognitive,
-                Some(1),
-            )
-            .with_duplicate_sort(sort),
+            DuplicatesRenderOptions::new(OutputFormat::Json, Some(1)).with_sort(sort),
         );
         let json: serde_json::Value = serde_json::from_str(&json_raw).expect("valid json");
         json["duplicates"][0]["occurrences"][0]["file"]
@@ -1071,23 +1044,29 @@ fn duplicate_sort_orders_by_impact_tokens_lines_and_count() {
 }
 
 #[test]
-fn cli_enforces_duplicate_flag_requirements() {
-    assert!(Cli::try_parse_from(["bp", "report"]).is_ok());
-    assert!(Cli::try_parse_from(["bp", "report", "--files"]).is_ok());
-    assert!(Cli::try_parse_from(["bp", "report", "--dupe-sort", "lines"]).is_err());
-    assert!(Cli::try_parse_from(["bp", "report", "--by-file"]).is_err());
-    assert!(
-        Cli::try_parse_from([
-            "bp",
-            "report",
-            "--duplicates",
-            "--dupe-sort",
-            "lines",
-            "--by-file",
-            "--snippet",
-            "--normalized"
-        ])
-        .is_ok()
+fn duplicates_options_apply_only_to_the_unit_they_describe() {
+    let render_options = |args: &[&str]| {
+        let cli = Cli::try_parse_from(["bp", "duplicates"].iter().chain(args)).expect("parse");
+        let BpCommand::Duplicates(args) = cli.subcommand() else {
+            panic!("expected duplicates command");
+        };
+        args.render_options(ColorPreference::Never)
+    };
+    let error = |args: &[&str]| {
+        render_options(args)
+            .expect_err("option should not apply")
+            .to_string()
+    };
+
+    assert!(render_options(&["--sort", "lines", "--snippet", "--normalized", "--all"]).is_ok());
+    assert!(render_options(&["--by", "file", "--normalized", "--top", "3"]).is_ok());
+    assert_eq!(
+        error(&["--by", "file", "--sort", "lines"]),
+        "`--sort` needs `--by cluster`"
+    );
+    assert_eq!(
+        error(&["--by", "file", "--snippet"]),
+        "`--snippet` needs `--by cluster`"
     );
     assert!(Cli::try_parse_from(["bp", "diff", "--snippet", "--normalized"]).is_ok());
 }
@@ -1118,7 +1097,7 @@ fn by_file_rollup_counts_distinct_clusters_and_honors_top_and_json() {
     let light_src = format!(
         "def l1(p4):\n    s4 = 404\n{block_two}\n    return beta_out\n\ndef unique(p5):\n    return p5 * 2\n"
     );
-    // `clean.py` has 0 duplicates and must not appear in `--by-file`.
+    // `clean.py` has 0 duplicates and must not appear in `--by file`.
     let clean_src = "def clean(x):\n    return x * 2\n";
 
     let report = RepoReport::from_files_with_duplication(
@@ -1131,15 +1110,9 @@ fn by_file_rollup_counts_distinct_clusters_and_honors_top_and_json() {
     );
 
     let mut text_buf = Vec::new();
-    render::report(
+    render::duplicates(
         &report,
-        RenderOptions::new(
-            ViewMode::Duplicates,
-            OutputFormat::Text,
-            MetricKind::Cognitive,
-            None,
-        )
-        .with_duplicate_layout(DuplicateLayout::ByFile),
+        DuplicatesRenderOptions::new(OutputFormat::Text, None).with_layout(DuplicateLayout::ByFile),
         &mut text_buf,
     )
     .expect("render by-file text");
@@ -1154,15 +1127,10 @@ fn by_file_rollup_counts_distinct_clusters_and_honors_top_and_json() {
     assert!(!text.contains("clean.py"));
 
     let mut json_buf = Vec::new();
-    render::report(
+    render::duplicates(
         &report,
-        RenderOptions::new(
-            ViewMode::Duplicates,
-            OutputFormat::Json,
-            MetricKind::Cognitive,
-            Some(1),
-        )
-        .with_duplicate_layout(DuplicateLayout::ByFile),
+        DuplicatesRenderOptions::new(OutputFormat::Json, Some(1))
+            .with_layout(DuplicateLayout::ByFile),
         &mut json_buf,
     )
     .expect("render by-file json");
@@ -1534,14 +1502,11 @@ fn config_and_cli_enable_normalized_duplication_and_diff_against_untouched() {
     );
 
     // Omitting `--normalized` on the CLI must preserve `[duplicates].normalized = true` from config.
-    let cli = Cli::try_parse_from(["bp", "report", "--duplicates"]).expect("parse cli");
-    let BpCommand::Report(report_args) = cli.subcommand() else {
-        panic!("expected report command");
+    let cli = Cli::try_parse_from(["bp", "duplicates"]).expect("parse cli");
+    let BpCommand::Duplicates(duplicates_args) = cli.subcommand() else {
+        panic!("expected duplicates command");
     };
-    let walk_from_cli = report_args
-        .analysis()
-        .walk_options(&config)
-        .expect("walk options");
+    let walk_from_cli = duplicates_args.walk_options(&config).expect("walk options");
     assert_eq!(
         walk_from_cli.duplication_mode(),
         DuplicationMode::Enabled(

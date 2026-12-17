@@ -54,7 +54,7 @@ pub enum TokenExtraction {
     Skip,
 }
 
-/// Sort key for `bp report --files`/`--functions`/`--dirs`/`--metric` and `bp diff` tables.
+/// Metric that ranks the rows of `bp report --by`, `bp diff`, and `bp explain`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MetricKind {
     Cognitive,
@@ -63,21 +63,6 @@ pub enum MetricKind {
     NPath,
     Exits,
     Lines,
-}
-
-impl MetricKind {
-    /// Canonical lowercase CLI/JSON name for this metric.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Cognitive => "cognitive",
-            Self::Cyclomatic => "cyclomatic",
-            Self::Nesting => "nesting",
-            Self::NPath => "npath",
-            Self::Exits => "exits",
-            Self::Lines => "lines",
-        }
-    }
 }
 
 /// Complexity and size values measured for one function, shared by every report that shows them.

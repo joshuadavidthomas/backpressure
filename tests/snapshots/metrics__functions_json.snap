@@ -78,6 +78,43 @@ expression: "render_to_string(&report, ViewMode::Functions, OutputFormat::Json)"
       "worst_line": 2
     }
   },
+  "cognitive_bands": [
+    {
+      "range": "0",
+      "functions": 0,
+      "functions_pct": 0.0,
+      "cognitive": 0,
+      "cognitive_pct": 0.0
+    },
+    {
+      "range": "1-5",
+      "functions": 1,
+      "functions_pct": 100.0,
+      "cognitive": 3,
+      "cognitive_pct": 100.0
+    },
+    {
+      "range": "6-15",
+      "functions": 0,
+      "functions_pct": 0.0,
+      "cognitive": 0,
+      "cognitive_pct": 0.0
+    },
+    {
+      "range": "16-30",
+      "functions": 0,
+      "functions_pct": 0.0,
+      "cognitive": 0,
+      "cognitive_pct": 0.0
+    },
+    {
+      "range": "31+",
+      "functions": 0,
+      "functions_pct": 0.0,
+      "cognitive": 0,
+      "cognitive_pct": 0.0
+    }
+  ],
   "functions": [
     {
       "name": "alpha",

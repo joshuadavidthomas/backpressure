@@ -14,11 +14,11 @@ Tests and type checkers tell a coding agent whether its code works, so it keeps 
 
 ## What you get
 
-- **A map of where complexity lives.** `bp report` scores every function on cognitive complexity, cyclomatic complexity, nesting depth, NPath complexity, and exit count, points at the worst ones by `file:line`, and rolls the scores up by directory or file.
+- **A map of where complexity lives.** `bp report` scores every function on cognitive complexity, cyclomatic complexity, nesting depth, NPath complexity, and exit count, shows whether complexity is spread out or concentrated in a few functions, and lists the worst functions by `file:line`, or the worst directories or files.
 - **Why a function scores high.** `bp explain` attributes a function's score to the lines that drive it, so you know which branch or loop to untangle first.
 - **Feedback on every edit.** `bp diff` shows which functions became more complex in your uncommitted work, a commit range, or everything a branch changed since it left `main`, so an agent catches a tangled change before you have to.
 - **Complexity that keeps changing.** `bp hotspots` weights each file's complexity by how often git history shows it changing, so attention goes to tangled code that people keep touching.
-- **Copy-paste detection.** `bp` finds code blocks repeated across files, ignoring comments and whitespace, and flags duplicates a change introduces, including code copied from files the change did not touch, and can also match copies that only renamed variables or changed literal values.
+- **Copy-paste detection.** `bp duplicates` finds code blocks repeated across files, ignoring comments and whitespace, and can also match copies that only renamed variables or changed literal values. `bp diff` flags the duplicates a change introduces, including code copied from files the change did not touch.
 - **Any Tree-sitter language.** Official [language packs](#language-packs) cover mainstream and niche languages alike, and a pack for a new language is a manifest plus a `.scm` query over its Tree-sitter grammar.
 - **Advice, not a gate.** `bp` exits `0` whenever analysis succeeds. The numbers tell you which functions to read, not what to change.
 - **Updates when you ask.** `bp self update` replaces a prebuilt `bp` with the latest release and brings your language packs along. `bp` never checks for updates on its own.
@@ -84,7 +84,15 @@ Complexity
   npath       -      -    2    36   66,060,288  execute  go/cobra/command.go:905
   exits       746    1.6  1    4    16          execute  go/cobra/command.go:905
 
-More detail: --dirs, --files, --functions, --metric <METRIC>, --duplicates [PATHS...], --json, or bp diff [REF]
+Functions by cognitive complexity
+  cognitive  functions  % of functions  total  % of total
+  0          198        42.3%           0      0.0%
+  1-5        198        42.3%           447    28.1%
+  6-15       55         11.8%           515    32.3%
+  16-30      9          1.9%            214    13.4%
+  31+        8          1.7%            416    26.1%
+
+More detail: --by dir, --by file, --by function, bp duplicates, or bp hotspots
 ```
 <!-- [[[end]]] -->
 
@@ -154,12 +162,13 @@ Run `bp diff` after editing code. When a function's complexity jumps, simplify i
 ## Quickstart
 
 ```sh
-bp report                       # where complexity and duplication concentrate
-bp report --functions --top 20  # the most complex functions
-bp diff                         # what your uncommitted changes did
+bp report                # where complexity concentrates
+bp report --by function  # the most complex functions
+bp duplicates            # code that is repeated
+bp diff                  # what your uncommitted changes did
 ```
 
-`bp --help` (or `bp` with no arguments) is the manual: the workflow, refactoring moves, and every command. `bp help <command>` covers each command's views, options, output, and examples.
+`bp --help` (or `bp` with no arguments) is the manual: the workflow, refactoring moves, and every command. `bp help <command>` covers each command's options, output, and examples.
 
 ## Metrics
 

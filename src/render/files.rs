@@ -12,6 +12,7 @@ use super::format::write_big_decimal;
 use super::format::write_commas_u64;
 use super::format::write_commas_usize;
 use super::format::write_dim;
+use super::rows::RankedRows;
 use crate::error::Error;
 use crate::metrics::FileMetrics;
 use crate::metrics::MetricKind;
@@ -41,13 +42,16 @@ pub(super) fn render_files<W: Write>(
     writer: &mut W,
 ) -> Result<(), Error> {
     let rows = build_file_rows(report, options);
+    if rows.shown().is_empty() {
+        return writeln!(writer, "No matching files.").map_err(Error::Write);
+    }
     let mut table = new_buffer(color);
     write_dim(
         &mut table,
         "  cog\tcyc\tnest\tnpath\texits\tfns\tlines\tfile\n",
     )?;
 
-    for row in rows {
+    for row in rows.shown() {
         write!(table, "  ").map_err(Error::Write)?;
         write_commas_u64(&mut table, row.max_cognitive)?;
         write!(table, "\t").map_err(Error::Write)?;
@@ -65,10 +69,14 @@ pub(super) fn render_files<W: Write>(
         writeln!(table, "\t{}", row.path).map_err(Error::Write)?;
     }
 
-    flush_aligned_table(&table, writer)
+    flush_aligned_table(&table, writer)?;
+    rows.write_cut("files", color, writer)
 }
 
-pub(super) fn build_file_rows(report: &RepoReport, options: RenderOptions) -> Vec<FileRow<'_>> {
+pub(super) fn build_file_rows(
+    report: &RepoReport,
+    options: RenderOptions,
+) -> RankedRows<FileRow<'_>> {
     let mut rows: Vec<(FileRow<'_>, BigUint)> = report
         .file_metrics()
         .iter()
@@ -90,11 +98,7 @@ pub(super) fn build_file_rows(report: &RepoReport, options: RenderOptions) -> Ve
             .then_with(|| a.path.cmp(b.path))
     });
 
-    if let Some(limit) = options.top {
-        rows.truncate(limit);
-    }
-
-    rows.into_iter().map(|(row, _)| row).collect()
+    RankedRows::new(rows.into_iter().map(|(row, _)| row).collect(), options.top)
 }
 
 fn summarize_file_row(file: &FileMetrics) -> (FileRow<'_>, BigUint) {

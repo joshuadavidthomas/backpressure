@@ -343,6 +343,12 @@ pub enum Error {
         source: rayon::ThreadPoolBuildError,
     },
 
+    #[error("`{option}` needs `{needs}`")]
+    OptionNeedsUnit {
+        option: &'static str,
+        needs: &'static str,
+    },
+
     #[error("invalid explain target `{target}`: {reason}")]
     InvalidExplainTarget {
         target: String,

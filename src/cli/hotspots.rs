@@ -8,6 +8,7 @@ use clap::ValueEnum;
 
 use super::Failure;
 use super::analysis::DiscoveryArgs;
+use super::analysis::RowArgs;
 use super::analysis::load_config_for;
 use super::analysis::resolve_paths;
 use crate::churn::DEFAULT_CHURN_WINDOW;
@@ -16,10 +17,6 @@ use crate::churn::analyze_hotspots;
 use crate::render;
 use crate::render::ColorPreference;
 use crate::render::HotspotsRenderOptions;
-use crate::render::OutputFormat;
-
-/// Rows `bp hotspots` shows in text mode without `--top`.
-const DEFAULT_TOP: usize = 20;
 
 pub(super) const AFTER_LONG_HELP: &str = "\
 Ranks files by score = commits * max_cog: how many commits touched the file within --since, times the cognitive complexity of its most complex function. Complex code that changes often costs the most to maintain; complex code nobody touches can usually wait.
@@ -31,6 +28,7 @@ Output:
   tot_cog   Total cognitive complexity of all the file's functions.
   max_nest  Deepest control-flow nesting in the file.
   lines     Total lines in the file.
+  When rows are left out, a last line says how many there are. --json has every row unless --top is given.
 
 Missing language packs:
   Files whose official language pack is not installed cannot be ranked. The output counts them per language and gives the `bp lang add` command to run: in place of the table when no file could be analyzed, otherwise in a `Skipped` line after it. --json lists them in `uninstalled_packs`, left out when empty. None are counted when --lang is given. The exit status stays 0.
@@ -39,8 +37,8 @@ Missing language packs:
 
 Examples:
   bp hotspots
-  bp hotspots --since 30d --top 10
-  bp hotspots --sort churn src
+  bp hotspots --since 1y src
+  bp hotspots --sort churn --top 20
   bp hotspots --since 2026-01-01 --json";
 
 /// Arguments for `bp hotspots`.
@@ -54,13 +52,12 @@ pub struct HotspotsArgs {
     #[arg(long, value_name = "WINDOW", default_value = DEFAULT_CHURN_WINDOW)]
     since: String,
 
-    /// Sort key for hotspot rows.
+    /// What ranks the files, highest first.
     #[arg(long, value_enum, default_value_t = HotspotSortArg::Hotspot)]
     sort: HotspotSortArg,
 
-    /// Limit number of hotspot rows shown (defaults to 20 in text mode, all rows in JSON mode).
-    #[arg(long, value_name = "N")]
-    top: Option<usize>,
+    #[command(flatten)]
+    rows: RowArgs,
 
     #[command(flatten)]
     discovery: DiscoveryArgs,
@@ -96,16 +93,12 @@ impl From<HotspotSortArg> for HotspotSort {
 }
 
 impl HotspotsArgs {
-    /// Build output rendering options, defaulting to 20 rows in text mode when `--top` is omitted.
+    /// Build output rendering options.
     #[must_use]
     pub fn render_options(&self, color: ColorPreference) -> HotspotsRenderOptions {
         let format = self.discovery.output_format();
-        let top = match (self.top, format) {
-            (Some(limit), OutputFormat::Text | OutputFormat::Json) => Some(limit),
-            (None, OutputFormat::Text) => Some(DEFAULT_TOP),
-            (None, OutputFormat::Json) => None,
-        };
-        HotspotsRenderOptions::new(format, self.sort.into(), top).with_color(color)
+        HotspotsRenderOptions::new(format, self.sort.into(), self.rows.limit(format))
+            .with_color(color)
     }
 
     pub(super) fn run<W: Write>(

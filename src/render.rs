@@ -1,7 +1,8 @@
 //! Text and JSON output for every command. `cli` runs a command and hands its results here;
-//! each submodule renders one output (a `bp report` view, a diff, hotspots, an explanation,
-//! pack lists), with `format` and `json` shared by all of them.
+//! each submodule renders one output (a `bp report` view, duplicates, a diff, hotspots, an
+//! explanation, pack lists), with `format` and `rows` shared by all of them.
 
+mod bands;
 mod diff;
 mod dirs;
 mod duplicates;
@@ -11,10 +12,10 @@ mod format;
 mod functions;
 mod hotspots;
 mod json;
-mod metric;
 mod overview;
 mod pack_hints;
 mod packs;
+mod rows;
 
 use std::io::IsTerminal;
 use std::io::Write;
@@ -23,7 +24,8 @@ use std::num::NonZeroUsize;
 use self::diff::render_diff_json;
 use self::diff::render_diff_text;
 use self::dirs::render_dirs;
-use self::duplicates::render_duplicates;
+use self::duplicates::render_duplicates_json;
+use self::duplicates::render_duplicates_text;
 use self::explain::render_explain_json;
 use self::explain::render_explain_text;
 use self::files::render_files;
@@ -31,7 +33,6 @@ use self::functions::render_functions;
 use self::hotspots::render_hotspots_json;
 use self::hotspots::render_hotspots_text;
 use self::json::render_json;
-use self::metric::render_metric;
 use self::overview::render_overview;
 use self::pack_hints::PackCoverage;
 use self::pack_hints::render_with_pack_hints;
@@ -50,7 +51,7 @@ use crate::metrics::MetricKind;
 use crate::metrics::RepoReport;
 use crate::pack::PackEntryStatus;
 
-/// Default directory component depth for `bp report --dirs`.
+/// Default directory component depth for `bp report --by dir`.
 pub const DEFAULT_DIR_DEPTH: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1);
 
 /// Which report view to render.
@@ -60,11 +61,9 @@ pub enum ViewMode {
     Files,
     Functions,
     Dirs,
-    Duplicates,
-    Metric(MetricKind),
 }
 
-/// Minimum-threshold filters applied to `--functions`, `--files`, and `--metric` views.
+/// Minimum thresholds for the rows of `bp report --by function` and `--by file`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MetricFilters {
     cognitive: Option<u64>,
@@ -158,26 +157,14 @@ impl MetricFilters {
         true
     }
 
-    /// True when `file` matches these filters in `--files` view.
-    ///
-    /// When only `--min-lines` is set, compares against the file's total line count.
-    /// When any complexity threshold is set, keeps files containing at least one function
-    /// matching all configured thresholds.
+    /// True when `file` has a function that satisfies every threshold, or when there are none.
     #[must_use]
     pub fn matches_file(&self, file: &FileMetrics) -> bool {
-        if self.is_empty() {
-            return true;
-        }
-        let has_complexity_filter = self.cognitive.is_some()
-            || self.cyclomatic.is_some()
-            || self.nesting.is_some()
-            || self.exits.is_some();
-        if !has_complexity_filter {
-            return self.lines.is_none_or(|min| file.lines() >= min);
-        }
-        file.functions()
-            .iter()
-            .any(|func| self.matches_function(func))
+        self.is_empty()
+            || file
+                .functions()
+                .iter()
+                .any(|func| self.matches_function(func))
     }
 }
 
@@ -203,7 +190,7 @@ pub enum SnippetMode {
     Preview,
 }
 
-/// Layout for `bp report --duplicates` output.
+/// What `bp duplicates` lists: repeated blocks, or the files they are in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DuplicateLayout {
     Clusters,
@@ -246,8 +233,6 @@ pub struct RenderOptions {
     dir_depth: NonZeroUsize,
     filters: MetricFilters,
     snippet: SnippetMode,
-    duplicate_sort: DuplicateSort,
-    duplicate_layout: DuplicateLayout,
 }
 
 impl RenderOptions {
@@ -267,8 +252,6 @@ impl RenderOptions {
             dir_depth: DEFAULT_DIR_DEPTH,
             filters: MetricFilters::new(),
             snippet: SnippetMode::Hidden,
-            duplicate_sort: DuplicateSort::Impact,
-            duplicate_layout: DuplicateLayout::Clusters,
         }
     }
 
@@ -295,18 +278,6 @@ impl RenderOptions {
         self.snippet = snippet;
         self
     }
-
-    #[must_use]
-    pub const fn with_duplicate_sort(mut self, duplicate_sort: DuplicateSort) -> Self {
-        self.duplicate_sort = duplicate_sort;
-        self
-    }
-
-    #[must_use]
-    pub const fn with_duplicate_layout(mut self, duplicate_layout: DuplicateLayout) -> Self {
-        self.duplicate_layout = duplicate_layout;
-        self
-    }
 }
 
 /// Render `report` into `writer` according to `options`.
@@ -329,11 +300,77 @@ pub fn report<W: Write>(
                     ViewMode::Files => render_files(report, options, color, writer),
                     ViewMode::Functions => render_functions(report, options, color, writer),
                     ViewMode::Dirs => render_dirs(report, options, color, writer),
-                    ViewMode::Duplicates => render_duplicates(report, options, color, writer),
-                    ViewMode::Metric(metric) => {
-                        render_metric(report, metric, options, color, writer)
-                    }
                 },
+            )
+        }
+    }
+}
+
+/// Rendering options for `bp duplicates`.
+#[derive(Debug, Clone, Copy)]
+pub struct DuplicatesRenderOptions {
+    format: OutputFormat,
+    layout: DuplicateLayout,
+    sort: DuplicateSort,
+    top: Option<usize>,
+    snippet: SnippetMode,
+    color: ColorPreference,
+}
+
+impl DuplicatesRenderOptions {
+    #[must_use]
+    pub const fn new(format: OutputFormat, top: Option<usize>) -> Self {
+        Self {
+            format,
+            layout: DuplicateLayout::Clusters,
+            sort: DuplicateSort::Impact,
+            top,
+            snippet: SnippetMode::Hidden,
+            color: ColorPreference::Never,
+        }
+    }
+
+    #[must_use]
+    pub const fn with_layout(mut self, layout: DuplicateLayout) -> Self {
+        self.layout = layout;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_sort(mut self, sort: DuplicateSort) -> Self {
+        self.sort = sort;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_snippet(mut self, snippet: SnippetMode) -> Self {
+        self.snippet = snippet;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_color(mut self, color: ColorPreference) -> Self {
+        self.color = color;
+        self
+    }
+}
+
+/// Render the duplicates in `report` into `writer` as text or structured JSON.
+pub fn duplicates<W: Write>(
+    report: &RepoReport,
+    options: DuplicatesRenderOptions,
+    writer: &mut W,
+) -> Result<(), Error> {
+    match options.format {
+        OutputFormat::Json => render_duplicates_json(report, options, writer),
+        OutputFormat::Text => {
+            let color = options.color.resolve();
+            render_with_pack_hints(
+                PackCoverage::new(report.files(), report.uninstalled_packs()),
+                "files found in this directory",
+                color,
+                writer,
+                |writer| render_duplicates_text(report, options, color, writer),
             )
         }
     }

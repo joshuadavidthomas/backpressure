@@ -1,6 +1,7 @@
 use std::io::Write;
 
 use super::ResolvedColor;
+use super::bands::render_cognitive_bands;
 use super::format::flush_aligned_table;
 use super::format::new_buffer;
 use super::format::write_avg;
@@ -23,12 +24,13 @@ pub(super) fn render_overview<W: Write>(
     render_overview_counts(report, color, writer)?;
     render_language_breakdown(report, color, writer)?;
     render_complexity_table(report, color, writer)?;
+    render_cognitive_bands(report, color, writer)?;
 
     writeln!(writer).map_err(Error::Write)?;
     let mut hint = new_buffer(color);
     write_dim(
         &mut hint,
-        "More detail: --dirs, --files, --functions, --metric <METRIC>, --duplicates [PATHS...], --json, or bp diff [REF]\n",
+        "More detail: --by dir, --by file, --by function, bp duplicates, or bp hotspots\n",
     )?;
     writer.write_all(hint.as_slice()).map_err(Error::Write)
 }

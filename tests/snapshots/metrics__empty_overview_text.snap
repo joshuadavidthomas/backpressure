@@ -16,4 +16,12 @@ Complexity
   npath       -      -    -    -    0    -
   exits       0      0.0  -    -    0    -
 
-More detail: --dirs, --files, --functions, --metric <METRIC>, --duplicates [PATHS...], --json, or bp diff [REF]
+Functions by cognitive complexity
+  cognitive  functions  % of functions  total  % of total
+  0          0          0.0%            0      0.0%
+  1-5        0          0.0%            0      0.0%
+  6-15       0          0.0%            0      0.0%
+  16-30      0          0.0%            0      0.0%
+  31+        0          0.0%            0      0.0%
+
+More detail: --by dir, --by file, --by function, bp duplicates, or bp hotspots

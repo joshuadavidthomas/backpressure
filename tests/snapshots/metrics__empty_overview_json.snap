@@ -66,5 +66,42 @@ expression: "render_to_string(&empty, ViewMode::Overview, OutputFormat::Json)"
       "worst_file": null,
       "worst_line": null
     }
-  }
+  },
+  "cognitive_bands": [
+    {
+      "range": "0",
+      "functions": 0,
+      "functions_pct": 0.0,
+      "cognitive": 0,
+      "cognitive_pct": 0.0
+    },
+    {
+      "range": "1-5",
+      "functions": 0,
+      "functions_pct": 0.0,
+      "cognitive": 0,
+      "cognitive_pct": 0.0
+    },
+    {
+      "range": "6-15",
+      "functions": 0,
+      "functions_pct": 0.0,
+      "cognitive": 0,
+      "cognitive_pct": 0.0
+    },
+    {
+      "range": "16-30",
+      "functions": 0,
+      "functions_pct": 0.0,
+      "cognitive": 0,
+      "cognitive_pct": 0.0
+    },
+    {
+      "range": "31+",
+      "functions": 0,
+      "functions_pct": 0.0,
+      "cognitive": 0,
+      "cognitive_pct": 0.0
+    }
+  ]
 }
