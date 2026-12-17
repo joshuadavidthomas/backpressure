@@ -8,17 +8,10 @@
 import { resolve } from "node:path";
 import { z } from "npm:zod@4.6.7";
 
-/** The `schema_version` this extension reads from each command's JSON. */
-const SCHEMA_VERSIONS = {
-  report: 2,
-  duplicates: 1,
-  diff: 1,
-  hotspots: 1,
-  explain: 1,
-} as const;
+const json = z.json();
 
-/** A `bp` command with JSON output. */
-export type JsonCommand = keyof typeof SCHEMA_VERSIONS;
+/** Any JSON object. */
+export type JsonRecord = Record<string, z.infer<typeof json>>;
 
 /** A recognized language whose files bp skipped because its pack is missing. */
 export const MissingPackSchema = z.object({
@@ -29,6 +22,58 @@ export const MissingPackSchema = z.object({
 
 /** A language bp skipped for want of its pack. */
 export type MissingPack = z.infer<typeof MissingPackSchema>;
+
+/** A `bp` command with JSON output. */
+export interface JsonCommand<T extends JsonRecord> {
+  name: string;
+  /** The `schema_version` this extension reads. */
+  schemaVersion: number;
+  /** The fields this extension acts on. Every other key passes through. */
+  output: z.ZodType<T>;
+}
+
+const uninstalled_packs = z.array(MissingPackSchema).default([]);
+
+/** Runs `bp report`. */
+export const reportCommand = {
+  name: "report",
+  schemaVersion: 2,
+  output: z.object({
+    overview: z.object({ files: z.number() }).catchall(json),
+    uninstalled_packs,
+  }).catchall(json),
+};
+
+/** Runs `bp duplicates`. */
+export const duplicatesCommand = {
+  name: "duplicates",
+  schemaVersion: 1,
+  output: z.object({ files: z.number(), uninstalled_packs }).catchall(json),
+};
+
+/** Runs `bp hotspots`. */
+export const hotspotsCommand = {
+  name: "hotspots",
+  schemaVersion: 1,
+  output: z.object({ files: z.number(), uninstalled_packs }).catchall(json),
+};
+
+/** Runs `bp diff`. */
+export const diffCommand = {
+  name: "diff",
+  schemaVersion: 1,
+  output: z.object({
+    summary: z.object({ files_changed: z.number() }).catchall(json),
+    uninstalled_packs,
+  }).catchall(json),
+};
+
+/** Runs `bp explain`. */
+export const explainCommand = {
+  name: "explain",
+  schemaVersion: 1,
+  output: z.object({}).catchall(json),
+};
 
 /** Where and how to run `bp`. */
 export interface Bp {
@@ -125,45 +170,40 @@ export async function bpVersion(bp: Bp): Promise<string> {
 }
 
 /** Run a `bp` command with `--json` and return its output, minus `schema_version`. */
-export async function runBpJson(
+export async function runBpJson<T extends JsonRecord>(
   bp: Bp,
-  command: JsonCommand,
+  command: JsonCommand<T>,
   args: string[],
-): Promise<Record<string, unknown>> {
-  const stdout = await runBp(bp, [command, "--json", ...args]);
-  const { schema_version: actual, ...result } = JSON.parse(stdout);
-  const expected = SCHEMA_VERSIONS[command];
+): Promise<T> {
+  const stdout = await runBp(bp, [command.name, "--json", ...args]);
+  const { schema_version: actual, ...result } = z
+    .object({ schema_version: z.number() })
+    .catchall(json)
+    .parse(JSON.parse(stdout));
+  const expected = command.schemaVersion;
   if (actual !== expected) {
     const fix = actual > expected
       ? "Update this extension: `swamp extension pull @josh/backpressure`."
       : "Update bp: `bp self update`.";
     throw new Error(
-      `bp ${command} wrote JSON schema ${actual}, but this extension reads schema ${expected}. ${fix}`,
+      `bp ${command.name} wrote JSON schema ${actual}, but this extension reads schema ${expected}. ${fix}`,
     );
   }
-  return result;
+  return command.output.parse(result);
 }
 
 /**
- * The languages bp skipped, from any command's JSON.
- *
- * Throws when it skipped all of the `files`: bp exits 0 with all-zero results
- * then, which would be stored as a clean run.
+ * Throws when bp skipped every file for want of a language pack: it exits 0
+ * with all-zero results then, which would be stored as a clean run.
  */
-export function missingPacks(
-  files: unknown,
-  uninstalled: unknown,
-): MissingPack[] {
-  const missing = z.array(MissingPackSchema).default([]).parse(uninstalled);
-  if (files === 0 && missing.length > 0) {
-    throw new Error(
-      `bp has no language packs for the files here, so nothing was analyzed. ` +
-        `Run the install_packs method with packs ${
-          JSON.stringify(missing.map((each) => each.pack))
-        }.`,
-    );
-  }
-  return missing;
+export function requireAnalyzed(files: number, missing: MissingPack[]): void {
+  if (files > 0 || missing.length === 0) return;
+  throw new Error(
+    `bp has no language packs for the files here, so nothing was analyzed. ` +
+      `Run the install_packs method with packs ${
+        JSON.stringify(missing.map((each) => each.pack))
+      }.`,
+  );
 }
 
 /** The checked-out commit and whether the tree has changes, or nulls outside git. */

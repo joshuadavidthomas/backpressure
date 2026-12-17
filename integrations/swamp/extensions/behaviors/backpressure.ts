@@ -11,11 +11,17 @@ import { z } from "npm:zod@4.6.7";
 import {
   type Bp,
   bpVersion,
+  diffCommand,
+  duplicatesCommand,
+  explainCommand,
   gitState,
+  hotspotsCommand,
   type JsonCommand,
+  type JsonRecord,
   type MissingPack,
-  missingPacks,
   MissingPackSchema,
+  reportCommand,
+  requireAnalyzed,
   resolveRepoDir,
   runBp,
   runBpJson,
@@ -324,15 +330,15 @@ const PacksSchema = z.object({
 interface Context {
   signal?: AbortSignal;
   repoDir: string;
-  globalArgs: Record<string, unknown>;
+  globalArgs: z.input<typeof GlobalArgsSchema>;
   logger: {
-    info(message: string, properties?: Record<string, unknown>): void;
-    warning(message: string, properties?: Record<string, unknown>): void;
+    info(message: string, properties?: Record<string, string>): void;
+    warning(message: string, properties?: Record<string, string>): void;
   };
   writeResource(
     specName: string,
     name: string,
-    data: Record<string, unknown>,
+    data: JsonRecord,
   ): Promise<{ name: string }>;
 }
 
@@ -362,17 +368,17 @@ export function recordName(
   return slug === "" ? spec : `${spec}-${slug}`;
 }
 
-async function analyze(
+async function analyze<T extends JsonRecord>(
   bp: Bp,
-  command: JsonCommand,
+  command: JsonCommand<T>,
   args: string[],
-): Promise<Record<string, unknown>> {
+) {
   const ran_at = new Date().toISOString();
   return {
     ran_at,
     bp_version: await bpVersion(bp),
     ...await gitState(bp),
-    args: [command, ...args],
+    args: [command.name, ...args],
     ...await runBpJson(bp, command, args),
   };
 }
@@ -443,22 +449,25 @@ export const behavior = {
         // bp refuses --top where there are no rows to limit, so only a given one goes there.
         const ranked = args.by !== undefined && args.by !== "range";
         const top = args.top ?? (ranked ? 20 : undefined);
-        const { uninstalled_packs, ...result } = await analyze(bp, "report", [
-          ...(args.by ? ["--by", args.by] : []),
-          ...(top ? ["--top", String(top)] : []),
-          "--",
-          ...args.paths,
-        ]);
-        const { files } = ReportSchema.shape.overview.parse(result.overview);
-        const missing = missingPacks(files, uninstalled_packs);
-        warnMissing(context, missing);
+        const { uninstalled_packs, ...result } = await analyze(
+          bp,
+          reportCommand,
+          [
+            ...(args.by ? ["--by", args.by] : []),
+            ...(top ? ["--top", String(top)] : []),
+            "--",
+            ...args.paths,
+          ],
+        );
+        requireAnalyzed(result.overview.files, uninstalled_packs);
+        warnMissing(context, uninstalled_packs);
         const handle = await context.writeResource(
           "report",
           recordName("report", args.name, [
             args.by ?? "overview",
             ...args.paths,
           ]),
-          { ...result, missing_packs: missing },
+          { ...result, missing_packs: uninstalled_packs },
         );
         context.logger.info("Stored {name}", { name: handle.name });
         return { dataHandles: [handle] };
@@ -478,7 +487,7 @@ export const behavior = {
         });
         const { uninstalled_packs, ...result } = await analyze(
           bp,
-          "duplicates",
+          duplicatesCommand,
           [
             "--by",
             args.by,
@@ -489,8 +498,8 @@ export const behavior = {
             ...args.paths,
           ],
         );
-        const missing = missingPacks(result.files, uninstalled_packs);
-        warnMissing(context, missing);
+        requireAnalyzed(result.files, uninstalled_packs);
+        warnMissing(context, uninstalled_packs);
         const handle = await context.writeResource(
           "duplicates",
           recordName("duplicates", args.name, [
@@ -498,7 +507,7 @@ export const behavior = {
             ...(args.normalized ? ["normalized"] : []),
             ...args.paths,
           ]),
-          { ...result, missing_packs: missing },
+          { ...result, missing_packs: uninstalled_packs },
         );
         context.logger.info("Stored {name}", { name: handle.name });
         return { dataHandles: [handle] };
@@ -518,27 +527,29 @@ export const behavior = {
           ref: args.ref,
           repo: bp.cwd,
         });
-        const { uninstalled_packs, ...result } = await analyze(bp, "diff", [
-          ...(args.normalized ? ["--normalized"] : []),
-          ...(args.top ? ["--top", String(args.top)] : []),
-          args.ref,
-          "--",
-          ...args.paths,
-        ]);
-        const missing = missingPacks(undefined, uninstalled_packs);
-        const summary = DiffSchema.shape.summary.parse(result.summary);
-        if (missing.length > 0 && summary.files_changed === 0) {
+        const { uninstalled_packs, ...result } = await analyze(
+          bp,
+          diffCommand,
+          [
+            ...(args.normalized ? ["--normalized"] : []),
+            ...(args.top ? ["--top", String(args.top)] : []),
+            args.ref,
+            "--",
+            ...args.paths,
+          ],
+        );
+        if (
+          result.summary.files_changed === 0 && uninstalled_packs.length > 0
+        ) {
           // A change to one unsupported language is worth a warning. Having no
           // pack for anything in the repository is a setup error, so this throws.
-          const { overview, uninstalled_packs } = await runBpJson(
-            bp,
-            "report",
-            [],
+          const repository = await runBpJson(bp, reportCommand, []);
+          requireAnalyzed(
+            repository.overview.files,
+            repository.uninstalled_packs,
           );
-          const { files } = ReportSchema.shape.overview.parse(overview);
-          missingPacks(files, uninstalled_packs);
         }
-        warnMissing(context, missing);
+        warnMissing(context, uninstalled_packs);
         const handle = await context.writeResource(
           "diff",
           recordName("diff", args.name, [
@@ -546,7 +557,7 @@ export const behavior = {
             ...(args.normalized ? ["normalized"] : []),
             ...args.paths,
           ]),
-          { ...result, missing_packs: missing },
+          { ...result, missing_packs: uninstalled_packs },
         );
         context.logger.info("Stored {name}", { name: handle.name });
         return { dataHandles: [handle] };
@@ -565,7 +576,7 @@ export const behavior = {
         context.logger.info("Running bp hotspots in {repo}", { repo: bp.cwd });
         const { uninstalled_packs, ...result } = await analyze(
           bp,
-          "hotspots",
+          hotspotsCommand,
           [
             `--since=${args.since}`,
             "--top",
@@ -574,12 +585,12 @@ export const behavior = {
             ...args.paths,
           ],
         );
-        const missing = missingPacks(result.files, uninstalled_packs);
-        warnMissing(context, missing);
+        requireAnalyzed(result.files, uninstalled_packs);
+        warnMissing(context, uninstalled_packs);
         const handle = await context.writeResource(
           "hotspots",
           recordName("hotspots", args.name, [args.since, ...args.paths]),
-          { ...result, missing_packs: missing },
+          { ...result, missing_packs: uninstalled_packs },
         );
         context.logger.info("Stored {name}", { name: handle.name });
         return { dataHandles: [handle] };
@@ -598,7 +609,7 @@ export const behavior = {
         context.logger.info("Running bp explain {target}", {
           target: args.target,
         });
-        const result = await analyze(bp, "explain", [
+        const result = await analyze(bp, explainCommand, [
           ...(args.top ? ["--top", String(args.top)] : []),
           args.target,
         ]);
