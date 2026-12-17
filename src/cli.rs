@@ -94,7 +94,7 @@ pub struct Cli {
 /// A `bp` command and its arguments.
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Where is the complexity? Totals and spread for the codebase, or its worst directories, files, or functions with `--by`.
+    /// Where is the complexity? Totals for the codebase, or its worst directories, files, or functions with `--by`.
     #[command(after_long_help = report::AFTER_LONG_HELP)]
     Report(ReportArgs),
     /// What code is repeated? Each duplicated block and every place it occurs, or the files with the most of it with `--by file`.

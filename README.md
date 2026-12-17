@@ -14,7 +14,7 @@ Tests and type checkers tell a coding agent whether its code works, so it keeps 
 
 ## What you get
 
-- **A map of where complexity lives.** `bp report` scores every function on cognitive complexity, cyclomatic complexity, nesting depth, NPath complexity, and exit count, shows whether complexity is spread out or concentrated in a few functions, and lists the worst functions by `file:line`, or the worst directories or files.
+- **A map of where complexity lives.** `bp report` scores every function on cognitive complexity, cyclomatic complexity, nesting depth, NPath complexity, and exit count, and lists the worst functions by `file:line`, or the worst directories or files.
 - **Why a function scores high.** `bp explain` attributes a function's score to the lines that drive it, so you know which branch or loop to untangle first.
 - **Feedback on every edit.** `bp diff` shows which functions became more complex in your uncommitted work, a commit range, or everything a branch changed since it left `main`, so an agent catches a tangled change before you have to.
 - **Complexity that keeps changing.** `bp hotspots` weights each file's complexity by how often git history shows it changing, so attention goes to tangled code that people keep touching.
@@ -83,14 +83,6 @@ Complexity
   nesting     -      1.0  1    3    7           search   typescript/hono/trie-router-node.ts:84
   npath       -      -    2    36   66,060,288  execute  go/cobra/command.go:905
   exits       746    1.6  1    4    16          execute  go/cobra/command.go:905
-
-Functions by cognitive complexity
-  cognitive  functions  % of functions  total  % of total
-  0          198        42.3%           0      0.0%
-  1-5        198        42.3%           447    28.1%
-  6-15       55         11.8%           515    32.3%
-  16-30      9          1.9%            214    13.4%
-  31+        8          1.7%            416    26.1%
 
 More detail: --by dir, --by file, --by function, bp duplicates, or bp hotspots
 ```

@@ -2,7 +2,6 @@
 //! each submodule renders one output (a `bp report` view, duplicates, a diff, hotspots, an
 //! explanation, pack lists), with `format` and `rows` shared by all of them.
 
-mod bands;
 mod diff;
 mod dirs;
 mod duplicates;

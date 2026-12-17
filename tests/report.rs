@@ -479,45 +479,6 @@ fn dirs_view_groups_by_depth_and_computes_per_dir_duplication() {
 }
 
 #[test]
-fn overview_shows_how_complexity_is_spread_across_functions() {
-    // Cognitive complexity 0 to 24, one function each: 300 in all.
-    let source: String = (0..25)
-        .map(|idx| make_rust_fn(&format!("fn_{idx:02}"), idx))
-        .collect();
-    let report = RepoReport::from_files(vec![analyze("src/many.rs", "rust", &source)]);
-
-    let options =
-        |format| RenderOptions::new(ViewMode::Overview, format, MetricKind::Cognitive, None);
-    let text = render_str(&report, options(OutputFormat::Text));
-    assert!(
-        text.contains(
-            "\
-Functions by cognitive complexity
-  cognitive  functions  % of functions  total  % of total
-  0          1          4.0%            0      0.0%
-  1-5        5          20.0%           15     5.0%
-  6-15       10         40.0%           105    35.0%
-  16-30      9          36.0%           180    60.0%
-  31+        0          0.0%            0      0.0%
-"
-        ),
-        "{text}"
-    );
-
-    let json = render_json(&report, options(OutputFormat::Json));
-    assert_eq!(
-        json["cognitive_bands"][3],
-        serde_json::json!({
-            "range": "16-30",
-            "functions": 9,
-            "functions_pct": 36.0,
-            "cognitive": 180,
-            "cognitive_pct": 60.0,
-        })
-    );
-}
-
-#[test]
 fn threshold_filters_apply_to_functions_and_files_views() {
     let small_file = analyze(
         "src/small.rs",

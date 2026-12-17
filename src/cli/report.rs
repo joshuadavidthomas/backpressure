@@ -26,12 +26,12 @@ use crate::walk::analyze_paths;
 
 pub(super) const AFTER_LONG_HELP: &str = "\
 Output:
-  Without --by, totals: file, function, and line counts per language, with each language's average and maximum cognitive complexity and duplication share; then for each metric its total, average, median (p50), 95th percentile (p95), maximum, and worst function. Nesting has no total and NPath has neither total nor average, shown as `-`: a sum of depths means nothing, and NPath values span so many orders of magnitude that the largest one decides both. Last, how many functions fall in each band of cognitive complexity (0, 1-5, 6-15, 16-30, 31+), and how much of the total each band holds: whether complexity is spread out or concentrated in a few functions.
+  Without --by, totals: file, function, and line counts per language, with each language's average and maximum cognitive complexity and duplication share; then for each metric its total, average, median (p50), 95th percentile (p95), maximum, and worst function. Nesting has no total and NPath has neither total nor average, shown as `-`: a sum of depths means nothing, and NPath values span so many orders of magnitude that the largest one decides both.
   --by dir       Total and maximum cognitive and cyclomatic complexity, maximum nesting, duplicated lines and their share, and file, function, and line counts. Files are grouped by their first --depth path components; top-level files are under `.`.
   --by file      The highest value of each metric among the file's functions, plus function and line counts. --sort lines ranks by the file's own length.
   --by function  Every metric and the function's `file:line`, ready for `bp explain`.
   When rows are left out, a last line says how many there are. --json has every row unless --top is given.
-  --json always includes the totals in `overview`, `complexity`, and `cognitive_bands`, plus the rows of --by in `dirs`, `files`, or `functions`.
+  --json always includes the totals in `overview` and `complexity`, plus the rows of --by in `dirs`, `files`, or `functions`.
 
 Missing language packs:
   Files whose official language pack is not installed cannot be analyzed. The output counts them per language and gives the `bp lang add` command to run: in place of the report when no file could be analyzed, otherwise in a `Skipped` line after it. --json lists them in `uninstalled_packs`, left out when empty. None are counted when --lang is given. The exit status stays 0.

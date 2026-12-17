@@ -4,8 +4,6 @@ use serde::Serialize;
 
 use super::RenderOptions;
 use super::ViewMode;
-use super::bands::CognitiveBand;
-use super::bands::build_cognitive_bands;
 use super::dirs::DirRow;
 use super::dirs::build_dir_rows;
 use super::duplicates::DuplicationTotals;
@@ -24,7 +22,6 @@ struct JsonEnvelope<'a> {
     schema_version: u32,
     overview: JsonOverview<'a>,
     complexity: JsonComplexity<'a>,
-    cognitive_bands: Vec<CognitiveBand>,
     #[serde(skip_serializing_if = "Option::is_none")]
     files: Option<Vec<FileRow<'a>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -82,7 +79,6 @@ pub(super) fn render_json<W: Write>(
             npath: report.npath(),
             exits: report.exits(),
         },
-        cognitive_bands: build_cognitive_bands(report),
         files,
         functions,
         dirs,
