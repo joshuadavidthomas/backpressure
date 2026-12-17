@@ -11,6 +11,7 @@ import { z } from "npm:zod@4.6.7";
 /** The `schema_version` this extension reads from each command's JSON. */
 const SCHEMA_VERSIONS = {
   report: 2,
+  duplicates: 1,
   diff: 1,
   hotspots: 1,
   explain: 1,
@@ -104,10 +105,23 @@ export async function runBp(bp: Bp, args: string[]): Promise<string> {
   return result.stdout;
 }
 
-/** The version `bp` reports, such as `0.1.0`. */
+/**
+ * The version `bp` reports, such as `0.2.0`.
+ *
+ * Throws for 0.1.0 and its release candidates, which don't have `--by` or
+ * `bp duplicates`, and whose `diff` and `hotspots` don't say when packs are
+ * missing. Their `schema_version`s are the same, so those don't tell. A build
+ * from a later commit says `0.1.0 (packs from COMMIT)` and is fine.
+ */
 export async function bpVersion(bp: Bp): Promise<string> {
   const stdout = await runBp(bp, ["--version"]);
-  return stdout.trim().replace(/^bp /, "");
+  const version = stdout.trim().replace(/^bp /, "");
+  if (/^0\.1\.0(-rc\d+)?$/.test(version)) {
+    throw new Error(
+      `bp ${version} is too old for this extension. Update it: \`bp self update\`.`,
+    );
+  }
+  return version;
 }
 
 /** Run a `bp` command with `--json` and return its output, minus `schema_version`. */
@@ -131,24 +145,25 @@ export async function runBpJson(
 }
 
 /**
- * The languages bp skipped, from `bp report --json` output.
+ * The languages bp skipped, from any command's JSON.
  *
- * Throws when it skipped everything: bp exits 0 with all-zero results then,
- * which would be stored as a clean run.
+ * Throws when it skipped all of the `files`: bp exits 0 with all-zero results
+ * then, which would be stored as a clean run.
  */
-export function missingPacks(report: Record<string, unknown>): MissingPack[] {
-  const { overview, uninstalled_packs } = z.object({
-    overview: z.object({ files: z.number() }),
-    uninstalled_packs: z.array(MissingPackSchema).default([]),
-  }).parse(report);
-  if (overview.files === 0 && uninstalled_packs.length > 0) {
-    const packs = uninstalled_packs.map((missing) => missing.pack);
+export function missingPacks(
+  files: unknown,
+  uninstalled: unknown,
+): MissingPack[] {
+  const missing = z.array(MissingPackSchema).default([]).parse(uninstalled);
+  if (files === 0 && missing.length > 0) {
     throw new Error(
       `bp has no language packs for the files here, so nothing was analyzed. ` +
-        `Run the install_packs method with packs ${JSON.stringify(packs)}.`,
+        `Run the install_packs method with packs ${
+          JSON.stringify(missing.map((each) => each.pack))
+        }.`,
     );
   }
-  return uninstalled_packs;
+  return missing;
 }
 
 /** The checked-out commit and whether the tree has changes, or nulls outside git. */

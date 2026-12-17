@@ -21,6 +21,20 @@ const NESTED = `fn pick(a: bool, b: bool) -> u8 {
 }
 `;
 
+/** Long enough for bp to count a second copy as a duplicate. */
+const LONG = `fn total(items: &[u32], limit: u32) -> u32 {
+    let mut sum = 0;
+    for item in items {
+        if *item > limit {
+            sum += item * 2;
+        } else {
+            sum += item + 1;
+        }
+    }
+    sum
+}
+`;
+
 async function git(cwd: string, ...args: string[]): Promise<void> {
   const { success, stderr } = await new Deno.Command("git", {
     args: [
@@ -78,28 +92,63 @@ Deno.test("report stores the overview, with the run it came from", async () => {
   const { name, data } = written(test, "report");
   assertEquals(name, "report-overview");
   assertEquals(data.overview.functions, 1);
+  assertEquals(data.complexity.lines.max, "3");
   assertEquals(data.functions, undefined);
   assertEquals(data.commit.length, 40);
   assertEquals(data.dirty, false);
   assertEquals(data.missing_packs, []);
 });
 
-for (const view of ["functions", "files", "dirs", "duplicates"] as const) {
-  Deno.test(`report stores the ${view} view`, async () => {
+for (
+  const [by, key] of [
+    ["dir", "dirs"],
+    ["file", "files"],
+    ["function", "functions"],
+  ] as const
+) {
+  Deno.test(`report stores rows by ${by}`, async () => {
     const test = setup(await repository({ "lib.rs": SIMPLE }));
-    await behavior.methods.report.execute({ view }, test.context);
+    await behavior.methods.report.execute({ by }, test.context);
     const { name, data } = written(test, "report");
-    assertEquals(name, `report-${view}`);
-    assert(Array.isArray(data[view]));
+    assertEquals(name, `report-${by}`);
+    assertEquals(data[key].length, 1);
   });
 }
+
+Deno.test("report counts the functions in each range", async () => {
+  const test = setup(await repository({ "lib.rs": SIMPLE }));
+  await behavior.methods.report.execute({ by: "range" }, test.context);
+  const { name, data } = written(test, "report");
+  assertEquals(name, "report-range");
+  assertEquals(data.ranges.cognitive[1].functions, 1);
+  assertEquals(data.ranges.cognitive.at(-1).max, null);
+});
+
+Deno.test("duplicates stores repeated blocks, or the files they are in", async () => {
+  const dir = await repository({ "a.rs": LONG, "b.rs": LONG });
+  const blocks = setup(dir);
+  await behavior.methods.duplicates.execute({}, blocks.context);
+  const clusters = written(blocks, "duplicates");
+  assertEquals(clusters.name, "duplicates-cluster");
+  assertEquals(clusters.data.files, 2);
+  assertEquals(clusters.data.duplicates[0].occurrences.length, 2);
+
+  const files = setup(dir);
+  await behavior.methods.duplicates.execute(
+    { by: "file", normalized: true, top: 1 },
+    files.context,
+  );
+  const rows = written(files, "duplicates");
+  assertEquals(rows.name, "duplicates-file-normalized");
+  assertEquals(rows.data.duplicate_files.length, 1);
+});
 
 Deno.test("report keeps at most `top` rows", async () => {
   const test = setup(
     await repository({ "lib.rs": SIMPLE + SIMPLE.replace("pick", "other") }),
   );
   await behavior.methods.report.execute(
-    { view: "functions", top: 1 },
+    { by: "function", top: 1 },
     test.context,
   );
   const { data } = written(test, "report");
@@ -217,6 +266,27 @@ Deno.test({
   },
 });
 
+Deno.test({
+  name: "a bp from before `--by` is refused, but not a later build",
+  ignore: Deno.build.os === "windows",
+  fn: async () => {
+    const dir = await repository({ "lib.rs": SIMPLE });
+    for (const version of ["0.1.0", "0.1.0-rc2"]) {
+      const test = setup(dir, await fakeBp(`echo 'bp ${version}'`));
+      await assertRejects(
+        () => behavior.methods.diff.execute({}, test.context),
+        Error,
+        `bp ${version} is too old`,
+      );
+    }
+    const later = setup(dir, await fakeBp("echo 'bp 0.1.0 (packs from abc)'"));
+    await assertRejects(
+      () => behavior.methods.diff.execute({}, later.context),
+      SyntaxError,
+    );
+  },
+});
+
 /** Runs `fn` with a `bp` that has no language packs installed. */
 async function withoutPacks(fn: () => Promise<void>): Promise<void> {
   const before = Deno.env.get("BP_LANGS_DIR");
@@ -229,9 +299,13 @@ async function withoutPacks(fn: () => Promise<void>): Promise<void> {
   }
 }
 
-for (const method of ["report", "diff", "hotspots"] as const) {
+const METHODS = ["report", "duplicates", "diff", "hotspots"] as const;
+
+for (const method of METHODS) {
   Deno.test(`${method} fails when no pack can read the repository`, async () => {
-    const test = setup(await repository({ "lib.rs": SIMPLE }));
+    const dir = await repository({ "lib.rs": SIMPLE });
+    await Deno.writeTextFile(`${dir}/lib.rs`, NESTED);
+    const test = setup(dir);
     await withoutPacks(async () => {
       await assertRejects(
         () => behavior.methods[method].execute({}, test.context),
@@ -243,7 +317,7 @@ for (const method of ["report", "diff", "hotspots"] as const) {
   });
 }
 
-for (const method of ["report", "diff", "hotspots"] as const) {
+for (const method of METHODS) {
   Deno.test(`${method} records languages skipped for want of a pack`, async () => {
     const dir = await repository({ "lib.rs": SIMPLE, "main.zig": "" });
     await Deno.writeTextFile(`${dir}/main.zig`, "const a = 1;\n");
@@ -258,6 +332,14 @@ for (const method of ["report", "diff", "hotspots"] as const) {
     assertEquals(test.getLogsByLevel("warning").length, 1);
   });
 }
+
+Deno.test("a diff names only the languages that changed", async () => {
+  const dir = await repository({ "lib.rs": SIMPLE, "main.zig": "" });
+  await Deno.writeTextFile(`${dir}/lib.rs`, NESTED);
+  const test = setup(dir);
+  await behavior.methods.diff.execute({}, test.context);
+  assertEquals(written(test, "diff").data.missing_packs, []);
+});
 
 Deno.test("record names are valid directory names under their spec", () => {
   assertEquals(

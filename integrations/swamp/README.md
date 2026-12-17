@@ -13,7 +13,7 @@ swamp extension pull @josh/backpressure
 The extension needs:
 
 - **Swamp** 20261026.182207.0 or newer. Older releases load only models, not behaviors.
-- **`bp`** 0.1.0 or newer on `PATH`. The extension doesn't install it: see [Installation](https://github.com/joshuadavidthomas/backpressure#installation). If it is somewhere else, set the `binary` global argument to its path.
+- **`bp`** newer than 0.1.0 on `PATH`. The extension doesn't install it: see [Installation](https://github.com/joshuadavidthomas/backpressure#installation). If it is somewhere else, set the `binary` global argument to its path.
 - **A language pack** for each language you want analyzed. `install_packs` installs them, which needs `git` and a C compiler.
 
 `bp` and its packs have to be on the machine that runs the method, including a remote Swamp worker.
@@ -86,13 +86,14 @@ Leave out the last step to record the numbers without acting on them. Keep the f
 
 | Method | What it stores | Arguments |
 |---|---|---|
-| `report` | Totals for the repository, plus the rows of one `view` | `view` (`overview`, `functions`, `files`, `dirs`, `duplicates`), `paths`, `top` (default 20) |
+| `report` | Complexity and duplication totals for the repository. With `by`, also the worst directories, files, or functions, or how many functions fall in each range of each metric | `by` (`dir`, `file`, `function`, `range`), `paths`, `top` (default 20) |
+| `duplicates` | Repeated blocks with their locations, or how much of each file is repeated | `by` (`cluster`, `file`; default `cluster`), `paths`, `normalized`, `top` (default 20) |
 | `diff` | Each function a change touched, the net change, and duplicates it added | `ref` (default `HEAD`), `paths`, `normalized`, `top` |
 | `hotspots` | Complex files ranked by how often git history changes them | `since` (default `90d`), `paths`, `top` (default 20) |
 | `explain` | The lines that drive each function's score in a file | `target` (`FILE` or `FILE:LINE`), `top` |
 | `install_packs` | What was installed | `packs` |
 
-A method succeeds whatever the numbers say. It fails when `bp` couldn't measure anything, so a later step never mistakes that for clean code. `bp --help` defines each metric.
+A method succeeds whatever the numbers say. It fails when no installed language pack can read anything in the repository, so a later step never mistakes that for clean code. `bp --help` defines each metric.
 
 Inspect every argument and stored field:
 
@@ -117,9 +118,9 @@ A record has the keys of `bp`'s own JSON output, plus:
 
 - `ran_at`, `bp_version`, and `args`: when and how `bp` ran. A new `bp` version can score the same code differently, so compare `bp_version` before comparing runs.
 - `commit` and `dirty`: the commit that was checked out, and whether the tree had uncommitted changes.
-- `missing_packs`: languages found in the repository but not analyzed. To require full coverage, assert that this is empty.
+- `missing_packs`: languages of files that `bp` had to skip, which for `diff` means changed files. To require full coverage, assert that this is empty.
 
-Swamp keeps the last 100 versions of each `report`, `diff`, and `hotspots` record.
+Swamp keeps the last 100 versions of each `report`, `duplicates`, `diff`, and `hotspots` record.
 
 ## License
 

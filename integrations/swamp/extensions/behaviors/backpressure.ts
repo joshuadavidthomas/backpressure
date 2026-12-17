@@ -37,15 +37,31 @@ const paths = z.array(z.string()).default([]).describe(
   "Files or directories to analyze, relative to repoDir (default: all of it)",
 );
 const top = z.number().int().positive();
+const normalized = z.boolean().default(false).describe(
+  "Also match duplicates that differ only in names or literal values",
+);
 const name = z.string().optional().describe(
   "Name for the stored record, after the method's own prefix. Runs that share a name share a history (default: made from the arguments)",
 );
 
 const ReportArgsSchema = z.object({
   paths,
-  view: z.enum(["overview", "functions", "files", "dirs", "duplicates"])
-    .default("overview").describe("Rows to store beside the overview"),
-  top: top.default(20).describe("Most rows to store for the view"),
+  by: z.enum(["dir", "file", "function", "range"]).optional().describe(
+    "Also store the worst directories, files, or functions, or how many functions fall in each range of each metric",
+  ),
+  top: top.optional().describe(
+    "Most directories, files, or functions to store (default: 20)",
+  ),
+  name,
+});
+
+const DuplicatesArgsSchema = z.object({
+  by: z.enum(["cluster", "file"]).default("cluster").describe(
+    "Store each repeated block with its locations, or how much of each file is repeated",
+  ),
+  paths,
+  normalized,
+  top: top.default(20).describe("Most blocks or files to store"),
   name,
 });
 
@@ -54,9 +70,7 @@ const DiffArgsSchema = z.object({
     "REF (working tree against REF), BASE..HEAD, or BASE...HEAD",
   ),
   paths,
-  normalized: z.boolean().default(false).describe(
-    "Also match duplicates that differ only in names or literal values",
-  ),
+  normalized,
   top: top.optional().describe(
     "Most functions and duplicates to store (default: all)",
   ),
@@ -94,7 +108,7 @@ const runFields = {
 };
 
 const missing_packs = z.array(MissingPackSchema).describe(
-  "Languages found in the repository but not analyzed",
+  "Languages of files that bp had to skip",
 );
 
 const metricFields = {
@@ -128,6 +142,12 @@ const DuplicateSchema = z.object({
   })),
 });
 
+const duplication = z.object({
+  clusters: z.number(),
+  duplicated_lines: z.number(),
+  duplication_pct: z.number(),
+});
+
 const MetricSummarySchema = z.object({
   total: z.number().nullish(),
   avg: z.number().nullish(),
@@ -139,6 +159,13 @@ const MetricSummarySchema = z.object({
   worst_line: z.number().nullish(),
 });
 
+const RangesSchema = z.array(z.object({
+  min: z.number(),
+  max: z.number().nullable().describe("Null for the last, open-ended range"),
+  functions: z.number(),
+  functions_pct: z.number(),
+}));
+
 const ReportSchema = z.object({
   ...runFields,
   missing_packs,
@@ -146,11 +173,7 @@ const ReportSchema = z.object({
     functions: z.number(),
     files: z.number(),
     lines: z.number(),
-    duplication: z.object({
-      clusters: z.number(),
-      duplicated_lines: z.number(),
-      duplication_pct: z.number(),
-    }),
+    duplication,
     languages: z.array(z.object({
       language: z.string(),
       files: z.number(),
@@ -167,6 +190,7 @@ const ReportSchema = z.object({
     nesting: MetricSummarySchema,
     npath: MetricSummarySchema,
     exits: MetricSummarySchema,
+    lines: MetricSummarySchema,
   }),
   functions: z.array(FunctionSchema).optional(),
   files: z.array(z.object({
@@ -192,7 +216,29 @@ const ReportSchema = z.object({
     duplicated_lines: z.number(),
     duplication_pct: z.number(),
   })).optional(),
+  ranges: z.object({
+    cognitive: RangesSchema,
+    cyclomatic: RangesSchema,
+    nesting: RangesSchema,
+    npath: RangesSchema,
+    exits: RangesSchema,
+    lines: RangesSchema,
+  }).optional(),
+});
+
+const DuplicatesSchema = z.object({
+  ...runFields,
+  missing_packs,
+  files: z.number().describe("Files analyzed, not files stored"),
+  duplication,
   duplicates: z.array(DuplicateSchema).optional(),
+  duplicate_files: z.array(z.object({
+    path: z.string(),
+    duplicated_lines: z.number(),
+    lines: z.number(),
+    duplication_pct: z.number(),
+    clusters: z.number(),
+  })).optional(),
 });
 
 const SnapshotSchema = z.object({ line: z.number(), ...metricFields });
@@ -339,17 +385,6 @@ function warnMissing(context: Context, missing: MissingPack[]): void {
   );
 }
 
-/**
- * Asks `bp report` which packs are missing, because `bp diff` and `bp hotspots`
- * don't say in 0.1.0. Later versions do, in an `uninstalled_packs` key that
- * callers leave out of the record.
- */
-async function checkPacks(context: Context, bp: Bp): Promise<MissingPack[]> {
-  const missing = missingPacks(await runBpJson(bp, "report", []));
-  warnMissing(context, missing);
-  return missing;
-}
-
 /** Runs `bp` and stores its results as versioned data. */
 export const behavior = {
   type: "@josh/backpressure",
@@ -359,6 +394,12 @@ export const behavior = {
     report: {
       description: "Complexity and duplication across the repository",
       schema: ReportSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 100,
+    },
+    duplicates: {
+      description: "Repeated code, by block or by file",
+      schema: DuplicatesSchema,
       lifetime: "infinite" as const,
       garbageCollection: 100,
     },
@@ -390,7 +431,7 @@ export const behavior = {
   methods: {
     report: {
       description:
-        "Measure complexity and duplication across the repository (bp report)",
+        "Measure complexity across the repository, with duplication totals (bp report)",
       arguments: ReportArgsSchema,
       execute: async (
         input: z.input<typeof ReportArgsSchema>,
@@ -399,19 +440,64 @@ export const behavior = {
         const args = ReportArgsSchema.parse(input);
         const bp = await connect(context);
         context.logger.info("Running bp report in {repo}", { repo: bp.cwd });
-        const flags = args.view === "overview"
-          ? []
-          : [`--${args.view}`, "--top", String(args.top)];
+        // bp refuses --top where there are no rows to limit, so only a given one goes there.
+        const ranked = args.by !== undefined && args.by !== "range";
+        const top = args.top ?? (ranked ? 20 : undefined);
         const { uninstalled_packs, ...result } = await analyze(bp, "report", [
-          ...flags,
+          ...(args.by ? ["--by", args.by] : []),
+          ...(top ? ["--top", String(top)] : []),
           "--",
           ...args.paths,
         ]);
-        const missing = missingPacks({ ...result, uninstalled_packs });
+        const { files } = ReportSchema.shape.overview.parse(result.overview);
+        const missing = missingPacks(files, uninstalled_packs);
         warnMissing(context, missing);
         const handle = await context.writeResource(
           "report",
-          recordName("report", args.name, [args.view, ...args.paths]),
+          recordName("report", args.name, [
+            args.by ?? "overview",
+            ...args.paths,
+          ]),
+          { ...result, missing_packs: missing },
+        );
+        context.logger.info("Stored {name}", { name: handle.name });
+        return { dataHandles: [handle] };
+      },
+    },
+    duplicates: {
+      description: "Find repeated code across the repository (bp duplicates)",
+      arguments: DuplicatesArgsSchema,
+      execute: async (
+        input: z.input<typeof DuplicatesArgsSchema>,
+        context: Context,
+      ) => {
+        const args = DuplicatesArgsSchema.parse(input);
+        const bp = await connect(context);
+        context.logger.info("Running bp duplicates in {repo}", {
+          repo: bp.cwd,
+        });
+        const { uninstalled_packs, ...result } = await analyze(
+          bp,
+          "duplicates",
+          [
+            "--by",
+            args.by,
+            ...(args.normalized ? ["--normalized"] : []),
+            "--top",
+            String(args.top),
+            "--",
+            ...args.paths,
+          ],
+        );
+        const missing = missingPacks(result.files, uninstalled_packs);
+        warnMissing(context, missing);
+        const handle = await context.writeResource(
+          "duplicates",
+          recordName("duplicates", args.name, [
+            args.by,
+            ...(args.normalized ? ["normalized"] : []),
+            ...args.paths,
+          ]),
           { ...result, missing_packs: missing },
         );
         context.logger.info("Stored {name}", { name: handle.name });
@@ -432,17 +518,34 @@ export const behavior = {
           ref: args.ref,
           repo: bp.cwd,
         });
-        const missing = await checkPacks(context, bp);
-        const { uninstalled_packs: _, ...result } = await analyze(bp, "diff", [
+        const { uninstalled_packs, ...result } = await analyze(bp, "diff", [
           ...(args.normalized ? ["--normalized"] : []),
           ...(args.top ? ["--top", String(args.top)] : []),
           args.ref,
           "--",
           ...args.paths,
         ]);
+        const missing = missingPacks(undefined, uninstalled_packs);
+        const summary = DiffSchema.shape.summary.parse(result.summary);
+        if (missing.length > 0 && summary.files_changed === 0) {
+          // A change to one unsupported language is worth a warning. Having no
+          // pack for anything in the repository is a setup error, so this throws.
+          const { overview, uninstalled_packs } = await runBpJson(
+            bp,
+            "report",
+            [],
+          );
+          const { files } = ReportSchema.shape.overview.parse(overview);
+          missingPacks(files, uninstalled_packs);
+        }
+        warnMissing(context, missing);
         const handle = await context.writeResource(
           "diff",
-          recordName("diff", args.name, [args.ref, ...args.paths]),
+          recordName("diff", args.name, [
+            args.ref,
+            ...(args.normalized ? ["normalized"] : []),
+            ...args.paths,
+          ]),
           { ...result, missing_packs: missing },
         );
         context.logger.info("Stored {name}", { name: handle.name });
@@ -460,8 +563,7 @@ export const behavior = {
         const args = HotspotsArgsSchema.parse(input);
         const bp = await connect(context);
         context.logger.info("Running bp hotspots in {repo}", { repo: bp.cwd });
-        const missing = await checkPacks(context, bp);
-        const { uninstalled_packs: _, ...result } = await analyze(
+        const { uninstalled_packs, ...result } = await analyze(
           bp,
           "hotspots",
           [
@@ -472,6 +574,8 @@ export const behavior = {
             ...args.paths,
           ],
         );
+        const missing = missingPacks(result.files, uninstalled_packs);
+        warnMissing(context, missing);
         const handle = await context.writeResource(
           "hotspots",
           recordName("hotspots", args.name, [args.since, ...args.paths]),

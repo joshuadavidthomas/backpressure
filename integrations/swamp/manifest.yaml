@@ -10,9 +10,9 @@ paths:
 description: |
   Code complexity and duplication as versioned Swamp data, for any language with
   a Tree-sitter grammar. Runs [backpressure](https://github.com/joshuadavidthomas/backpressure)
-  (`bp`) to score a repository, compare a change against a git ref, rank
-  hotspots, or explain one function's score, and keeps every result so later
-  workflow steps can act on it.
+  (`bp`) to score a repository, find repeated code, compare a change against a
+  git ref, rank hotspots, or explain one function's score, and keeps every result
+  so later workflow steps can act on it.
 
   ## Installation
 
@@ -20,7 +20,7 @@ description: |
   swamp extension pull @josh/backpressure
   ```
 
-  `bp` has to be [installed](https://github.com/joshuadavidthomas/backpressure#installation)
+  `bp` newer than 0.1.0 has to be [installed](https://github.com/joshuadavidthomas/backpressure#installation)
   on the machine that runs the methods. The `install_packs` method adds the
   language packs it needs, with `git` and a C compiler.
 
@@ -37,7 +37,8 @@ description: |
 
   | Method | Stores |
   | --- | --- |
-  | `report` | Totals for the repository, and its worst functions, files, or directories, or its duplicates. |
+  | `report` | Complexity and duplication totals, and the worst directories, files, or functions. |
+  | `duplicates` | Repeated blocks with their locations, or how much of each file is repeated. |
   | `diff` | Each function a change touched, the net change, and duplicates it added. |
   | `hotspots` | Complex files ranked by how often git history changes them. |
   | `explain` | The lines that drive each function's score in a file. |
