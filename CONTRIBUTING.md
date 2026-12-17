@@ -66,3 +66,22 @@ Pushing a `vX.Y.Z` or `vX.Y.Z-rcN` tag runs `.github/workflows/release.yml`. It 
 3. Watch the `release` workflow. A failure before the crates.io step changes nothing public: delete the tag (and the draft release, if one was created), fix the problem, and tag again.
 
 `tools/release.sh notes vX.Y.Z` prints the notes a tag will get, so you can check them before tagging.
+
+## Swamp Extension
+
+`integrations/swamp/` is the `@josh/backpressure` extension for [Swamp](https://github.com/swamp-club/swamp), versioned and published separately from `bp`. `just swamp` tests it against this checkout's `bp`.
+
+Its documentation has two parts:
+
+- `description` in `manifest.yaml` is the extension's page in the Swamp registry: what it does, how to install it, and a first example.
+- `integrations/swamp/README.md` ships with the extension and is the full reference.
+
+The Swamp CLI checks the package itself. Run these from `integrations/swamp/`, with `swamp repo init --tool none` once beforehand:
+
+```bash
+swamp extension fmt manifest.yaml --check
+swamp extension quality manifest.yaml
+swamp extension push manifest.yaml --dry-run
+```
+
+To release a change, set the same new version in `manifest.yaml` and `extensions/behaviors/backpressure.ts` (`swamp extension version --manifest manifest.yaml` prints the next one). After it merges, run `swamp extension push manifest.yaml` from `main`. A published version can't be replaced.

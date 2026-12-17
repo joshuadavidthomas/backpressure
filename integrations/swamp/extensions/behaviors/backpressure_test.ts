@@ -243,16 +243,21 @@ for (const method of ["report", "diff", "hotspots"] as const) {
   });
 }
 
-Deno.test("languages skipped for want of a pack are recorded", async () => {
-  const test = setup(await repository({ "lib.rs": SIMPLE, "main.zig": "" }));
-  await behavior.methods.diff.execute({}, test.context);
-  const { data } = written(test, "diff");
-  assertEquals(
-    data.missing_packs.map((each: { pack: string }) => each.pack),
-    ["zig"],
-  );
-  assertEquals(test.getLogsByLevel("warning").length, 1);
-});
+for (const method of ["report", "diff", "hotspots"] as const) {
+  Deno.test(`${method} records languages skipped for want of a pack`, async () => {
+    const dir = await repository({ "lib.rs": SIMPLE, "main.zig": "" });
+    await Deno.writeTextFile(`${dir}/main.zig`, "const a = 1;\n");
+    const test = setup(dir);
+    await behavior.methods[method].execute({}, test.context);
+    const { data } = written(test, method);
+    assertEquals(
+      data.missing_packs.map((each: { pack: string }) => each.pack),
+      ["zig"],
+    );
+    assertEquals("uninstalled_packs" in data, false);
+    assertEquals(test.getLogsByLevel("warning").length, 1);
+  });
+}
 
 Deno.test("record names are valid directory names under their spec", () => {
   assertEquals(

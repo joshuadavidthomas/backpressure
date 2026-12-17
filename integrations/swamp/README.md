@@ -4,17 +4,23 @@ Code complexity and duplication as versioned [Swamp](https://swamp-club.com) dat
 
 `bp` scores every function in a repository and finds copy-pasted code, in any language with a Tree-sitter grammar. It reports what the code looks like now and remembers nothing. This extension runs `bp` as a workflow step and keeps each result, so later steps can act on the numbers and complexity over time becomes a data query.
 
-## Requirements
+## Installation
 
-- **`bp`** 0.1.0 or later on `PATH`. The extension doesn't install it: see [Installation](https://github.com/joshuadavidthomas/backpressure#installation). If it is somewhere else, set the `binary` global argument to its path.
+```sh
+swamp extension pull @josh/backpressure
+```
+
+The extension needs:
+
+- **Swamp** 20261026.182207.0 or newer. Older releases load only models, not behaviors.
+- **`bp`** 0.1.0 or newer on `PATH`. The extension doesn't install it: see [Installation](https://github.com/joshuadavidthomas/backpressure#installation). If it is somewhere else, set the `binary` global argument to its path.
 - **A language pack** for each language you want analyzed. `install_packs` installs them, which needs `git` and a C compiler.
 
-Both have to be on the machine that runs the method, including a remote Swamp worker.
+`bp` and its packs have to be on the machine that runs the method, including a remote Swamp worker.
 
 ## Usage
 
 ```sh
-swamp extension pull @josh/backpressure
 swamp behavior create @josh/backpressure bp
 
 swamp behavior run bp install_packs --input 'packs:json=["rust", "python"]'
@@ -87,6 +93,12 @@ Leave out the last step to record the numbers without acting on them. Keep the f
 | `install_packs` | What was installed | `packs` |
 
 A method succeeds whatever the numbers say. It fails when `bp` couldn't measure anything, so a later step never mistakes that for clean code. `bp --help` defines each metric.
+
+Inspect every argument and stored field:
+
+```sh
+swamp behavior type describe @josh/backpressure --json
+```
 
 ## Data
 

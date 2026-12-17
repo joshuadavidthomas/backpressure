@@ -339,7 +339,11 @@ function warnMissing(context: Context, missing: MissingPack[]): void {
   );
 }
 
-/** `bp diff` and `bp hotspots` don't say which packs are missing, so ask `bp report`. */
+/**
+ * Asks `bp report` which packs are missing, because `bp diff` and `bp hotspots`
+ * don't say in 0.1.0. Later versions do, in an `uninstalled_packs` key that
+ * callers leave out of the record.
+ */
 async function checkPacks(context: Context, bp: Bp): Promise<MissingPack[]> {
   const missing = missingPacks(await runBpJson(bp, "report", []));
   warnMissing(context, missing);
@@ -429,7 +433,7 @@ export const behavior = {
           repo: bp.cwd,
         });
         const missing = await checkPacks(context, bp);
-        const result = await analyze(bp, "diff", [
+        const { uninstalled_packs: _, ...result } = await analyze(bp, "diff", [
           ...(args.normalized ? ["--normalized"] : []),
           ...(args.top ? ["--top", String(args.top)] : []),
           args.ref,
@@ -457,13 +461,17 @@ export const behavior = {
         const bp = await connect(context);
         context.logger.info("Running bp hotspots in {repo}", { repo: bp.cwd });
         const missing = await checkPacks(context, bp);
-        const result = await analyze(bp, "hotspots", [
-          `--since=${args.since}`,
-          "--top",
-          String(args.top),
-          "--",
-          ...args.paths,
-        ]);
+        const { uninstalled_packs: _, ...result } = await analyze(
+          bp,
+          "hotspots",
+          [
+            `--since=${args.since}`,
+            "--top",
+            String(args.top),
+            "--",
+            ...args.paths,
+          ],
+        );
         const handle = await context.writeResource(
           "hotspots",
           recordName("hotspots", args.name, [args.since, ...args.paths]),
