@@ -52,7 +52,7 @@ fn walk_fixture_tree(bencher: Bencher<'_, '_>) {
     });
 }
 
-/// End-to-end single-threaded scan skipping token extraction and duplication (used by text `--files`/`--functions`).
+/// End-to-end single-threaded scan skipping token extraction and duplication (used by text `--by file`/`--by function`).
 #[divan::bench]
 #[expect(clippy::expect_used, reason = "Benchmark setup")]
 fn walk_fixture_tree_without_duplication(bencher: Bencher<'_, '_>) {

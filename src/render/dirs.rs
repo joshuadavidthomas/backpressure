@@ -14,6 +14,7 @@ use super::format::pct_of;
 use super::format::write_commas_u64;
 use super::format::write_commas_usize;
 use super::format::write_dim;
+use super::rows::RankedRows;
 use crate::error::Error;
 use crate::metrics::FileMetrics;
 use crate::metrics::MetricKind;
@@ -47,7 +48,7 @@ pub(super) fn render_dirs<W: Write>(
         "  cog\tmax cog\tcyc\tmax cyc\tnest\tdup\tdup%\tfiles\tfns\tlines\tdir\n",
     )?;
 
-    for row in rows {
+    for row in rows.shown() {
         write!(table, "  ").map_err(Error::Write)?;
         write_commas_u64(&mut table, row.total_cognitive)?;
         write!(table, "\t").map_err(Error::Write)?;
@@ -69,7 +70,8 @@ pub(super) fn render_dirs<W: Write>(
         writeln!(table, "\t{}", row.dir).map_err(Error::Write)?;
     }
 
-    flush_aligned_table(&table, writer)
+    flush_aligned_table(&table, writer)?;
+    rows.write_cut("directories", color, writer)
 }
 
 struct DirAcc {
@@ -172,7 +174,7 @@ fn dir_bucket(path: &Utf8Path, depth: usize) -> String {
     }
 }
 
-pub(super) fn build_dir_rows(report: &RepoReport, options: RenderOptions) -> Vec<DirRow> {
+pub(super) fn build_dir_rows(report: &RepoReport, options: RenderOptions) -> RankedRows<DirRow> {
     let dup_by_file = report.duplication().duplicated_lines_by_file();
     let depth = options.dir_depth.get();
     let mut buckets: BTreeMap<String, DirAcc> = BTreeMap::new();
@@ -211,9 +213,8 @@ pub(super) fn build_dir_rows(report: &RepoReport, options: RenderOptions) -> Vec
             .then_with(|| a.dir.cmp(&b.dir))
     });
 
-    if let Some(limit) = options.top {
-        rows.truncate(limit);
-    }
-
-    rows.into_iter().map(|(row, _, _)| row).collect()
+    RankedRows::new(
+        rows.into_iter().map(|(row, _, _)| row).collect(),
+        options.top,
+    )
 }

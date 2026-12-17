@@ -28,7 +28,7 @@ pub(super) fn render_overview<W: Write>(
     let mut hint = new_buffer(color);
     write_dim(
         &mut hint,
-        "More detail: --dirs, --files, --functions, --metric <METRIC>, --duplicates [PATHS...], --json, or bp diff [REF]\n",
+        "More detail: --by dir, --by file, --by function, --by range, bp duplicates, or bp hotspots\n",
     )?;
     writer.write_all(hint.as_slice()).map_err(Error::Write)
 }
@@ -124,6 +124,7 @@ fn render_complexity_table<W: Write>(
         ("nesting", report.nesting()),
         ("npath", report.npath()),
         ("exits", report.exits()),
+        ("lines", report.function_lines()),
     ];
 
     let mut table = new_buffer(color);

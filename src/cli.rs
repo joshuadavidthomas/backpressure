@@ -19,6 +19,7 @@ use crate::render::ColorPreference;
 
 mod analysis;
 mod diff;
+mod duplicates;
 mod explain;
 mod hotspots;
 mod lang;
@@ -26,9 +27,11 @@ mod report;
 mod selfupdate;
 mod skill;
 
-pub use analysis::AnalysisArgs;
 pub use analysis::DiscoveryArgs;
+pub use analysis::DuplicationArgs;
+pub use analysis::RowArgs;
 pub use diff::DiffArgs;
+pub use duplicates::DuplicatesArgs;
 pub use explain::ExplainArgs;
 pub use hotspots::HotspotsArgs;
 pub use lang::CacheCommand;
@@ -44,10 +47,16 @@ Code complexity backpressure via Tree-sitter.
 bp is triage, not a score to chase: judge clarity from the code itself. Inherently algorithmic code (parsers, state machines, layout engines) legitimately scores high—leave it intact when it reads cleanly.";
 
 const AFTER_LONG_HELP: &str = "\
-Workflow:
-  1. Triage (when auditing or refactoring): `bp report` shows where complexity and duplication concentrate, with views that narrow to directories, files, functions, one metric's distribution, or duplicate clusters; `bp hotspots` ranks the complex files that change most often. Read the flagged code, using `bp explain` to see which lines drive a function's score, to separate accidental complexity or duplication from inherent structure.
-  2. Simplify accidental complexity and consolidate repeated blocks using the moves below.
-  3. Verify as you go (after each refactor, feature, or optimization): `bp diff` shows how the functions you touched changed and which duplicates you introduced, for uncommitted work or a commit range. Every touched function with a sharp complexity jump or newly introduced duplicate cluster is either simplified or surfaced to the user with the tradeoff.
+While writing code:
+  Run `bp diff` after each function or piece of a feature, not just at the end. It shows how the functions you touched changed and which duplicates you introduced. Simplify each sharp complexity jump or new duplicate while the code is fresh, or tell the user the tradeoff.
+
+When reviewing a branch:
+  `bp diff main...HEAD` shows only what the branch changed. `bp diff main` also counts whatever main gained since the branch started.
+
+When auditing or refactoring:
+  1. `bp report` gives the overall picture, then `bp report --by function` the worst functions and `bp report --by range` how many there are. `bp hotspots` ranks the complex files that change most often, and `bp duplicates` finds repeated code.
+  2. Read the flagged code, using `bp explain` to see which lines drive a function's score, to separate accidental complexity or duplication from inherent structure.
+  3. Simplify accidental complexity and consolidate repeated blocks using the moves below, checking each step with `bp diff`.
 
 Refactoring moves:
   - Flatten nesting with guard clauses and early returns; a higher `exits` count is expected and healthy.
@@ -62,7 +71,7 @@ Keeping bp current:
 Exit status:
   bp exits 0 whenever analysis succeeds, whatever the numbers say: the metrics are advisory. A non-zero exit means bp itself failed, such as an invalid argument, an invalid config file, or a failed git command. `bp self check` is the exception: its exit status says whether an update is available.
 
-Run `bp help <COMMAND>` for a command's views, options, output, and examples.";
+Run `bp help <COMMAND>` for a command's options, output, and examples.";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -85,19 +94,22 @@ pub struct Cli {
 /// A `bp` command and its arguments.
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Report complexity and duplication metrics: overview, per-directory, per-file, per-function, per-metric, or duplicate clusters.
+    /// Where is the complexity? Totals for the codebase, or with `--by` its worst directories, files, or functions, or how many functions are in each range of each metric.
     #[command(after_long_help = report::AFTER_LONG_HELP)]
     Report(ReportArgs),
-    /// Compare against a git ref or commit range (`REF`, `BASE..HEAD`, `BASE...HEAD`), showing complexity deltas and new duplicates.
-    #[command(after_long_help = diff::AFTER_LONG_HELP)]
-    Diff(DiffArgs),
-    /// Attribute complexity metrics line by line for a file or function (`<FILE>` or `<FILE>:<LINE>`).
-    #[command(after_long_help = explain::AFTER_LONG_HELP)]
-    Explain(ExplainArgs),
-    /// Rank files by git churn weighted by complexity (`commits * max_cognitive`).
+    /// What code is repeated? Each duplicated block and every place it occurs, or the files with the most of it with `--by file`.
+    #[command(after_long_help = duplicates::AFTER_LONG_HELP)]
+    Duplicates(DuplicatesArgs),
+    /// Which complex files change most often? Ranks files by git commits times complexity.
     #[command(after_long_help = hotspots::AFTER_LONG_HELP)]
     Hotspots(HotspotsArgs),
-    /// Manage language packs (`add`, `list`, `remove`, `update`, `init`, `cache`).
+    /// Why does a function score high? Attributes its score line by line (`<FILE>` or `<FILE>:<LINE>`).
+    #[command(after_long_help = explain::AFTER_LONG_HELP)]
+    Explain(ExplainArgs),
+    /// Did a change make the code worse? Complexity changes and new duplicates against a git ref or range (`REF`, `BASE..HEAD`, `BASE...HEAD`).
+    #[command(after_long_help = diff::AFTER_LONG_HELP)]
+    Diff(DiffArgs),
+    /// Manage language packs (`add`, `list`, `remove`, `update`, `init`, `cache`). No need to check them first: analysis commands name any missing pack and how to add it.
     Lang {
         #[command(subcommand)]
         action: LangCommand,
@@ -145,9 +157,10 @@ impl Cli {
         let done = |()| ExitCode::SUCCESS;
         match &self.command {
             Command::Report(args) => args.run(color, writer).map(done),
-            Command::Diff(args) => args.run(color, writer).map(done),
-            Command::Explain(args) => args.run(color, writer).map(done),
+            Command::Duplicates(args) => args.run(color, writer).map(done),
             Command::Hotspots(args) => args.run(color, writer).map(done),
+            Command::Explain(args) => args.run(color, writer).map(done),
+            Command::Diff(args) => args.run(color, writer).map(done),
             Command::Lang { action } => action.run(color, writer).map(done),
             Command::Skill { action } => action.run(writer).map(done),
             Command::SelfUpdate { action } => action.run(writer),

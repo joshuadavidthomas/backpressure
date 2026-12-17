@@ -37,7 +37,7 @@ pub enum TokenNormalization {
     Normalized,
 }
 
-/// Sort key for duplicate clusters in `bp report --duplicates`.
+/// Sort key for duplicate clusters in `bp duplicates`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DuplicateSort {
     /// Highest total duplicated tokens `(occurrences - 1) * tokens` first.

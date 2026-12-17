@@ -25,6 +25,23 @@ and this project attempts to adhere to [Semantic Versioning](https://semver.org/
 - Added Tree-sitter language injection support (`@injection.content`, `@injection.language`, and `#set! injection.language`) so embedded scripts are analyzed with their original file line numbers across `report`, `diff`, `explain`, `hotspots`, and duplicate detection.
 - Added optional `[pack] requires` to pack manifests (pack format `2`) so `bp lang add` installs embedded-language packs alongside the host pack.
 - Added language packs for Astro, HTML, Svelte, Templ, and Vue.
+- Added `bp duplicates` to list repeated code by block or by file.
+- Added `bp report --by range` to count the functions in each range of every metric.
+- Added a `lines` row for function length to the `bp report` overview.
+- Added `--all` to `bp report`, `bp duplicates`, and `bp hotspots` to show every row.
+
+### Changed
+
+- **Breaking:** `bp report --by dir`, `--by file`, and `--by function` replace `--dirs`, `--files`, and `--functions`.
+- **Breaking:** `bp report` now rejects options that do not apply to the chosen view instead of ignoring them.
+- `bp report` and `bp hotspots` tables now show 10 rows by default. `--json` still has every row.
+- `bp report --by file --min-lines N` now matches files with a function that long, not files that long.
+
+### Removed
+
+- **Breaking:** Removed `bp report --duplicates` and the other duplicate options. Use `bp duplicates`, with `--by file` for `--by-file` and `--sort` for `--dupe-sort`.
+- **Breaking:** Removed `bp report --metric`, including its p75, p90, and p99. Use `--by range` for its bands and `--by function --sort <METRIC>` for its worst functions.
+- **Breaking:** Removed `duplicates`, `duplicate_files`, and `metric` from `bp report --json`.
 
 ### Fixed
 

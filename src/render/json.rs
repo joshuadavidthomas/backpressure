@@ -2,20 +2,17 @@ use std::io::Write;
 
 use serde::Serialize;
 
-use super::DuplicateLayout;
 use super::RenderOptions;
 use super::ViewMode;
 use super::dirs::DirRow;
 use super::dirs::build_dir_rows;
-use super::duplicates::DuplicateFileRow;
-use super::duplicates::build_duplicate_file_rows;
+use super::duplicates::DuplicationTotals;
 use super::files::FileRow;
 use super::files::build_file_rows;
 use super::format::write_json;
-use super::functions::filtered_sorted_functions;
-use super::metric::JsonMetricView;
-use super::metric::build_metric_view;
-use crate::dupes::DuplicateCluster;
+use super::functions::build_function_rows;
+use super::ranges::MetricRanges;
+use super::ranges::build_metric_ranges;
 use crate::error::Error;
 use crate::metrics::FunctionMetrics;
 use crate::metrics::MetricSummary;
@@ -34,11 +31,7 @@ struct JsonEnvelope<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     dirs: Option<Vec<DirRow>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    duplicates: Option<Vec<&'a DuplicateCluster>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    metric: Option<JsonMetricView<'a>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    duplicate_files: Option<Vec<DuplicateFileRow<'a>>>,
+    ranges: Option<MetricRanges>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     uninstalled_packs: &'a [UninstalledPackHint],
 }
@@ -48,15 +41,8 @@ struct JsonOverview<'a> {
     functions: usize,
     files: usize,
     lines: usize,
-    duplication: JsonDuplication,
+    duplication: DuplicationTotals,
     languages: &'a [crate::metrics::LanguageSummary],
-}
-
-#[derive(Serialize)]
-struct JsonDuplication {
-    clusters: usize,
-    duplicated_lines: usize,
-    duplication_pct: f64,
 }
 
 #[derive(Serialize)]
@@ -66,6 +52,7 @@ struct JsonComplexity<'a> {
     nesting: &'a MetricSummary,
     npath: &'a MetricSummary,
     exits: &'a MetricSummary,
+    lines: &'a MetricSummary,
 }
 
 pub(super) fn render_json<W: Write>(
@@ -73,75 +60,22 @@ pub(super) fn render_json<W: Write>(
     options: RenderOptions,
     writer: &mut W,
 ) -> Result<(), Error> {
-    let files = match options.view {
-        ViewMode::Files => Some(build_file_rows(report, options)),
-        ViewMode::Overview
-        | ViewMode::Functions
-        | ViewMode::Dirs
-        | ViewMode::Duplicates
-        | ViewMode::Metric(_) => None,
-    };
+    let (mut files, mut functions, mut dirs, mut ranges) = (None, None, None, None);
+    match options.view {
+        ViewMode::Overview => {}
+        ViewMode::Files => files = Some(build_file_rows(report, options).into_shown()),
+        ViewMode::Functions => functions = Some(build_function_rows(report, options).into_shown()),
+        ViewMode::Dirs => dirs = Some(build_dir_rows(report, options).into_shown()),
+        ViewMode::Ranges => ranges = Some(build_metric_ranges(report, options)),
+    }
 
-    let functions = match options.view {
-        ViewMode::Functions => Some(filtered_sorted_functions(report, options.sort, options)),
-        ViewMode::Overview
-        | ViewMode::Files
-        | ViewMode::Dirs
-        | ViewMode::Duplicates
-        | ViewMode::Metric(_) => None,
-    };
-
-    let dirs = match options.view {
-        ViewMode::Dirs => Some(build_dir_rows(report, options)),
-        ViewMode::Overview
-        | ViewMode::Files
-        | ViewMode::Functions
-        | ViewMode::Duplicates
-        | ViewMode::Metric(_) => None,
-    };
-
-    let (duplicates, duplicate_files) = match (options.view, options.duplicate_layout) {
-        (ViewMode::Duplicates, DuplicateLayout::Clusters) => {
-            let mut list = report.duplication().sorted_clusters(options.duplicate_sort);
-            if let Some(limit) = options.top {
-                list.truncate(limit);
-            }
-            (Some(list), None)
-        }
-        (ViewMode::Duplicates, DuplicateLayout::ByFile) => {
-            (None, Some(build_duplicate_file_rows(report, options.top)))
-        }
-        (
-            ViewMode::Overview
-            | ViewMode::Files
-            | ViewMode::Functions
-            | ViewMode::Dirs
-            | ViewMode::Metric(_),
-            DuplicateLayout::Clusters | DuplicateLayout::ByFile,
-        ) => (None, None),
-    };
-
-    let metric = match options.view {
-        ViewMode::Metric(kind) => Some(build_metric_view(report, kind, options)),
-        ViewMode::Overview
-        | ViewMode::Files
-        | ViewMode::Functions
-        | ViewMode::Dirs
-        | ViewMode::Duplicates => None,
-    };
-
-    let dup = report.duplication();
     let envelope = JsonEnvelope {
         schema_version: 2,
         overview: JsonOverview {
             functions: report.functions(),
             files: report.files(),
             lines: report.lines(),
-            duplication: JsonDuplication {
-                clusters: dup.clusters_count(),
-                duplicated_lines: dup.duplicated_lines(),
-                duplication_pct: dup.duplication_pct(),
-            },
+            duplication: DuplicationTotals::new(report),
             languages: report.languages(),
         },
         complexity: JsonComplexity {
@@ -150,13 +84,12 @@ pub(super) fn render_json<W: Write>(
             nesting: report.nesting(),
             npath: report.npath(),
             exits: report.exits(),
+            lines: report.function_lines(),
         },
         files,
         functions,
         dirs,
-        duplicates,
-        metric,
-        duplicate_files,
+        ranges,
         uninstalled_packs: report.uninstalled_packs(),
     };
 

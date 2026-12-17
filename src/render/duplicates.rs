@@ -9,7 +9,7 @@ use serde::Serialize;
 use termcolor::Buffer;
 
 use super::DuplicateLayout;
-use super::RenderOptions;
+use super::DuplicatesRenderOptions;
 use super::ResolvedColor;
 use super::SnippetMode;
 use super::format::flush_aligned_table;
@@ -17,14 +17,17 @@ use super::format::new_buffer;
 use super::format::write_commas_usize;
 use super::format::write_cyan;
 use super::format::write_dim;
+use super::format::write_json;
+use super::rows::RankedRows;
 use crate::dupes::DuplicateCluster;
 use crate::dupes::FirstLine;
 use crate::error::Error;
 use crate::metrics::RepoReport;
+use crate::metrics::UninstalledPackHint;
 use crate::query::count_merged_rows;
 
 #[derive(Serialize)]
-pub(super) struct DuplicateFileRow<'a> {
+struct DuplicateFileRow<'a> {
     path: &'a Utf8Path,
     duplicated_lines: usize,
     lines: usize,
@@ -32,9 +35,64 @@ pub(super) struct DuplicateFileRow<'a> {
     clusters: usize,
 }
 
-pub(super) fn render_duplicates<W: Write>(
+/// Totals over every cluster found.
+#[derive(Serialize)]
+pub(super) struct DuplicationTotals {
+    clusters: usize,
+    duplicated_lines: usize,
+    duplication_pct: f64,
+}
+
+impl DuplicationTotals {
+    pub(super) fn new(report: &RepoReport) -> Self {
+        let duplication = report.duplication();
+        Self {
+            clusters: duplication.clusters_count(),
+            duplicated_lines: duplication.duplicated_lines(),
+            duplication_pct: duplication.duplication_pct(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct DuplicatesJsonEnvelope<'a> {
+    schema_version: u32,
+    files: usize,
+    duplication: DuplicationTotals,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    duplicates: Option<Vec<&'a DuplicateCluster>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    duplicate_files: Option<Vec<DuplicateFileRow<'a>>>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    uninstalled_packs: &'a [UninstalledPackHint],
+}
+
+pub(super) fn render_duplicates_json<W: Write>(
     report: &RepoReport,
-    options: RenderOptions,
+    options: DuplicatesRenderOptions,
+    writer: &mut W,
+) -> Result<(), Error> {
+    let (duplicates, duplicate_files) = match options.layout {
+        DuplicateLayout::Clusters => (Some(build_cluster_rows(report, options).into_shown()), None),
+        DuplicateLayout::ByFile => (
+            None,
+            Some(build_duplicate_file_rows(report, options.top).into_shown()),
+        ),
+    };
+    let envelope = DuplicatesJsonEnvelope {
+        schema_version: 1,
+        files: report.files(),
+        duplication: DuplicationTotals::new(report),
+        duplicates,
+        duplicate_files,
+        uninstalled_packs: report.uninstalled_packs(),
+    };
+    write_json(writer, &envelope)
+}
+
+pub(super) fn render_duplicates_text<W: Write>(
+    report: &RepoReport,
+    options: DuplicatesRenderOptions,
     color: ResolvedColor,
     writer: &mut W,
 ) -> Result<(), Error> {
@@ -42,19 +100,28 @@ pub(super) fn render_duplicates<W: Write>(
         writeln!(writer, "No duplicate blocks found.").map_err(Error::Write)?;
         return Ok(());
     }
-    match options.duplicate_layout {
+    match options.layout {
         DuplicateLayout::Clusters => {
-            let mut clusters = report.duplication().sorted_clusters(options.duplicate_sort);
-            if let Some(limit) = options.top {
-                clusters.truncate(limit);
-            }
-            render_duplicate_clusters(&clusters, options.snippet, None, color, writer)
+            let clusters = build_cluster_rows(report, options);
+            render_duplicate_clusters(clusters.shown(), options.snippet, None, color, writer)?;
+            clusters.write_cut("clusters", color, writer)
         }
         DuplicateLayout::ByFile => {
             let rows = build_duplicate_file_rows(report, options.top);
-            render_duplicate_files_table(&rows, color, writer)
+            render_duplicate_files_table(rows.shown(), color, writer)?;
+            rows.write_cut("files", color, writer)
         }
     }
+}
+
+fn build_cluster_rows(
+    report: &RepoReport,
+    options: DuplicatesRenderOptions,
+) -> RankedRows<&DuplicateCluster> {
+    RankedRows::new(
+        report.duplication().sorted_clusters(options.sort),
+        options.top,
+    )
 }
 
 fn render_duplicate_files_table<W: Write>(
@@ -83,10 +150,10 @@ struct FileDupeAccum {
     last_cluster: Option<usize>,
 }
 
-pub(super) fn build_duplicate_file_rows(
+fn build_duplicate_file_rows(
     report: &RepoReport,
     top: Option<usize>,
-) -> Vec<DuplicateFileRow<'_>> {
+) -> RankedRows<DuplicateFileRow<'_>> {
     let mut by_file: FxHashMap<&Utf8Path, FileDupeAccum> = FxHashMap::default();
     for (cluster_idx, cluster) in report.duplication().clusters().iter().enumerate() {
         for occ in cluster.occurrences() {
@@ -141,11 +208,7 @@ pub(super) fn build_duplicate_file_rows(
             .then_with(|| a.path.cmp(b.path))
     });
 
-    if let Some(limit) = top {
-        rows.truncate(limit);
-    }
-
-    rows
+    RankedRows::new(rows, top)
 }
 
 const MAX_SNIPPET_LINES: usize = 3;

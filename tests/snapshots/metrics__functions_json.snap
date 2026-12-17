@@ -76,6 +76,16 @@ expression: "render_to_string(&report, ViewMode::Functions, OutputFormat::Json)"
       "worst_function": "alpha",
       "worst_file": "src/alpha.rs",
       "worst_line": 2
+    },
+    "lines": {
+      "total": 8,
+      "avg": 8.0,
+      "p50": "8",
+      "p95": "8",
+      "max": "8",
+      "worst_function": "alpha",
+      "worst_file": "src/alpha.rs",
+      "worst_line": 2
     }
   },
   "functions": [

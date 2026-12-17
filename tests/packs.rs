@@ -9,6 +9,7 @@ use backpressure::fs::rm_rf;
 use backpressure::lang::LanguageRegistry;
 use backpressure::lang::LanguageSlug;
 use backpressure::metrics::MetricKind;
+use backpressure::metrics::RepoReport;
 use backpressure::pack::Catalog;
 use backpressure::pack::INSTALL_META_FILE;
 use backpressure::pack::InstallMetadata;
@@ -36,6 +37,7 @@ use backpressure::pack::list_installed_packs;
 use backpressure::pack::load_installed_packs;
 use backpressure::render;
 use backpressure::render::ColorPreference;
+use backpressure::render::DuplicatesRenderOptions;
 use backpressure::render::OutputFormat;
 use backpressure::render::PackListScope;
 use backpressure::render::RenderOptions;
@@ -215,39 +217,28 @@ fn partial_pack_coverage_renders_normal_metrics_plus_skipped_hint() {
     assert!(text.contains("Skipped 1 Python file (no pack installed — run: bp lang add python)"));
 }
 
-#[test]
-fn every_report_view_names_missing_packs() {
+/// Check that text output names the missing packs: in place of the output when no file could be
+/// analyzed, and after it when some could.
+#[expect(clippy::expect_used, reason = "Integration test helper")]
+fn assert_names_missing_packs(
+    label: &str,
+    render: impl Fn(&RepoReport, &mut Vec<u8>) -> Result<(), Error>,
+) {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 path");
     std::fs::write(root.join("main.rs"), "fn main() {}\n").expect("write rs");
     std::fs::write(root.join("script.py"), "def run():\n    return 1\n").expect("write py");
-    let options = WalkOptions::new(HashSet::new());
-    let none = analyze_paths(
-        std::slice::from_ref(&root),
-        &LanguageRegistry::new(),
-        &options,
-    )
-    .expect("walk without packs");
-    let rust_only = support::pack_registry(&["rust"]).expect("rust pack");
-    let some = analyze_paths(&[root], &rust_only, &options).expect("walk with rust");
+    let text = |registry: &LanguageRegistry| {
+        let options = WalkOptions::new(HashSet::new());
+        let report = analyze_paths(std::slice::from_ref(&root), registry, &options).expect("walk");
+        let mut out = Vec::new();
+        render(&report, &mut out).expect("render");
+        String::from_utf8(out).expect("utf8")
+    };
 
-    for view in [
-        ViewMode::Overview,
-        ViewMode::Files,
-        ViewMode::Functions,
-        ViewMode::Dirs,
-        ViewMode::Duplicates,
-        ViewMode::Metric(MetricKind::Cognitive),
-    ] {
-        let render = |report| {
-            let mut out = Vec::new();
-            let opts = RenderOptions::new(view, OutputFormat::Text, MetricKind::Cognitive, None);
-            render::report(report, opts, &mut out).expect("render");
-            String::from_utf8(out).expect("utf8")
-        };
-        assert_eq!(
-            render(&none),
-            "\
+    assert_eq!(
+        text(&LanguageRegistry::new()),
+        "\
 No language packs installed for files found in this directory:
   python  1 file  (.py)
   rust    1 file  (.rs)
@@ -255,13 +246,36 @@ No language packs installed for files found in this directory:
 Install with:
   bp lang add python rust
 ",
-            "{view:?}"
-        );
-        let text = render(&some);
-        let hint = "\nSkipped 1 Python file (no pack installed — run: bp lang add python)\n";
-        assert!(text.ends_with(hint), "{view:?}: {text}");
-        assert!(text.len() > hint.len(), "{view:?} should still render");
+        "{label}"
+    );
+
+    let some = text(&support::pack_registry(&["rust"]).expect("rust pack"));
+    let hint = "\nSkipped 1 Python file (no pack installed — run: bp lang add python)\n";
+    assert!(some.ends_with(hint), "{label}: {some}");
+    assert!(some.len() > hint.len(), "{label} should still render");
+}
+
+#[test]
+fn every_report_view_names_missing_packs() {
+    for view in [
+        ViewMode::Overview,
+        ViewMode::Files,
+        ViewMode::Functions,
+        ViewMode::Dirs,
+    ] {
+        let options = RenderOptions::new(view, OutputFormat::Text, MetricKind::Cognitive, None);
+        assert_names_missing_packs(&format!("{view:?}"), |report, out| {
+            render::report(report, options, out)
+        });
     }
+}
+
+#[test]
+fn duplicates_names_missing_packs() {
+    let options = DuplicatesRenderOptions::new(OutputFormat::Text, None);
+    assert_names_missing_packs("duplicates", |report, out| {
+        render::duplicates(report, options, out)
+    });
 }
 
 #[test]

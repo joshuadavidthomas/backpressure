@@ -1,4 +1,5 @@
-//! Options shared by the commands that analyze a codebase: `report`, `diff`, and `hotspots`.
+//! Options shared by the commands that analyze a codebase: `report`, `duplicates`, `hotspots`,
+//! and `diff`.
 
 use std::collections::HashSet;
 use std::num::NonZeroUsize;
@@ -13,14 +14,12 @@ use super::Failure;
 use super::flag;
 use crate::config::Config;
 use crate::config::load_config;
+use crate::dupes::DuplicationConfig;
 use crate::dupes::TokenNormalization;
 use crate::error::Error;
 use crate::metrics::MetricKind;
-use crate::render::ColorPreference;
 use crate::render::OutputFormat;
-use crate::render::RenderOptions;
 use crate::render::SnippetMode;
-use crate::render::ViewMode;
 use crate::walk::WalkOptions;
 
 /// Discovery, filtering, and output options shared across analysis subcommands.
@@ -56,25 +55,68 @@ pub struct DiscoveryArgs {
     json: OutputFormat,
 }
 
-/// Discovery, filtering, and output options shared by `bp report` and `bp diff`.
+/// How many rows a ranked table shows.
 #[derive(Debug, Args)]
-pub struct AnalysisArgs {
-    #[command(flatten)]
-    discovery: DiscoveryArgs,
-
-    /// Sort key for table rows.
-    #[arg(long, value_enum, default_value_t = SortKey::Cognitive)]
-    sort: SortKey,
-
-    /// Limit number of table rows shown.
+pub struct RowArgs {
+    /// Number of rows to show (default: 10, or every row with --json).
     #[arg(long, value_name = "N")]
     top: Option<usize>,
 
-    /// Minimum token count for duplicate detection (default: 35, or `[duplicates].min_tokens`).
+    /// Show every row.
+    #[arg(
+        long,
+        action = ArgAction::SetTrue,
+        overrides_with = "all",
+        conflicts_with = "top",
+        value_parser = flag(RowScope::All, RowScope::Worst)
+    )]
+    all: RowScope,
+}
+
+/// Whether `--all` was passed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowScope {
+    Worst,
+    All,
+}
+
+/// Rows a ranked table shows in text without `--top` or `--all`.
+const DEFAULT_TOP: usize = 10;
+
+impl RowArgs {
+    /// Whether `--top` was passed.
+    pub(super) const fn top_given(&self) -> bool {
+        self.top.is_some()
+    }
+
+    /// Whether `--all` was passed.
+    pub(super) const fn all_given(&self) -> bool {
+        matches!(self.all, RowScope::All)
+    }
+
+    /// The most rows to show in `format`, or `None` for all of them.
+    pub(super) const fn limit(&self, format: OutputFormat) -> Option<usize> {
+        match (self.top, self.all, format) {
+            (
+                Some(top),
+                RowScope::Worst | RowScope::All,
+                OutputFormat::Text | OutputFormat::Json,
+            ) => Some(top),
+            (None, RowScope::Worst, OutputFormat::Text) => Some(DEFAULT_TOP),
+            (None, RowScope::All, OutputFormat::Text)
+            | (None, RowScope::Worst | RowScope::All, OutputFormat::Json) => None,
+        }
+    }
+}
+
+/// What counts as a duplicate and how each one is shown, shared by `bp duplicates` and `bp diff`.
+#[derive(Debug, Args)]
+pub struct DuplicationArgs {
+    /// Smallest duplicate to report, in tokens (default: 35, or `[duplicates].min_tokens`).
     #[arg(long, value_name = "N")]
     min_tokens: Option<usize>,
 
-    /// Minimum line span for duplicate detection (default: 4, or `[duplicates].min_lines`).
+    /// Smallest duplicate to report, in lines (default: 4, or `[duplicates].min_lines`).
     #[arg(long, value_name = "N")]
     min_lines: Option<usize>,
 
@@ -104,11 +146,27 @@ enum NormalizationFlag {
     Normalized,
 }
 
-/// What `--min-lines` limits: the line span of duplicate blocks, or the length of functions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum MinLinesTarget {
-    Duplication,
-    MetricFilter,
+impl DuplicationArgs {
+    /// Duplicate detection settings: `config`'s, with any given here taking precedence.
+    pub(super) fn duplication(&self, config: &Config) -> DuplicationConfig {
+        let mut duplication = config.duplication();
+        if let Some(min_tokens) = self.min_tokens {
+            duplication = duplication.with_min_tokens(min_tokens);
+        }
+        if let Some(min_lines) = self.min_lines {
+            duplication = duplication.with_min_lines(min_lines);
+        }
+        match self.normalized {
+            NormalizationFlag::Inherit => duplication,
+            NormalizationFlag::Normalized => {
+                duplication.with_normalization(TokenNormalization::Normalized)
+            }
+        }
+    }
+
+    pub(super) const fn snippet(&self) -> SnippetMode {
+        self.snippet
+    }
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -208,69 +266,5 @@ impl DiscoveryArgs {
     #[must_use]
     pub const fn output_format(&self) -> OutputFormat {
         self.json
-    }
-}
-
-impl AnalysisArgs {
-    /// Optional explicit `--config` path.
-    #[must_use]
-    pub fn config_path(&self) -> Option<&Utf8Path> {
-        self.discovery.config_path()
-    }
-
-    /// Build file-discovery options from these flags and `config`'s excludes, validating `--lang` names.
-    pub fn walk_options(&self, config: &Config) -> Result<WalkOptions, Error> {
-        self.walk_options_for(config, MinLinesTarget::Duplication)
-    }
-
-    pub(super) fn walk_options_for(
-        &self,
-        config: &Config,
-        min_lines_target: MinLinesTarget,
-    ) -> Result<WalkOptions, Error> {
-        let mut duplication = config.duplication();
-        if let Some(min_tokens) = self.min_tokens {
-            duplication = duplication.with_min_tokens(min_tokens);
-        }
-        if min_lines_target == MinLinesTarget::Duplication
-            && let Some(min_lines) = self.min_lines
-        {
-            duplication = duplication.with_min_lines(min_lines);
-        }
-        match self.normalized {
-            NormalizationFlag::Inherit => {}
-            NormalizationFlag::Normalized => {
-                duplication = duplication.with_normalization(TokenNormalization::Normalized);
-            }
-        }
-
-        Ok(self
-            .discovery
-            .walk_options(config)?
-            .with_duplication(duplication))
-    }
-
-    /// `--min-lines`, if given.
-    pub(super) const fn min_lines(&self) -> Option<usize> {
-        self.min_lines
-    }
-
-    /// Requested output format (`--json` vs text).
-    #[must_use]
-    pub const fn output_format(&self) -> OutputFormat {
-        self.discovery.output_format()
-    }
-
-    /// Build output rendering options for `view`.
-    #[must_use]
-    pub fn render_options(&self, view: ViewMode, color: ColorPreference) -> RenderOptions {
-        RenderOptions::new(
-            view,
-            self.discovery.output_format(),
-            self.sort.into(),
-            self.top,
-        )
-        .with_color(color)
-        .with_snippet(self.snippet)
     }
 }

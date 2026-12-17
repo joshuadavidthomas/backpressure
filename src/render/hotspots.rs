@@ -12,6 +12,7 @@ use super::format::write_commas_usize;
 use super::format::write_dim;
 use super::format::write_heading_fmt;
 use super::format::write_json;
+use super::rows::RankedRows;
 use crate::churn::FileHotspot;
 use crate::churn::HOTSPOT_SCORE_FORMULA;
 use crate::churn::HotspotsReport;
@@ -35,17 +36,14 @@ pub(super) fn render_hotspots_json<W: Write>(
     options: HotspotsRenderOptions,
     writer: &mut W,
 ) -> Result<(), Error> {
-    let mut rows = report.sorted_hotspots(options.sort);
-    if let Some(limit) = options.top {
-        rows.truncate(limit);
-    }
+    let rows = RankedRows::new(report.sorted_hotspots(options.sort), options.top);
     let envelope = HotspotsJsonEnvelope {
         schema_version: 1,
         since: report.since(),
         git_since: report.git_since(),
         score_formula: HOTSPOT_SCORE_FORMULA,
         files: report.files(),
-        hotspots: rows,
+        hotspots: rows.into_shown(),
         uninstalled_packs: report.uninstalled_packs(),
     };
     write_json(writer, &envelope)
@@ -57,14 +55,11 @@ pub(super) fn render_hotspots_text<W: Write>(
     color: ResolvedColor,
     writer: &mut W,
 ) -> Result<(), Error> {
-    let mut rows = report.sorted_hotspots(options.sort);
-    if rows.is_empty() {
+    if report.files() == 0 {
         writeln!(writer, "No analyzed files found.").map_err(Error::Write)?;
         return Ok(());
     }
-    if let Some(limit) = options.top {
-        rows.truncate(limit);
-    }
+    let rows = RankedRows::new(report.sorted_hotspots(options.sort), options.top);
 
     let mut header = new_buffer(color);
     let file_noun = if report.files() == 1 { "file" } else { "files" };
@@ -83,7 +78,7 @@ pub(super) fn render_hotspots_text<W: Write>(
         &mut table,
         "  score\tcommits\tmax_cog\ttot_cog\tmax_nest\tlines\tfile\n",
     )?;
-    for row in rows {
+    for row in rows.shown() {
         write!(table, "  ").map_err(Error::Write)?;
         write_commas_u64(&mut table, row.hotspot_score())?;
         write!(table, "\t").map_err(Error::Write)?;
@@ -98,5 +93,6 @@ pub(super) fn render_hotspots_text<W: Write>(
         write_commas_usize(&mut table, row.lines())?;
         writeln!(table, "\t{}", row.path()).map_err(Error::Write)?;
     }
-    flush_aligned_table(&table, writer)
+    flush_aligned_table(&table, writer)?;
+    rows.write_cut("files", color, writer)
 }

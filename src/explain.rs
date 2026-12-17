@@ -295,7 +295,7 @@ impl FunctionExplanation {
         &self.contributors
     }
 
-    /// Compare two explained functions descending by `metric`, matching `bp report --functions`.
+    /// Compare two explained functions descending by `metric`, matching `bp report --by function`.
     #[must_use]
     pub fn cmp_by_desc(&self, other: &Self, metric: MetricKind) -> Ordering {
         self.metrics.cmp_by_desc(&other.metrics, metric)

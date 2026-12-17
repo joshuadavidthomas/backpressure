@@ -15,5 +15,6 @@ Complexity
   nesting     -      0.0  -    -    0    -
   npath       -      -    -    -    0    -
   exits       0      0.0  -    -    0    -
+  lines       0      0.0  -    -    0    -
 
-More detail: --dirs, --files, --functions, --metric <METRIC>, --duplicates [PATHS...], --json, or bp diff [REF]
+More detail: --by dir, --by file, --by function, --by range, bp duplicates, or bp hotspots
