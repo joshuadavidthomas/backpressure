@@ -89,6 +89,7 @@ fn by_chooses_the_view() {
         (&["--by", "dir"], ViewMode::Dirs),
         (&["--by", "file"], ViewMode::Files),
         (&["--by", "function"], ViewMode::Functions),
+        (&["--by", "range"], ViewMode::Ranges),
     ] {
         assert_eq!(with_report_args(args, ReportArgs::view), view, "{args:?}");
     }
@@ -127,8 +128,18 @@ fn options_for_another_unit_are_usage_errors() {
     };
     assert_eq!(
         error(&["--by", "dir", "--min-nesting", "4"]),
-        "`--min-nesting` needs `--by function` or `--by file`"
+        "`--min-nesting` needs `--by file`, `--by function`, or `--by range`"
     );
+    for option in [&["--sort", "nesting"][..], &["--top", "3"], &["--all"]] {
+        let args: Vec<&str> = ["--by", "range"].iter().chain(option).copied().collect();
+        assert_eq!(
+            error(&args),
+            format!(
+                "`{}` needs `--by dir`, `--by file`, or `--by function`",
+                option[0]
+            )
+        );
+    }
     assert_eq!(
         error(&["--by", "function", "--depth", "1"]),
         "`--depth` needs `--by dir`"
@@ -152,7 +163,7 @@ fn threshold_options_become_filters() {
         "10",
     ];
     assert_eq!(
-        with_report_args(&args, ReportArgs::metric_filters).expect("filters"),
+        with_report_args(&args, ReportArgs::metric_filters),
         MetricFilters::new()
             .with_min_cognitive(5)
             .with_min_cyclomatic(3)
@@ -174,6 +185,7 @@ fn duplicates_are_detected_only_for_output_that_shows_them() {
         (&["--by", "dir"], enabled),
         (&["--by", "file"], DuplicationMode::Disabled),
         (&["--by", "function"], DuplicationMode::Disabled),
+        (&["--by", "range"], DuplicationMode::Disabled),
         // The JSON totals include duplication. `--min-lines` is about functions here, so it
         // leaves the size of a duplicate alone.
         (
@@ -476,6 +488,59 @@ fn dirs_view_groups_by_depth_and_computes_per_dir_duplication() {
     assert!(text_top1.contains("dup%"));
     assert!(text_top1.contains("src/engine"));
     assert!(!text_top1.contains("src/cli"));
+}
+
+#[test]
+fn ranges_count_the_functions_in_each_range_of_every_metric() {
+    // Cognitive complexity 0 to 24, one function each. `fn_N` has 2^N paths, and `huge` has too
+    // many for a `u64`.
+    let mut source: String = (0..25)
+        .map(|idx| make_rust_fn(&format!("fn_{idx:02}"), idx))
+        .collect();
+    source.push_str(&make_rust_fn("huge", 70));
+    let report = RepoReport::from_files(vec![analyze("src/many.rs", "rust", &source)]);
+    let render = |args: &[&str]| {
+        let options = with_report_args(args, |args| args.render_options(ColorPreference::Never));
+        render_str(&report, options.expect("render options"))
+    };
+
+    insta::assert_snapshot!("ranges_text", render(&["--by", "range"]));
+
+    let json: Value =
+        serde_json::from_str(&render(&["--by", "range", "--json"])).expect("valid json");
+    let ranges = json["ranges"].as_object().expect("ranges");
+    assert_eq!(ranges.len(), 6);
+    for (metric, rows) in ranges {
+        let counts = rows.as_array().expect("rows").iter();
+        let total: u64 = counts.filter_map(|row| row["functions"].as_u64()).sum();
+        assert_eq!(total, 26, "{metric}");
+    }
+    let last = &ranges["npath"][4];
+    assert_eq!(last["min"], 1001);
+    assert_eq!(last["max"], Value::Null);
+    assert_eq!(last["functions"], 16);
+
+    // Thresholds choose which functions are counted, and the shares are of those.
+    let filtered = render(&["--by", "range", "--min-cognitive", "16"]);
+    assert!(
+        filtered.starts_with(
+            "\
+Functions by range (10 of 26)
+
+cognitive
+  0      0   0.0%
+  1-5    0   0.0%
+  6-15   0   0.0%
+  16-30  9   90.0%
+  31+    1   10.0%
+"
+        ),
+        "{filtered}"
+    );
+    assert_eq!(
+        render(&["--by", "range", "--min-cognitive", "999"]),
+        "No matching functions.\n"
+    );
 }
 
 #[test]

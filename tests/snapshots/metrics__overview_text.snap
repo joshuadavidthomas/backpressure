@@ -15,5 +15,6 @@ Complexity
   nesting     -      2.0  2    2    2    alpha  src/alpha.rs:2
   npath       -      -    3    3    3    alpha  src/alpha.rs:2
   exits       2      2.0  2    2    2    alpha  src/alpha.rs:2
+  lines       8      8.0  8    8    8    alpha  src/alpha.rs:2
 
-More detail: --by dir, --by file, --by function, bp duplicates, or bp hotspots
+More detail: --by dir, --by file, --by function, --by range, bp duplicates, or bp hotspots

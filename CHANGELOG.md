@@ -26,18 +26,22 @@ and this project attempts to adhere to [Semantic Versioning](https://semver.org/
 - Added optional `[pack] requires` to pack manifests (pack format `2`) so `bp lang add` installs embedded-language packs alongside the host pack.
 - Added language packs for Astro, HTML, Svelte, Templ, and Vue.
 - Added `bp duplicates` to list repeated blocks, or with `--by file` the files they are in. `--json` has its own schema, version `1`.
+- Added a `lines` row for function length to the `bp report` overview, and `lines` to `complexity` in its `--json`.
 - Added `--all` to `bp report`, `bp duplicates`, and `bp hotspots` to show every row. A last line says how many rows there are when some are left out.
 
 ### Changed
 
 - **Breaking:** `bp report --by dir`, `--by file`, and `--by function` replace `--dirs`, `--files`, and `--functions`.
+- **Breaking:** `bp report --by range` replaces the bands of `--metric`. It covers every metric at once and takes the `--min-*` thresholds.
+- **Breaking:** `bp report` options that do not apply to what it lists are now errors instead of being ignored, such as `--sort` without `--by` or `--min-nesting` with `--by dir`.
 - `bp report` and `bp hotspots` tables now show the 10 worst rows by default. `bp report` showed all of them and `bp hotspots` showed 20. `--json` still has every row.
 - `bp report --by file --min-lines N` now keeps files with a function at least `N` lines long, as the other thresholds do, instead of files that long.
 
 ### Removed
 
-- **Breaking:** Removed `bp report --duplicates`, `--by-file`, `--dupe-sort`, `--snippet`, `--normalized`, and `--min-tokens`. Use `bp duplicates`, with `--by file` for `--by-file` and `--sort` for `--dupe-sort`.
-- **Breaking:** Removed `bp report --metric`. Use `bp report --by function --sort <METRIC>` for a metric's worst functions. Its bands and its p75, p90, and p99 have no replacement.
+- **Breaking:** Removed `bp report --duplicates` and its alias `--dupes`, `--by-file`, `--dupe-sort`, `--snippet`, `--normalized`, and `--min-tokens`. Use `bp duplicates`, with `--by file` for `--by-file` and `--sort` for `--dupe-sort`.
+- **Breaking:** Removed `bp report --metric`. Use `bp report --by range` for its bands and `bp report --by function --sort <METRIC>` for its worst functions. Its p75, p90, and p99 are gone: p50, p95, and the maximum in the overview already show how a metric is spread.
+- **Breaking:** Removed `duplicates`, `duplicate_files`, and `metric` from `bp report --json`. Use `bp duplicates --json` for the first two.
 
 ### Fixed
 

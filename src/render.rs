@@ -14,6 +14,7 @@ mod json;
 mod overview;
 mod pack_hints;
 mod packs;
+mod ranges;
 mod rows;
 
 use std::io::IsTerminal;
@@ -38,6 +39,7 @@ use self::pack_hints::render_with_pack_hints;
 use self::packs::render_available_pack_table;
 use self::packs::render_installed_pack_table;
 pub use self::packs::render_languages as languages;
+use self::ranges::render_ranges;
 use crate::churn::HotspotSort;
 use crate::churn::HotspotsReport;
 use crate::diff::DiffReport;
@@ -60,9 +62,10 @@ pub enum ViewMode {
     Files,
     Functions,
     Dirs,
+    Ranges,
 }
 
-/// Minimum thresholds for the rows of `bp report --by function` and `--by file`.
+/// Minimum thresholds for the functions that `bp report --by` lists or counts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MetricFilters {
     cognitive: Option<u64>,
@@ -299,6 +302,7 @@ pub fn report<W: Write>(
                     ViewMode::Files => render_files(report, options, color, writer),
                     ViewMode::Functions => render_functions(report, options, color, writer),
                     ViewMode::Dirs => render_dirs(report, options, color, writer),
+                    ViewMode::Ranges => render_ranges(report, options, color, writer),
                 },
             )
         }

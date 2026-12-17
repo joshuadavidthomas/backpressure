@@ -54,7 +54,7 @@ When reviewing a branch:
   `bp diff main...HEAD` shows only what the branch changed. `bp diff main` also counts whatever main gained since the branch started.
 
 When auditing or refactoring:
-  1. `bp report` gives the overall picture, then `bp report --by function` the worst functions. `bp hotspots` ranks the complex files that change most often, and `bp duplicates` finds repeated code.
+  1. `bp report` gives the overall picture, then `bp report --by function` the worst functions and `bp report --by range` how many there are. `bp hotspots` ranks the complex files that change most often, and `bp duplicates` finds repeated code.
   2. Read the flagged code, using `bp explain` to see which lines drive a function's score, to separate accidental complexity or duplication from inherent structure.
   3. Simplify accidental complexity and consolidate repeated blocks using the moves below, checking each step with `bp diff`.
 
@@ -94,7 +94,7 @@ pub struct Cli {
 /// A `bp` command and its arguments.
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Where is the complexity? Totals for the codebase, or its worst directories, files, or functions with `--by`.
+    /// Where is the complexity? Totals for the codebase, or with `--by` its worst directories, files, or functions, or how many functions are in each range of each metric.
     #[command(after_long_help = report::AFTER_LONG_HELP)]
     Report(ReportArgs),
     /// What code is repeated? Each duplicated block and every place it occurs, or the files with the most of it with `--by file`.

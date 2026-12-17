@@ -11,6 +11,8 @@ use super::files::FileRow;
 use super::files::build_file_rows;
 use super::format::write_json;
 use super::functions::build_function_rows;
+use super::ranges::MetricRanges;
+use super::ranges::build_metric_ranges;
 use crate::error::Error;
 use crate::metrics::FunctionMetrics;
 use crate::metrics::MetricSummary;
@@ -28,6 +30,8 @@ struct JsonEnvelope<'a> {
     functions: Option<Vec<&'a FunctionMetrics>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     dirs: Option<Vec<DirRow>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ranges: Option<MetricRanges>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     uninstalled_packs: &'a [UninstalledPackHint],
 }
@@ -48,6 +52,7 @@ struct JsonComplexity<'a> {
     nesting: &'a MetricSummary,
     npath: &'a MetricSummary,
     exits: &'a MetricSummary,
+    lines: &'a MetricSummary,
 }
 
 pub(super) fn render_json<W: Write>(
@@ -55,12 +60,13 @@ pub(super) fn render_json<W: Write>(
     options: RenderOptions,
     writer: &mut W,
 ) -> Result<(), Error> {
-    let (mut files, mut functions, mut dirs) = (None, None, None);
+    let (mut files, mut functions, mut dirs, mut ranges) = (None, None, None, None);
     match options.view {
         ViewMode::Overview => {}
         ViewMode::Files => files = Some(build_file_rows(report, options).into_shown()),
         ViewMode::Functions => functions = Some(build_function_rows(report, options).into_shown()),
         ViewMode::Dirs => dirs = Some(build_dir_rows(report, options).into_shown()),
+        ViewMode::Ranges => ranges = Some(build_metric_ranges(report, options)),
     }
 
     let envelope = JsonEnvelope {
@@ -78,10 +84,12 @@ pub(super) fn render_json<W: Write>(
             nesting: report.nesting(),
             npath: report.npath(),
             exits: report.exits(),
+            lines: report.function_lines(),
         },
         files,
         functions,
         dirs,
+        ranges,
         uninstalled_packs: report.uninstalled_packs(),
     };
 

@@ -84,6 +84,16 @@ enum RowScope {
 const DEFAULT_TOP: usize = 10;
 
 impl RowArgs {
+    /// Whether `--top` was passed.
+    pub(super) const fn top_given(&self) -> bool {
+        self.top.is_some()
+    }
+
+    /// Whether `--all` was passed.
+    pub(super) const fn all_given(&self) -> bool {
+        matches!(self.all, RowScope::All)
+    }
+
     /// The most rows to show in `format`, or `None` for all of them.
     pub(super) const fn limit(&self, format: OutputFormat) -> Option<usize> {
         match (self.top, self.all, format) {

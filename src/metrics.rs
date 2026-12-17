@@ -457,6 +457,7 @@ pub struct RepoReport {
     nesting: MetricSummary,
     npath: MetricSummary,
     exits: MetricSummary,
+    function_lines: MetricSummary,
     duplication: DuplicationReport,
     file_metrics: Vec<FileMetrics>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -550,6 +551,9 @@ impl RepoReport {
         let nesting = summarize_u64(&selected, ShowTotal::No, Metrics::nesting);
         let npath = summarize_npath(&selected);
         let exits = summarize_u64(&selected, ShowTotal::Yes, Metrics::exits);
+        let function_lines = summarize_u64(&selected, ShowTotal::Yes, |metrics| {
+            u64::try_from(metrics.lines()).unwrap_or(u64::MAX)
+        });
 
         Self {
             files: file_metrics.len(),
@@ -561,6 +565,7 @@ impl RepoReport {
             nesting,
             npath,
             exits,
+            function_lines,
             duplication,
             file_metrics,
             uninstalled_packs: Vec::new(),
@@ -622,6 +627,12 @@ impl RepoReport {
     #[must_use]
     pub const fn exits(&self) -> &MetricSummary {
         &self.exits
+    }
+
+    /// Lengths of functions, unlike [`Self::lines`], which counts every line of every file.
+    #[must_use]
+    pub const fn function_lines(&self) -> &MetricSummary {
+        &self.function_lines
     }
 
     #[must_use]

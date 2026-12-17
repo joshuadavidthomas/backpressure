@@ -14,7 +14,7 @@ Tests and type checkers tell a coding agent whether its code works, so it keeps 
 
 ## What you get
 
-- **A map of where complexity lives.** `bp report` scores every function on cognitive complexity, cyclomatic complexity, nesting depth, NPath complexity, and exit count, and lists the worst functions by `file:line`, or the worst directories or files.
+- **A map of where complexity lives.** `bp report` scores every function on cognitive complexity, cyclomatic complexity, nesting depth, NPath complexity, and exit count, and lists the worst functions by `file:line`, or the worst directories or files. It can also count how many functions fall in each range of a metric, so you know how much there is to fix.
 - **Why a function scores high.** `bp explain` attributes a function's score to the lines that drive it, so you know which branch or loop to untangle first.
 - **Feedback on every edit.** `bp diff` shows which functions became more complex in your uncommitted work, a commit range, or everything a branch changed since it left `main`, so an agent catches a tangled change before you have to.
 - **Complexity that keeps changing.** `bp hotspots` weights each file's complexity by how often git history shows it changing, so attention goes to tangled code that people keep touching.
@@ -77,14 +77,15 @@ Overview
   TypeScript  4      64   2,037  4.5      124      0.0%
 
 Complexity
-              total  avg  p50  p95  max         worst
-  cognitive   1,592  3.4  1    14   124         search   typescript/hono/trie-router-node.ts:84
-  cyclomatic  1,546  3.3  2    10   37          execute  go/cobra/command.go:905
-  nesting     -      1.0  1    3    7           search   typescript/hono/trie-router-node.ts:84
-  npath       -      -    2    36   66,060,288  execute  go/cobra/command.go:905
-  exits       746    1.6  1    4    16          execute  go/cobra/command.go:905
+              total  avg   p50  p95  max         worst
+  cognitive   1,592  3.4   1    14   124         search      typescript/hono/trie-router-node.ts:84
+  cyclomatic  1,546  3.3   2    10   37          execute     go/cobra/command.go:905
+  nesting     -      1.0   1    3    7           search      typescript/hono/trie-router-node.ts:84
+  npath       -      -     2    36   66,060,288  execute     go/cobra/command.go:905
+  exits       746    1.6   1    4    16          execute     go/cobra/command.go:905
+  lines       7,367  15.7  8    52   180         parseValue  swift/swift-argument-parser/ArgumentSet.swift:293
 
-More detail: --by dir, --by file, --by function, bp duplicates, or bp hotspots
+More detail: --by dir, --by file, --by function, --by range, bp duplicates, or bp hotspots
 ```
 <!-- [[[end]]] -->
 
