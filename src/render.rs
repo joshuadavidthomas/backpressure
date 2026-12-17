@@ -13,6 +13,7 @@ mod hotspots;
 mod json;
 mod metric;
 mod overview;
+mod pack_hints;
 mod packs;
 
 use std::io::IsTerminal;
@@ -32,6 +33,8 @@ use self::hotspots::render_hotspots_text;
 use self::json::render_json;
 use self::metric::render_metric;
 use self::overview::render_overview;
+use self::pack_hints::PackCoverage;
+use self::pack_hints::render_with_pack_hints;
 use self::packs::render_available_pack_table;
 use self::packs::render_installed_pack_table;
 pub use self::packs::render_languages as languages;
@@ -316,14 +319,22 @@ pub fn report<W: Write>(
         OutputFormat::Json => render_json(report, options, writer),
         OutputFormat::Text => {
             let color = options.color.resolve();
-            match options.view {
-                ViewMode::Overview => render_overview(report, color, writer),
-                ViewMode::Files => render_files(report, options, color, writer),
-                ViewMode::Functions => render_functions(report, options, color, writer),
-                ViewMode::Dirs => render_dirs(report, options, color, writer),
-                ViewMode::Duplicates => render_duplicates(report, options, color, writer),
-                ViewMode::Metric(metric) => render_metric(report, metric, options, color, writer),
-            }
+            render_with_pack_hints(
+                PackCoverage::new(report.files(), report.uninstalled_packs()),
+                "files found in this directory",
+                color,
+                writer,
+                |writer| match options.view {
+                    ViewMode::Overview => render_overview(report, color, writer),
+                    ViewMode::Files => render_files(report, options, color, writer),
+                    ViewMode::Functions => render_functions(report, options, color, writer),
+                    ViewMode::Dirs => render_dirs(report, options, color, writer),
+                    ViewMode::Duplicates => render_duplicates(report, options, color, writer),
+                    ViewMode::Metric(metric) => {
+                        render_metric(report, metric, options, color, writer)
+                    }
+                },
+            )
         }
     }
 }
@@ -363,7 +374,16 @@ pub fn diff<W: Write>(
 ) -> Result<(), Error> {
     match options.format {
         OutputFormat::Json => render_diff_json(report, options, writer),
-        OutputFormat::Text => render_diff_text(report, options, options.color.resolve(), writer),
+        OutputFormat::Text => {
+            let color = options.color.resolve();
+            render_with_pack_hints(
+                PackCoverage::new(report.files_compared(), report.uninstalled_packs()),
+                "changed files",
+                color,
+                writer,
+                |writer| render_diff_text(report, options, color, writer),
+            )
+        }
     }
 }
 
@@ -390,7 +410,14 @@ pub fn hotspots<W: Write>(
     match options.format {
         OutputFormat::Json => render_hotspots_json(report, options, writer),
         OutputFormat::Text => {
-            render_hotspots_text(report, options, options.color.resolve(), writer)
+            let color = options.color.resolve();
+            render_with_pack_hints(
+                PackCoverage::new(report.files(), report.uninstalled_packs()),
+                "files found in this directory",
+                color,
+                writer,
+                |writer| render_hotspots_text(report, options, color, writer),
+            )
         }
     }
 }

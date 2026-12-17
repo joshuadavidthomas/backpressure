@@ -10,22 +10,16 @@ use super::format::write_commas_usize;
 use super::format::write_cyan;
 use super::format::write_dim;
 use super::format::write_dim_location;
-use super::format::write_extensions;
 use super::format::write_heading;
 use super::format::write_optional_big_decimal;
 use crate::error::Error;
 use crate::metrics::RepoReport;
-use crate::metrics::UninstalledPackHint;
 
 pub(super) fn render_overview<W: Write>(
     report: &RepoReport,
     color: ResolvedColor,
     writer: &mut W,
 ) -> Result<(), Error> {
-    if report.files() == 0 && !report.uninstalled_packs().is_empty() {
-        return render_no_packs_suggestion(report.uninstalled_packs(), color, writer);
-    }
-
     render_overview_counts(report, color, writer)?;
     render_language_breakdown(report, color, writer)?;
     render_complexity_table(report, color, writer)?;
@@ -36,75 +30,7 @@ pub(super) fn render_overview<W: Write>(
         &mut hint,
         "More detail: --dirs, --files, --functions, --metric <METRIC>, --duplicates [PATHS...], --json, or bp diff [REF]\n",
     )?;
-    writer.write_all(hint.as_slice()).map_err(Error::Write)?;
-
-    if !report.uninstalled_packs().is_empty() {
-        render_skipped_packs_hint(report.uninstalled_packs(), color, writer)?;
-    }
-    Ok(())
-}
-
-fn render_no_packs_suggestion<W: Write>(
-    hints: &[UninstalledPackHint],
-    color: ResolvedColor,
-    writer: &mut W,
-) -> Result<(), Error> {
-    writeln!(
-        writer,
-        "No language packs installed for files found in this directory:"
-    )
-    .map_err(Error::Write)?;
-
-    let mut table = new_buffer(color);
-    for hint in hints {
-        let noun = if hint.files() == 1 { "file" } else { "files" };
-        write!(table, "  ").map_err(Error::Write)?;
-        write_cyan(&mut table, hint.pack())?;
-        write!(table, "\t").map_err(Error::Write)?;
-        write_commas_usize(&mut table, hint.files())?;
-        write!(table, " {noun}\t(").map_err(Error::Write)?;
-        write_extensions(&mut table, hint.extensions())?;
-        writeln!(table, ")").map_err(Error::Write)?;
-    }
-    flush_aligned_table(&table, writer)?;
-
-    let install_args = hints
-        .iter()
-        .map(UninstalledPackHint::pack)
-        .collect::<Vec<_>>()
-        .join(" ");
-    writeln!(writer, "\nInstall with:\n  bp lang add {install_args}").map_err(Error::Write)?;
-    Ok(())
-}
-
-fn render_skipped_packs_hint<W: Write>(
-    hints: &[UninstalledPackHint],
-    color: ResolvedColor,
-    writer: &mut W,
-) -> Result<(), Error> {
-    let summary = hints
-        .iter()
-        .map(|hint| format!("{} {}", hint.files(), hint.display()))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let install_args = hints
-        .iter()
-        .map(UninstalledPackHint::pack)
-        .collect::<Vec<_>>()
-        .join(" ");
-
-    let total_files: usize = hints.iter().map(UninstalledPackHint::files).sum();
-    let noun = if total_files == 1 { "file" } else { "files" };
-
-    let mut buf = new_buffer(color);
-    write_dim(
-        &mut buf,
-        &format!(
-            "Skipped {summary} {noun} (no pack installed — run: bp lang add {install_args})\n"
-        ),
-    )?;
-    writer.write_all(buf.as_slice()).map_err(Error::Write)?;
-    Ok(())
+    writer.write_all(hint.as_slice()).map_err(Error::Write)
 }
 
 fn render_overview_counts<W: Write>(

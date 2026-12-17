@@ -16,6 +16,7 @@ use crate::churn::FileHotspot;
 use crate::churn::HOTSPOT_SCORE_FORMULA;
 use crate::churn::HotspotsReport;
 use crate::error::Error;
+use crate::metrics::UninstalledPackHint;
 
 #[derive(Serialize)]
 struct HotspotsJsonEnvelope<'a> {
@@ -25,6 +26,8 @@ struct HotspotsJsonEnvelope<'a> {
     score_formula: &'static str,
     files: usize,
     hotspots: Vec<&'a FileHotspot>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    uninstalled_packs: &'a [UninstalledPackHint],
 }
 
 pub(super) fn render_hotspots_json<W: Write>(
@@ -43,6 +46,7 @@ pub(super) fn render_hotspots_json<W: Write>(
         score_formula: HOTSPOT_SCORE_FORMULA,
         files: report.files(),
         hotspots: rows,
+        uninstalled_packs: report.uninstalled_packs(),
     };
     write_json(writer, &envelope)
 }

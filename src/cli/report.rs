@@ -45,6 +45,9 @@ Thresholds apply to --functions, --files, and --metric: --min-cognitive, --min-c
 
 Duplicates are maximal runs of Tree-sitter leaf tokens, ignoring comments and whitespace, that occur at least twice and meet --min-tokens and --min-lines. --normalized also matches copies that differ only in identifier names or literal values, as long as they contain a branch, loop, exception handler, boolean operator, or jump: renamed imports, lists, tables, and dictionaries all look alike once names and values are ignored, so those still have to match exactly. A `[duplicates]` table in `.bp.toml` sets the defaults.
 
+Missing language packs:
+  Files whose official language pack is not installed cannot be analyzed. Every view counts them per language and gives the `bp lang add` command to run: in place of the view when no file could be analyzed, otherwise in a `Skipped` line after it. --json lists them in `uninstalled_packs`, left out when empty. None are counted when --lang is given. The exit status stays 0.
+
 PATHs default to the current directory. bp respects `.gitignore`, skips hidden directories, and skips `exclude` patterns from `.bp.toml` except for paths named on the command line.
 
 Examples:

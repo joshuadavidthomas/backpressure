@@ -24,6 +24,7 @@ use crate::diff::FunctionDiff;
 use crate::dupes::DuplicateCluster;
 use crate::error::Error;
 use crate::metrics::Metrics;
+use crate::metrics::UninstalledPackHint;
 
 #[derive(Serialize)]
 struct DiffJsonEnvelope<'a> {
@@ -37,6 +38,8 @@ struct DiffJsonEnvelope<'a> {
     summary: &'a crate::diff::DiffSummary,
     functions: Vec<&'a FunctionDiff>,
     duplicates: Vec<&'a DuplicateCluster>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    uninstalled_packs: &'a [UninstalledPackHint],
 }
 
 pub(super) fn render_diff_json<W: Write>(
@@ -59,6 +62,7 @@ pub(super) fn render_diff_json<W: Write>(
         summary: report.summary(),
         functions: funcs,
         duplicates,
+        uninstalled_packs: report.uninstalled_packs(),
     };
     write_json(writer, &envelope)
 }

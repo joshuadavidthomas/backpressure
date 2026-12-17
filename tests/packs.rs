@@ -216,6 +216,55 @@ fn partial_pack_coverage_renders_normal_metrics_plus_skipped_hint() {
 }
 
 #[test]
+fn every_report_view_names_missing_packs() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 path");
+    std::fs::write(root.join("main.rs"), "fn main() {}\n").expect("write rs");
+    std::fs::write(root.join("script.py"), "def run():\n    return 1\n").expect("write py");
+    let options = WalkOptions::new(HashSet::new());
+    let none = analyze_paths(
+        std::slice::from_ref(&root),
+        &LanguageRegistry::new(),
+        &options,
+    )
+    .expect("walk without packs");
+    let rust_only = support::pack_registry(&["rust"]).expect("rust pack");
+    let some = analyze_paths(&[root], &rust_only, &options).expect("walk with rust");
+
+    for view in [
+        ViewMode::Overview,
+        ViewMode::Files,
+        ViewMode::Functions,
+        ViewMode::Dirs,
+        ViewMode::Duplicates,
+        ViewMode::Metric(MetricKind::Cognitive),
+    ] {
+        let render = |report| {
+            let mut out = Vec::new();
+            let opts = RenderOptions::new(view, OutputFormat::Text, MetricKind::Cognitive, None);
+            render::report(report, opts, &mut out).expect("render");
+            String::from_utf8(out).expect("utf8")
+        };
+        assert_eq!(
+            render(&none),
+            "\
+No language packs installed for files found in this directory:
+  python  1 file  (.py)
+  rust    1 file  (.rs)
+
+Install with:
+  bp lang add python rust
+",
+            "{view:?}"
+        );
+        let text = render(&some);
+        let hint = "\nSkipped 1 Python file (no pack installed — run: bp lang add python)\n";
+        assert!(text.ends_with(hint), "{view:?}: {text}");
+        assert!(text.len() > hint.len(), "{view:?} should still render");
+    }
+}
+
+#[test]
 fn init_pack_creates_valid_manifest_and_query_and_list_renders_catalog() {
     let dir = tempfile::tempdir().expect("tempdir");
     let pack_dir = Utf8PathBuf::from_path_buf(dir.path().join("my-lang")).expect("utf8");

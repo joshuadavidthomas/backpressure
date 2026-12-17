@@ -5,6 +5,7 @@ use backpressure::diff::DiffRange;
 use backpressure::diff::DiffReport;
 use backpressure::diff::analyze_diff;
 use backpressure::dupes::DuplicationConfig;
+use backpressure::lang::LanguageRegistry;
 use backpressure::metrics::MetricKind;
 use backpressure::render;
 use backpressure::render::OutputFormat;
@@ -447,4 +448,150 @@ fn diff_commit_range_detects_duplicates_against_untouched_files_at_head() {
         files.contains(&"untouched.rs"),
         "expected untouched.rs in {files:?}"
     );
+}
+
+#[expect(clippy::expect_used, reason = "Integration test helper")]
+fn render_json(report: &DiffReport) -> serde_json::Value {
+    let mut out = Vec::new();
+    render::diff(
+        report,
+        RenderOptions::new(
+            ViewMode::Overview,
+            OutputFormat::Json,
+            MetricKind::Cognitive,
+            None,
+        ),
+        &mut out,
+    )
+    .expect("render diff json");
+    serde_json::from_slice(&out).expect("valid json")
+}
+
+/// A repo whose only commit has Rust, Python, TypeScript, and Go files. The working tree changes
+/// `lib.rs` and `script.py`, deletes `old.py`, adds an untracked `app.ts`, and leaves `main.go`
+/// alone.
+#[expect(clippy::expect_used, reason = "Integration test helper")]
+fn init_mixed_language_repo() -> tempfile::TempDir {
+    let dir = init_git_repo();
+    let root = dir.path();
+    let write = |name: &str, text: &str| std::fs::write(root.join(name), text).expect("write file");
+
+    write("lib.rs", "pub fn value() -> i32 { 1 }\n");
+    write("script.py", "def run():\n    return 1\n");
+    write("old.py", "def old():\n    return 1\n");
+    write("main.go", "package main\n\nfunc main() {}\n");
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "initial"]);
+
+    write(
+        "lib.rs",
+        "pub fn value(a: bool) -> i32 { if a { 1 } else { 2 } }\n",
+    );
+    write("script.py", "def run():\n    return 2\n");
+    write("app.ts", "export function app() { return null; }\n");
+    write("notes.md", "# notes\n");
+    std::fs::remove_file(root.join("old.py")).expect("remove old.py");
+    dir
+}
+
+#[test]
+fn diff_without_packs_names_the_packs_its_changed_files_need() {
+    let dir = init_mixed_language_repo();
+    let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 path");
+    let options = WalkOptions::new(HashSet::new());
+
+    let report = analyze_diff(&[root], "HEAD", &LanguageRegistry::new(), &options)
+        .expect("diff should work");
+
+    // `main.go` did not change, so the comparison would not have covered it.
+    assert_eq!(
+        render_text(&report),
+        "\
+No language packs installed for changed files:
+  python      2 files  (.py)
+  rust        1 file   (.rs)
+  typescript  1 file   (.ts)
+
+Install with:
+  bp lang add python rust typescript
+"
+    );
+    let json = render_json(&report);
+    assert_eq!(json["schema_version"], 1);
+    assert_eq!(
+        json["uninstalled_packs"],
+        serde_json::json!([
+            { "pack": "python", "display": "Python", "files": 2, "extensions": ["py"] },
+            { "pack": "rust", "display": "Rust", "files": 1, "extensions": ["rs"] },
+            { "pack": "typescript", "display": "TypeScript", "files": 1, "extensions": ["ts"] },
+        ])
+    );
+}
+
+#[test]
+fn diff_with_some_packs_adds_a_skipped_line() {
+    let dir = init_mixed_language_repo();
+    let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 path");
+    let registry = support::pack_registry(&["rust"]).expect("rust pack");
+    let options = WalkOptions::new(HashSet::new());
+    let hint = "Skipped 2 Python, 1 TypeScript files (no pack installed — run: bp lang add python typescript)\n";
+
+    let report = analyze_diff(std::slice::from_ref(&root), "HEAD", &registry, &options)
+        .expect("diff should work");
+    let text = render_text(&report);
+    assert!(
+        text.starts_with("Diff vs HEAD (1 files, 1 functions)\n"),
+        "{text}"
+    );
+    assert!(text.ends_with(&format!("\n{hint}")), "{text}");
+    let json = render_json(&report);
+    assert_eq!(json["functions"][0]["name"], "value");
+    assert_eq!(json["uninstalled_packs"][0]["pack"], "python");
+    assert_eq!(json["uninstalled_packs"][1]["pack"], "typescript");
+
+    // A compared file with no metric changes still makes "no changes" true for that file.
+    std::fs::write(
+        root.join("lib.rs"),
+        "// comment\npub fn value() -> i32 { 1 }\n",
+    )
+    .expect("write lib.rs");
+    let report = analyze_diff(std::slice::from_ref(&root), "HEAD", &registry, &options)
+        .expect("diff should work");
+    assert_eq!(
+        render_text(&report),
+        format!("Diff vs HEAD: no complexity or duplication changes.\n{hint}")
+    );
+}
+
+#[test]
+fn diff_counts_only_skipped_files_its_filters_would_have_compared() {
+    let dir = init_mixed_language_repo();
+    let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 path");
+    let registry = support::pack_registry(&["rust"]).expect("rust pack");
+    let rust = registry
+        .resolve_cli_name("rust")
+        .expect("rust language")
+        .slug()
+        .clone();
+    let all = WalkOptions::new(HashSet::new());
+
+    let cases = [
+        ("path", root.join("lib.rs"), all.clone()),
+        (
+            "glob",
+            root.clone(),
+            all.with_globs(vec!["!*.py".to_owned(), "!*.ts".to_owned()]),
+        ),
+        ("lang", root, WalkOptions::new(HashSet::from([rust]))),
+    ];
+    for (name, path, options) in cases {
+        let report = analyze_diff(&[path], "HEAD", &registry, &options).expect("diff should work");
+        assert_eq!(report.files_compared(), 1, "{name}");
+        assert!(report.uninstalled_packs().is_empty(), "{name}");
+        assert!(!render_text(&report).contains("bp lang add"), "{name}");
+        assert!(
+            render_json(&report).get("uninstalled_packs").is_none(),
+            "{name}"
+        );
+    }
 }

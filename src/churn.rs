@@ -11,6 +11,7 @@ use crate::git::resolve_repo_context;
 use crate::git::run_git_bytes;
 use crate::lang::LanguageRegistry;
 use crate::metrics::FileMetrics;
+use crate::metrics::UninstalledPackHint;
 use crate::walk::WalkOptions;
 use crate::walk::analyze_paths;
 
@@ -129,6 +130,8 @@ pub struct HotspotsReport {
     git_since: String,
     files: usize,
     hotspots: Vec<FileHotspot>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    uninstalled_packs: Vec<UninstalledPackHint>,
 }
 
 impl HotspotsReport {
@@ -154,6 +157,12 @@ impl HotspotsReport {
     #[must_use]
     pub fn hotspots(&self) -> &[FileHotspot] {
         &self.hotspots
+    }
+
+    /// Files skipped because their official language packs are not installed, counted per pack.
+    #[must_use]
+    pub fn uninstalled_packs(&self) -> &[UninstalledPackHint] {
+        &self.uninstalled_packs
     }
 
     /// Return files sorted descending by `sort`.
@@ -236,6 +245,7 @@ pub fn analyze_hotspots(
         git_since,
         files: hotspots.len(),
         hotspots,
+        uninstalled_packs: repo_report.uninstalled_packs().to_vec(),
     })
 }
 
