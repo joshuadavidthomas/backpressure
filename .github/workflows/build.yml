@@ -1,9 +1,8 @@
 name: build
 
 # Builds `bp` natively on every release target. With a `version` (a release tag), it also
-# packages each binary in go-selfupdate's layout, uploads it as a `binary-<os>-<arch>` artifact,
-# and attests the archives. Without one, it only builds and checks, so a broken release build
-# shows up on main rather than on release day.
+# packages and attests the archives; without one it only builds, so a broken release build shows
+# up on main.
 on:
   push:
     branches: [main]

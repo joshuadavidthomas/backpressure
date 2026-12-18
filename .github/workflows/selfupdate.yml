@@ -1,11 +1,7 @@
 name: self update
 
-# Run by hand after a stable release, or after changing how releases are built or packaged:
-# installs an older stable release's archive on every release target, then checks that its
-# `bp self update` moves it to GitHub's latest release, replacing the binary (the `self-replace`
-# swap on Windows) and reinstalling its language packs with the new bp's `bp lang update`.
-# It exercises the older release's updater against the published latest release, so run it
-# only once that release is public.
+# Run by hand once a stable release is public: on every release target, an older release's
+# `bp self update` must install the latest release and keep its language packs working.
 on:
   workflow_dispatch:
     inputs:

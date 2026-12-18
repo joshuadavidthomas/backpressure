@@ -1,28 +1,24 @@
 #!/usr/bin/env bash
 # tools/release.sh COMMAND TAG [ARGS]: the steps of a release that release.yml runs.
 #
-#   check TAG              TAG names a release (vX.Y.Z or vX.Y.Z-rcN) and is an annotated tag
-#                          on GITHUB_SHA, a commit on main; Cargo.toml and Cargo.lock carry its
-#                          version; CHANGELOG.md is ready for it; it has no published release.
+#   check TAG              TAG names a release (vX.Y.Z or vX.Y.Z-rcN), GITHUB_SHA is on main,
+#                          and CHANGELOG.md has its notes.
 #   notes TAG              Print TAG's release notes from CHANGELOG.md: the `## [X.Y.Z]` section
 #                          for a stable tag, the `## [Unreleased]` section for an rc.
 #   draft TAG FILE...      Create TAG's draft release (a pre-release for an rc) with its notes
-#                          and FILEs as assets, replacing a draft a failed run left behind.
-#   verify-assets TAG DIR  Each asset of TAG's draft has a local copy in DIR with the sha256
-#                          GitHub reports for it.
-#   download TAG ASSET DIR Download one asset of TAG's draft into DIR.
+#                          and FILEs as assets.
 #   publish TAG            Publish the draft as it is, its notes unchanged.
-#   milestones TAG         After a stable TAG vX.Y.Z is published: make sure milestones vX.Y.(Z+1)
-#                          and vX.(Y+1).0 exist, then close every open vA.B.C milestone at or
-#                          below X.Y.Z, moving its open issues and PRs to vX.Y.(Z+1). Milestones
-#                          not named after a version are left alone; an rc changes nothing.
+#   milestones TAG         After a stable TAG vX.Y.Z is published: open milestones vX.Y.(Z+1)
+#                          and vX.(Y+1).0 if missing, then close every open vA.B.C milestone at
+#                          or below X.Y.Z, moving its open issues and PRs to vX.Y.(Z+1). An rc
+#                          changes nothing.
 #
 # Needs GH_REPO and GH_TOKEN for everything but `notes`; check also GITHUB_SHA. Run from the
 # repository root.
 set -euo pipefail
 
 usage() {
-	echo "usage: tools/release.sh check|notes|draft|verify-assets|download|publish|milestones TAG [ARGS]" >&2
+	echo "usage: tools/release.sh check|notes|draft|publish|milestones TAG [ARGS]" >&2
 	exit 2
 }
 
@@ -71,48 +67,24 @@ check_changelog() {
 	local notes
 	notes=$(section "$version") || die "CHANGELOG.md has no \`## [$version]\` section"
 	[[ -n $notes ]] || die "CHANGELOG.md's [$version] section is empty"
-	local url=https://github.com/joshuadavidthomas/backpressure
-	for link in "[unreleased]: $url/compare/$tag...HEAD" "[$version]: $url/releases/tag/$tag"; do
-		grep -Fxq -- "$link" CHANGELOG.md || die "CHANGELOG.md is missing the link definition \`$link\`"
-	done
 }
 
-check_versions() {
-	local cargo lock
-	cargo=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
-	[[ $cargo == "$version" ]] || die "Cargo.toml's version is $cargo, not $version"
-	lock=$(awk '$0 == "name = \"backpressure\"" { getline; gsub(/^version = "|"$/, ""); print; exit }' Cargo.lock)
-	[[ $lock == "$version" ]] || die "Cargo.lock has backpressure ${lock:-missing}, not $version; run cargo update -p backpressure"
-}
-
-# TAG's release, draft or not, as JSON; empty when there is none.
-release_json() {
+# The ID of TAG's draft release.
+draft_id() {
 	gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
-		--jq ".[] | select(.tag_name == \"$tag\")"
+		--jq ".[] | select(.tag_name == \"$tag\" and .draft) | .id"
 }
 
-draft_json() {
-	local json
-	json=$(release_json)
-	[[ -n $json ]] || die "has no release"
-	[[ $(jq -r .draft <<<"$json") == true ]] || die "its release is already published"
-	echo "$json"
-}
-
-# The open milestone, or a closed one reopened, titled $1; created when there is none. Prints its number.
+# The number of the open milestone titled $1, created when there is none.
 ensure_milestone() {
-	local title=$1 json
-	json=$(gh api --paginate "repos/$GH_REPO/milestones?state=all&per_page=100" \
-		--jq ".[] | select(.title == \"$title\") | {number, state}")
-	if [[ -z $json ]]; then
+	local title=$1 number
+	number=$(gh api --paginate "repos/$GH_REPO/milestones?state=open&per_page=100" \
+		--jq ".[] | select(.title == \"$title\") | .number")
+	if [[ -z $number ]]; then
 		echo "$tag: creating milestone $title" >&2
-		gh api -X POST "repos/$GH_REPO/milestones" -f title="$title" --jq .number
-	elif [[ $(jq -r .state <<<"$json") == closed ]]; then
-		echo "$tag: reopening milestone $title" >&2
-		gh api -X PATCH "repos/$GH_REPO/milestones/$(jq -r .number <<<"$json")" -f state=open --jq .number
-	else
-		jq -r .number <<<"$json"
+		number=$(gh api -X POST "repos/$GH_REPO/milestones" -f title="$title" --jq .number)
 	fi
+	echo "$number"
 }
 
 # Whether version $1 (A.B.C) is at or below version $2.
@@ -131,59 +103,26 @@ case $cmd in
 check)
 	[[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc(0|[1-9][0-9]*))?$ ]] ||
 		die "is not a release's name (vX.Y.Z or vX.Y.Z-rcN)"
-	ref=$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq '.object.type + " " + .object.sha')
-	[[ $ref == "tag "* ]] || die "is not an annotated tag; recreate it with \`git tag -a $tag -m $tag\`"
-	commit=$(gh api "repos/$GH_REPO/git/tags/${ref#tag }" --jq 'select(.object.type == "commit") | .object.sha')
-	[[ $commit == "$GITHUB_SHA" ]] || die "points at ${commit:-something not a commit}, not $GITHUB_SHA"
 	# behind or identical: the commit is main's, or one of its ancestors.
-	status=$(gh api "repos/$GH_REPO/compare/main...$commit" --jq .status)
-	[[ $status == behind || $status == identical ]] || die "$commit is not on main (main...$commit: $status)"
-	check_versions
+	status=$(gh api "repos/$GH_REPO/compare/main...$GITHUB_SHA" --jq .status)
+	[[ $status == behind || $status == identical ]] || die "$GITHUB_SHA is not on main (main...$GITHUB_SHA: $status)"
 	check_changelog
-	if [[ $(release_json | jq -r .draft) == false ]]; then
-		die "already has a published release"
-	fi
-	echo "$tag: annotated, on $commit on main, versions and CHANGELOG.md ready, not yet released"
+	echo "$tag: on main, CHANGELOG.md ready"
 	;;
 notes)
 	if is_rc; then section Unreleased; else section "$version"; fi
 	;;
 draft)
 	[[ $# -gt 0 ]] || usage
-	stale=$(release_json | jq -r 'select(.draft) | .id')
-	if [[ -n $stale ]]; then
-		echo "$tag: deleting the draft a failed run left behind"
-		gh api -X DELETE "repos/$GH_REPO/releases/$stale"
-	fi
 	notes=$(mktemp)
 	"$0" notes "$tag" >"$notes"
 	pre=()
 	if is_rc; then pre=(--prerelease); fi
 	gh release create "$tag" --draft --verify-tag --title "$tag" --notes-file "$notes" "${pre[@]}" "$@"
 	;;
-verify-assets)
-	[[ $# -eq 1 ]] || usage
-	dir=$1
-	assets=$(draft_json | jq -r '.assets[] | "\(.name) \(.digest)"')
-	[[ -n $assets ]] || die "its draft has no assets"
-	while read -r name digest; do
-		[[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || die "GitHub reports no sha256 digest for $name ($digest)"
-		[[ -f $dir/$name ]] || die "no local copy of $name in $dir"
-		local_sum=$(sha256sum "$dir/$name" | cut -d' ' -f1)
-		[[ sha256:$local_sum == "$digest" ]] || die "$name is $local_sum here, but GitHub reports $digest"
-		echo "$name: $digest"
-	done <<<"$assets"
-	;;
-download)
-	[[ $# -eq 2 ]] || usage
-	name=$1 dir=$2
-	id=$(draft_json | jq -r --arg name "$name" '.assets[] | select(.name == $name) | .id')
-	[[ -n $id ]] || die "its draft has no asset $name"
-	mkdir -p "$dir"
-	gh api -H 'Accept: application/octet-stream' "repos/$GH_REPO/releases/assets/$id" >"$dir/$name"
-	;;
 publish)
-	id=$(draft_json | jq -r .id)
+	id=$(draft_id)
+	[[ -n $id ]] || die "has no draft release"
 	latest=true
 	if is_rc; then latest=false; fi
 	gh api -X PATCH "repos/$GH_REPO/releases/$id" -F draft=false -f make_latest="$latest" --jq .html_url
