@@ -9,7 +9,9 @@
 #   check FROM TO BP        With BP, the executable from FROM's archive: install the rust and
 #                           python packs, then check that `bp self check` exits 1, `bp self update`
 #                           installs TO, `bp self check` then exits 0, and the packs still work
-#                           (`bp report src`). Failures are GitHub Actions error annotations.
+#                           (`bp report src`). A pack the new bp's `bp lang update` reinstalled
+#                           must list TO's ref, and an unchanged one FROM's, for releases that
+#                           record one. Failures are GitHub Actions error annotations.
 #
 # Needs GH_REPO and GH_TOKEN for latest and install. check uses the BP_LANGS_DIR and BP_CACHE_DIR
 # it is given, and passes GITHUB_TOKEN on to bp. Run from the repository root.
@@ -77,8 +79,12 @@ check)
 		actual=$("$bp" --version) || fail "\`bp --version\` failed"
 		[[ $actual == "bp ${1#v}" ]] || fail "expected \`bp ${1#v}\`, got \`$actual\`"
 	}
+	# Whether this bp records the ref each official pack was fetched at, which `bp lang list`
+	# then shows as `catalog:<name>@<ref>`. Releases before #93 don't.
+	records_ref() { [[ $("$bp" lang list --help) == *'catalog:<name>@<ref>'* ]]; }
 
 	expect_version "$from"
+	if records_ref; then from_ref=$from; else from_ref=; fi
 
 	echo "::group::bp lang add rust python (at $from)"
 	"$bp" lang add rust python || fail "\`bp lang add\` failed on $from"
@@ -100,6 +106,7 @@ check)
 	grep -qF "$want" <<<"$out" || fail "\`bp self update\` didn't print \`$want<path>\`"
 
 	expect_version "$to"
+	if records_ref; then to_ref=$to; else to_ref=; fi
 
 	echo "::group::bp self check (expect 0: up to date)"
 	"$bp" self check
@@ -107,13 +114,24 @@ check)
 	echo "::endgroup::"
 	[[ $code == 0 ]] || fail "\`bp self check\` on $to exited $code, expected 0 (up to date)"
 
-	# Installed packs don't record the ref they were fetched at, so this checks only that they
-	# survive the update and work with the new bp, not that changed packs came from $to (#93).
+	# The new bp's `bp lang update` reinstalls a pack only when it changed. A reinstalled pack
+	# must list $to's ref and an unchanged one $from's, for the releases that record one (an
+	# empty ref means none).
 	echo "::group::bp lang list and bp report src (at $to)"
 	list=$("$bp" lang list) || fail "\`bp lang list\` failed on $to"
 	printf '%s\n' "$list"
 	for pack in rust python; do
-		grep -qw "$pack" <<<"$list" || fail "the $pack pack is missing after the update"
+		source=$(awk -v pack="$pack" '$1 == pack { print $NF }' <<<"$list")
+		[[ -n $source ]] || fail "the $pack pack is missing after the update"
+		if grep -qF "Updated pack \`$pack\`" <<<"$out"; then
+			want_ref=$to_ref how="reinstalled by $to"
+		elif grep -qF "Pack \`$pack\` " <<<"$out"; then
+			want_ref=$from_ref how="unchanged since $from"
+		else
+			fail "\`bp lang update\` after the update didn't report the $pack pack"
+		fi
+		want="catalog:$pack${want_ref:+@$want_ref}"
+		[[ $source == "$want" ]] || fail "the $pack pack ($how) lists source \`$source\`, expected \`$want\`"
 	done
 	"$bp" report src >/dev/null || fail "\`bp report src\` failed on $to with the updated packs"
 	echo "::endgroup::"

@@ -27,6 +27,7 @@ and this project attempts to adhere to [Semantic Versioning](https://semver.org/
 - Added `bp report --by range` to count the functions in each range of every metric.
 - Added a `lines` row for function length to the `bp report` overview.
 - Added `--all` to `bp report`, `bp duplicates`, and `bp hotspots` to show every row.
+- Added the release tag or commit each official pack was installed from to `bp lang list`, such as `catalog:rust@v0.1.1`.
 
 ### Changed
 

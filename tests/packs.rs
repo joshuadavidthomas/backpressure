@@ -385,6 +385,71 @@ fn receipt_supports_legacy_v0_and_rejects_future_schema_cleanly() {
     assert!(err.to_string().contains("upgrade bp"));
 }
 
+#[test]
+fn receipt_records_catalog_ref_and_lang_list_shows_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+
+    // A receipt written with a ref loads it back; `to_toml` writes it only when present.
+    let catalog = PackSource::Catalog(PackName::new("pinned").expect("pack name"));
+    let receipt_path = root.join(INSTALL_META_FILE);
+    for catalog_ref in [Some("v0.1.1"), None] {
+        let meta = InstallMetadata::new(
+            catalog.clone(),
+            catalog_ref.map(str::to_owned),
+            String::from("0.1.0"),
+            String::from("test-target"),
+            15,
+            std::collections::BTreeMap::new(),
+        );
+        let toml = meta.to_toml(&receipt_path, "pinned").expect("serialize");
+        assert_eq!(
+            toml.contains("catalog_ref"),
+            catalog_ref.is_some(),
+            "{toml}"
+        );
+        std::fs::write(&receipt_path, toml).expect("write receipt");
+        let loaded = InstallMetadata::load(&receipt_path).expect("load receipt");
+        assert_eq!(loaded.catalog_ref(), catalog_ref);
+        assert_eq!(loaded.source(), &catalog);
+    }
+
+    // `bp lang list` appends the ref to a catalog source, and leaves receipts without one alone.
+    let packs = root.join("packs");
+    for (name, receipt) in [
+        (
+            "pinned",
+            "schema_version = 1\nsource = \"catalog:pinned\"\ncatalog_ref = \"v0.1.1\"\n",
+        ),
+        (
+            "unpinned",
+            "schema_version = 1\nsource = \"catalog:unpinned\"\n",
+        ),
+    ] {
+        let pack_dir = packs.join(name);
+        init_pack(&pack_dir, &PackName::new(name).expect("pack name")).expect("init pack");
+        std::fs::write(pack_dir.join(INSTALL_META_FILE), receipt).expect("write receipt");
+    }
+    let installed = list_installed_packs(&packs).expect("list packs");
+    let refs: Vec<_> = installed
+        .iter()
+        .map(|pack| (pack.name().as_str(), pack.catalog_ref()))
+        .collect();
+    assert_eq!(refs, [("pinned", Some("v0.1.1")), ("unpinned", None)]);
+
+    let mut out = Vec::new();
+    render::pack_list(
+        &inspect_installed_packs(&packs).expect("inspect"),
+        PackListScope::Installed,
+        ColorPreference::Never,
+        &mut out,
+    )
+    .expect("render list");
+    let text = String::from_utf8(out).expect("utf8");
+    assert!(text.contains("catalog:pinned@v0.1.1"), "{text}");
+    assert!(text.contains("catalog:unpinned\n"), "{text}");
+}
+
 /// Path to the Lua grammar library compiled for the shared test packs.
 #[expect(clippy::expect_used, reason = "Integration test helper")]
 fn compiled_lua_library() -> Utf8PathBuf {
@@ -454,13 +519,16 @@ fn pack_names_ignore_same_named_cwd_dir_and_path_flag_installs_it() {
         (
             installed[0].version().to_owned(),
             installed[0].source().cloned(),
+            installed[0].catalog_ref().map(str::to_owned),
         )
     };
+    // A `BP_LANG_REGISTRY` install isn't from the official registry, so it records no ref.
     let catalog_lua = (
         "0.1.0".to_owned(),
         Some(PackSource::Catalog(
             PackName::new("lua").expect("pack name"),
         )),
+        None,
     );
 
     bp(&work, &["lang", "add", "lua"]);

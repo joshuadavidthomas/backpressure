@@ -79,9 +79,12 @@ pub(super) fn render_installed_pack_table<W: Write>(
                 write_cyan(&mut table, pack.name().as_str())?;
                 write!(table, "\t{}\t", pack.version()).map_err(Error::Write)?;
                 write_extensions(&mut table, pack.extensions())?;
-                match pack.source() {
-                    Some(source) => writeln!(table, "\t{source}"),
-                    None => writeln!(table, "\tlocal"),
+                match (pack.source(), pack.catalog_ref()) {
+                    (Some(source), Some(catalog_ref)) => {
+                        writeln!(table, "\t{source}@{catalog_ref}")
+                    }
+                    (Some(source), None) => writeln!(table, "\t{source}"),
+                    (None, _) => writeln!(table, "\tlocal"),
                 }
                 .map_err(Error::Write)?;
             }
