@@ -29,19 +29,17 @@ jobs:
     outputs:
       tag: ${{ steps.latest.outputs.tag }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Find the latest release
         id: latest
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           FROM: ${{ inputs.from }}
-        run: |
-          set -euo pipefail
-          [[ $FROM =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "\`$FROM\` is not a stable release tag (vX.Y.Z)" >&2; exit 1; }
-          latest=$(gh release view --json tagName --jq .tagName)
-          [[ $latest != "$FROM" ]] || { echo "$FROM is already the latest release; there is nothing to update to" >&2; exit 1; }
-          echo "Updating from $FROM to $latest"
-          echo "tag=$latest" >>"$GITHUB_OUTPUT"
+        run: tools/selfupdate.sh latest "$FROM"
 
   update:
     name: update (${{ matrix.os }}-${{ matrix.arch }})
@@ -72,31 +70,13 @@ jobs:
       run:
         shell: bash
     steps:
-      # `bp report src` after the update analyzes this repository with the reinstalled packs.
+      # The scripts, and the source `bp report src` analyzes after the update.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Download the old release's archive
-        env:
-          DIR: ${{ runner.temp }}/old
-        run: |
-          set -euo pipefail
-          gh release download "$FROM" --pattern "$ARCHIVE" --dir "$DIR"
-          gh attestation verify "$DIR/$ARCHIVE" --repo "$GH_REPO"
-
-      - name: Extract it
-        if: matrix.archive == 'tar.gz'
-        working-directory: ${{ runner.temp }}
-        run: |
-          mkdir bin
-          tar -xzf "old/$ARCHIVE" -C bin
-
-      - name: Extract it
-        if: matrix.archive == 'zip'
-        shell: pwsh
-        working-directory: ${{ runner.temp }}
-        run: Expand-Archive -LiteralPath "old/$env:ARCHIVE" -DestinationPath bin
+      - name: Install the old release
+        run: tools/selfupdate.sh install "$FROM" "$ARCHIVE" "$RUNNER_TEMP/bin"
 
       - name: Update and check
         env:
@@ -106,58 +86,4 @@ jobs:
           # Packs and their cache stay inside the job; the old and new bp share them.
           BP_LANGS_DIR: ${{ runner.temp }}/bp-langs
           BP_CACHE_DIR: ${{ runner.temp }}/bp-cache
-        run: |
-          set -uo pipefail
-          bin=$RUNNER_TEMP/bin
-          if command -v cygpath >/dev/null; then bin=$(cygpath -u "$bin"); fi
-          bp="$bin/$EXE"
-
-          fail() { echo "::error title=self update ($ARCHIVE)::$*"; exit 1; }
-          expect_version() {
-            local actual
-            actual=$("$bp" --version) || fail "\`bp --version\` failed"
-            [[ $actual == "bp ${1#v}" ]] || fail "expected \`bp ${1#v}\`, got \`$actual\`"
-          }
-
-          expect_version "$FROM"
-
-          echo "::group::bp lang add rust python (at $FROM)"
-          "$bp" lang add rust python || fail "\`bp lang add\` failed on $FROM"
-          echo "::endgroup::"
-
-          echo "::group::bp self check (expect 1: update available)"
-          "$bp" self check
-          code=$?
-          echo "::endgroup::"
-          [[ $code == 1 ]] || fail "\`bp self check\` on $FROM exited $code, expected 1 (update available)"
-
-          echo "::group::bp self update"
-          out=$("$bp" self update)
-          code=$?
-          printf '%s\n' "$out"
-          echo "::endgroup::"
-          [[ $code == 0 ]] || fail "\`bp self update\` exited $code"
-          want="Updated bp ${FROM#v} -> ${TO#v} at "
-          grep -qF "$want" <<<"$out" || fail "\`bp self update\` didn't print \`$want<path>\`"
-
-          expect_version "$TO"
-
-          echo "::group::bp self check (expect 0: up to date)"
-          "$bp" self check
-          code=$?
-          echo "::endgroup::"
-          [[ $code == 0 ]] || fail "\`bp self check\` on $TO exited $code, expected 0 (up to date)"
-
-          # Installed packs don't record the ref they were fetched at, so this checks only that
-          # they survive the update and work with the new bp, not that changed packs came from $TO
-          # (#93).
-          echo "::group::bp lang list and bp report src (at $TO)"
-          list=$("$bp" lang list) || fail "\`bp lang list\` failed on $TO"
-          printf '%s\n' "$list"
-          for pack in rust python; do
-            grep -qw "$pack" <<<"$list" || fail "the $pack pack is missing after the update"
-          done
-          "$bp" report src >/dev/null || fail "\`bp report src\` failed on $TO with the updated packs"
-          echo "::endgroup::"
-
-          echo "bp $FROM -> $TO: updated, packs reinstalled, self check up to date"
+        run: tools/selfupdate.sh check "$FROM" "$TO" "$RUNNER_TEMP/bin/$EXE"

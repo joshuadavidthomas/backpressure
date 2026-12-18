@@ -64,7 +64,7 @@ Pushing a `vX.Y.Z` or `vX.Y.Z-rcN` tag runs `.github/workflows/release.yml`. It 
    - **Release candidate:** leave `CHANGELOG.md` alone; the rc's notes are the current `## [Unreleased]` section. An rc becomes a GitHub pre-release; `cargo install backpressure` never picks it unless asked.
 2. Tag the merge commit on `main` with an annotated tag, `git tag -a vX.Y.Z -m vX.Y.Z`, and push it with `git push origin vX.Y.Z`.
 3. Watch the `release` workflow. A failure before the crates.io step changes nothing public: delete the tag (and the draft release, if one was created), fix the problem, and tag again.
-4. After a stable release, or a change to how releases are built or packaged, run the `self update` workflow (`gh workflow run selfupdate.yml -f from=vX.Y.Z`) with an older stable release as `from`. On every release target, it checks that the older release's `bp self update` installs the new release and reinstalls its language packs.
+4. After a stable release, or a change to how releases are built or packaged, run the `self update` workflow (`gh workflow run selfupdate.yml -f from=vX.Y.Z`) with an older stable release as `from`. On every release target, `tools/selfupdate.sh` checks that the older release's `bp self update` installs the new release and reinstalls its language packs.
 
 `tools/release.sh notes vX.Y.Z` prints the notes a tag will get, so you can check them before tagging.
 
