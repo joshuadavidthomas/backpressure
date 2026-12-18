@@ -201,8 +201,8 @@ fn install_from_source(
         PackSource::Path(dir) => PackSource::Path(canonicalize_dir(&dir)?),
         source @ (PackSource::Catalog(_) | PackSource::Git(_)) => source,
     };
-    let source_dir = match &source {
-        PackSource::Path(dir) => dir.clone(),
+    let fetched = match &source {
+        PackSource::Path(dir) => FetchedPack::unpinned(dir.clone()),
         PackSource::Git(url) => {
             let clone_dir = fetch_root.join("pack-repo");
             let _ = run_git_capture(
@@ -210,12 +210,12 @@ fn install_from_source(
                 &["clone", "--depth", "1", url.as_str(), clone_dir.as_str()],
                 Some(url.as_str()),
             )?;
-            clone_dir
+            FetchedPack::unpinned(clone_dir)
         }
         PackSource::Catalog(name) => fetch_catalog_pack(name.as_str(), &fetch_root)?,
     };
 
-    install_from_source_dir(packs_root, &source_dir, source, reinstall)
+    install_from_source_dir(packs_root, &fetched, source, reinstall)
 }
 
 /// Install multiple language packs concurrently, collecting and sorting any per-target failures.
@@ -543,13 +543,29 @@ fn canonicalize_dir(dir: &Utf8Path) -> Result<Utf8PathBuf, Error> {
     Utf8PathBuf::from_path_buf(canonical).map_err(|path| Error::NonUtf8Path { path })
 }
 
-fn fetch_catalog_pack(name: &str, scratch: &Utf8Path) -> Result<Utf8PathBuf, Error> {
+/// A pack's source directory, ready to install, and the official registry ref it was fetched at.
+struct FetchedPack {
+    dir: Utf8PathBuf,
+    catalog_ref: Option<&'static str>,
+}
+
+impl FetchedPack {
+    /// A pack from a local directory, a git URL, or a registry override: no official ref.
+    const fn unpinned(dir: Utf8PathBuf) -> Self {
+        Self {
+            dir,
+            catalog_ref: None,
+        }
+    }
+}
+
+fn fetch_catalog_pack(name: &str, scratch: &Utf8Path) -> Result<FetchedPack, Error> {
     if let Ok(override_reg) = std::env::var(PACK_REGISTRY_ENV)
         && !override_reg.is_empty()
     {
         let local_candidate = Utf8Path::new(&override_reg).join(name);
         if local_candidate.join(PACK_MANIFEST_FILE).is_file() {
-            return Ok(local_candidate);
+            return Ok(FetchedPack::unpinned(local_candidate));
         }
         // A registry override follows its default branch; only official packs are pinned.
         let dir = sparse_fetch_pack(&override_reg, "langs", name, "", scratch)?;
@@ -558,7 +574,7 @@ fn fetch_catalog_pack(name: &str, scratch: &Utf8Path) -> Result<Utf8PathBuf, Err
                 name: name.to_owned(),
             });
         }
-        return Ok(dir);
+        return Ok(FetchedPack::unpinned(dir));
     }
 
     let dir = sparse_fetch_pack(
@@ -584,15 +600,19 @@ fn fetch_catalog_pack(name: &str, scratch: &Utf8Path) -> Result<Utf8PathBuf, Err
             name: name.to_owned(),
         });
     }
-    Ok(dir)
+    Ok(FetchedPack {
+        dir,
+        catalog_ref: Some(OFFICIAL_PACK_REF),
+    })
 }
 
 fn install_from_source_dir(
     packs_root: &Utf8Path,
-    source_dir: &Utf8Path,
+    fetched: &FetchedPack,
     source: PackSource,
     reinstall: ReinstallMode,
 ) -> Result<InstalledPack, Error> {
+    let source_dir = fetched.dir.as_path();
     let manifest_path = source_dir.join(PACK_MANIFEST_FILE);
     let manifest = PackManifest::load(&manifest_path)?;
     let pack_name = manifest.metadata().name().clone();
@@ -645,6 +665,7 @@ fn install_from_source_dir(
     // Write receipt LAST inside staging dir via atomic write.
     let meta = InstallMetadata::new(
         source,
+        fetched.catalog_ref.map(str::to_owned),
         manifest.metadata().version().to_owned(),
         host_target(),
         pack_abi,

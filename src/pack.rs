@@ -570,6 +570,10 @@ struct ReceiptWire {
     target: String,
     #[serde(default)]
     abi_version: usize,
+    /// The official registry ref a catalog pack was fetched at. Receipts written before it was
+    /// recorded, and packs from anywhere else, have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    catalog_ref: Option<String>,
     #[serde(default)]
     languages: BTreeMap<LanguageSlug, InstalledLanguageRecord>,
     /// Legacy v0 field (`libraries = { rust = "lib/..." }`), migrated in-memory on load.
@@ -582,6 +586,7 @@ struct ReceiptWire {
 pub struct InstallMetadata {
     schema_version: u32,
     source: PackSource,
+    catalog_ref: Option<String>,
     pack_version: String,
     target: String,
     abi_version: usize,
@@ -592,6 +597,7 @@ impl InstallMetadata {
     #[must_use]
     pub const fn new(
         source: PackSource,
+        catalog_ref: Option<String>,
         pack_version: String,
         target: String,
         abi_version: usize,
@@ -600,6 +606,7 @@ impl InstallMetadata {
         Self {
             schema_version: CURRENT_RECEIPT_SCHEMA,
             source,
+            catalog_ref,
             pack_version,
             target,
             abi_version,
@@ -615,6 +622,13 @@ impl InstallMetadata {
     #[must_use]
     pub const fn source(&self) -> &PackSource {
         &self.source
+    }
+
+    /// The official registry ref (a release tag or commit) this catalog pack was fetched at,
+    /// when the receipt records one.
+    #[must_use]
+    pub fn catalog_ref(&self) -> Option<&str> {
+        self.catalog_ref.as_deref()
     }
 
     #[must_use]
@@ -650,6 +664,7 @@ impl InstallMetadata {
             schema_version: self.schema_version,
             source: self.source.clone(),
             pack_version: self.pack_version.clone(),
+            catalog_ref: self.catalog_ref.clone(),
             target: self.target.clone(),
             abi_version: self.abi_version,
             languages: self.languages.clone(),
@@ -709,6 +724,7 @@ impl InstallMetadata {
         Ok(Self {
             schema_version: wire.schema_version,
             source: wire.source,
+            catalog_ref: wire.catalog_ref,
             pack_version: wire.pack_version,
             target: wire.target,
             abi_version: wire.abi_version,
@@ -724,6 +740,7 @@ pub struct InstalledPackSummary {
     version: String,
     description: String,
     source: Option<PackSource>,
+    catalog_ref: Option<String>,
     languages: Vec<LanguageSlug>,
     extensions: Vec<String>,
     path: Utf8PathBuf,
@@ -749,6 +766,12 @@ impl InstalledPackSummary {
     #[must_use]
     pub const fn source(&self) -> Option<&PackSource> {
         self.source.as_ref()
+    }
+
+    /// The official registry ref the pack was fetched at, when its receipt records one.
+    #[must_use]
+    pub fn catalog_ref(&self) -> Option<&str> {
+        self.catalog_ref.as_deref()
     }
 
     #[must_use]
@@ -1052,10 +1075,11 @@ fn inspect_single_pack(pack_dir: &Utf8Path) -> Result<InstalledPackSummary, Erro
     let manifest_path = pack_dir.join(PACK_MANIFEST_FILE);
     let manifest = PackManifest::load(&manifest_path)?;
     let meta_path = pack_dir.join(INSTALL_META_FILE);
-    let source = if meta_path.is_file() {
-        Some(InstallMetadata::load(&meta_path)?.source)
+    let (source, catalog_ref) = if meta_path.is_file() {
+        let meta = InstallMetadata::load(&meta_path)?;
+        (Some(meta.source), meta.catalog_ref)
     } else {
-        None
+        (None, None)
     };
 
     let mut languages = Vec::new();
@@ -1074,6 +1098,7 @@ fn inspect_single_pack(pack_dir: &Utf8Path) -> Result<InstalledPackSummary, Erro
         version: manifest.metadata().version().to_owned(),
         description: manifest.metadata().description().to_owned(),
         source,
+        catalog_ref,
         languages,
         extensions,
         path: pack_dir.to_owned(),

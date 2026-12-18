@@ -43,6 +43,26 @@ Examples:
   bp lang add --git https://github.com/me/my-lang-pack
   bp lang add --reinstall python";
 
+const LIST_AFTER_LONG_HELP: &str = "\
+Views:
+  (default)    Installed packs: pack, version, extensions, and source.
+  --available  Every official pack: pack, status (installed, available, or corrupt), extensions, and description.
+  --active     Every language active here: language, origin (pack, or config for one defined in `.bp.toml` or --config), display name, and extensions.
+
+Source:
+  catalog:<name>@<ref>  An official pack, fetched at <ref>: the release tag or commit of the bp that installed it. `bp lang update` reinstalls only packs that changed, so an unchanged pack keeps the ref it was installed at; `bp lang update --reinstall` fetches every official pack again at this bp's ref.
+  catalog:<name>        An official pack installed by a bp that didn't record the ref, or from BP_LANG_REGISTRY.
+  path:<dir>            Installed with --path.
+  git:<url>             Installed with --git.
+  local                 A pack directory with no install receipt, such as one copied in by hand.
+
+A pack that can't be read is listed as corrupt, with its path, followed by a warning naming the commands to reinstall or remove it.
+
+Examples:
+  bp lang list
+  bp lang list --available
+  bp lang list --active --config ./bp.toml";
+
 const UPDATE_AFTER_LONG_HELP: &str = "\
 Reinstalls each pack from where it was installed: official packs from the release or commit this bp was built from, --path packs from their directory, and --git packs from their repository. After upgrading bp, run it to get the packs that match the new version.
 
@@ -112,6 +132,7 @@ pub enum LangCommand {
         reinstall: ReinstallMode,
     },
     /// List installed language packs (`--available` catalog packs, or `--active` languages).
+    #[command(after_long_help = LIST_AFTER_LONG_HELP)]
     List {
         /// Show all packs available in the official catalog.
         #[arg(
