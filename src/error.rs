@@ -282,7 +282,7 @@ pub enum Error {
         detail: String,
     },
 
-    #[error("no C compiler found (set CC or install cc/clang/gcc)")]
+    #[error("no C compiler found (set CC, or install cc, clang, gcc, or zig)")]
     CompilerNotFound,
 
     #[error(

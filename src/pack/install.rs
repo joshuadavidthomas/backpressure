@@ -829,7 +829,7 @@ fn compile_grammar(
     let scanner_c = src_dir.join("scanner.c");
     let compiler = find_c_compiler()?;
 
-    let mut cmd = Command::new(&compiler);
+    let mut cmd = compiler_command(&compiler);
     cmd.arg("-O2");
 
     #[cfg(target_os = "macos")]
@@ -875,7 +875,7 @@ fn compile_grammar(
     Ok(())
 }
 
-/// The first of CC, cc, clang and gcc that builds for bp's own architecture: bp can only load a
+/// The first of CC, cc, clang, gcc and zig cc that builds for bp's own architecture: bp can only load a
 /// grammar library built for it. Windows arm64 runners, for one, put an `x86_64` `MinGW` gcc first
 /// on PATH as `cc`.
 fn find_c_compiler() -> Result<String, Error> {
@@ -888,10 +888,11 @@ fn find_c_compiler() -> Result<String, Error> {
     candidates.push(String::from("cc"));
     candidates.push(String::from("clang"));
     candidates.push(String::from("gcc"));
+    candidates.push(String::from("zig cc"));
 
     let mut other_targets = Vec::new();
     for candidate in candidates {
-        let Ok(output) = Command::new(&candidate).arg("-dumpmachine").output() else {
+        let Ok(output) = compiler_command(&candidate).arg("-dumpmachine").output() else {
             continue;
         };
         if !output.status.success() {
@@ -912,6 +913,19 @@ fn find_c_compiler() -> Result<String, Error> {
             found: other_targets.join(", "),
         })
     }
+}
+
+/// The command for a C compiler: CC's value, or a candidate such as `zig cc`. A value that names
+/// an existing file is the program, so a path with spaces works; otherwise the first word is the
+/// program and the rest are its arguments.
+fn compiler_command(compiler: &str) -> Command {
+    if Utf8Path::new(compiler).is_file() {
+        return Command::new(compiler);
+    }
+    let mut words = compiler.split_whitespace();
+    let mut cmd = Command::new(words.next().unwrap_or(compiler));
+    cmd.args(words);
+    cmd
 }
 
 /// Whether a compiler's target triple (from `-dumpmachine`) builds for `arch`, a value of
