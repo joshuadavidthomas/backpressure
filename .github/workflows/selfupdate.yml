@@ -1,0 +1,89 @@
+name: self update
+
+# Run by hand after a stable release, or after changing how releases are built or packaged:
+# installs an older stable release's archive on every release target, then checks that its
+# `bp self update` moves it to GitHub's latest release, replacing the binary (the `self-replace`
+# swap on Windows) and reinstalling its language packs with the new bp's `bp lang update`.
+# It exercises the older release's updater against the published latest release, so run it
+# only once that release is public.
+on:
+  workflow_dispatch:
+    inputs:
+      from:
+        description: "Stable release to update from (vX.Y.Z), older than the latest release"
+        required: true
+        type: string
+
+concurrency:
+  group: selfupdate
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  latest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.latest.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Find the latest release
+        id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FROM: ${{ inputs.from }}
+        run: tools/selfupdate.sh latest "$FROM"
+
+  update:
+    name: update (${{ matrix.os }}-${{ matrix.arch }})
+    needs: latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    permissions:
+      attestations: read # Verify the old archive's provenance.
+      contents: read
+    strategy:
+      fail-fast: false
+      # The release targets, on the runners that build them (build.yml).
+      matrix:
+        include:
+          - { runner: ubuntu-22.04, os: linux, arch: amd64, archive: tar.gz }
+          - { runner: ubuntu-22.04-arm, os: linux, arch: arm64, archive: tar.gz }
+          - { runner: macos-15-intel, os: darwin, arch: amd64, archive: tar.gz }
+          - { runner: macos-15, os: darwin, arch: arm64, archive: tar.gz }
+          - { runner: windows-latest, os: windows, arch: amd64, archive: zip }
+          - { runner: windows-11-arm, os: windows, arch: arm64, archive: zip }
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      FROM: ${{ inputs.from }}
+      TO: ${{ needs.latest.outputs.tag }}
+      ARCHIVE: bp_${{ matrix.os }}_${{ matrix.arch }}.${{ matrix.archive }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The scripts, and the source `bp report src` analyzes after the update.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the old release
+        run: tools/selfupdate.sh install "$FROM" "$ARCHIVE" "$RUNNER_TEMP/bin"
+
+      - name: Update and check
+        env:
+          # Newer updaters send it to api.github.com; older ones ignore it.
+          GITHUB_TOKEN: ${{ github.token }}
+          EXE: ${{ matrix.os == 'windows' && 'bp.exe' || 'bp' }}
+          # Packs and their cache stay inside the job; the old and new bp share them.
+          BP_LANGS_DIR: ${{ runner.temp }}/bp-langs
+          BP_CACHE_DIR: ${{ runner.temp }}/bp-cache
+        run: tools/selfupdate.sh check "$FROM" "$TO" "$RUNNER_TEMP/bin/$EXE"
