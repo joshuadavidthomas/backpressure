@@ -285,6 +285,11 @@ pub enum Error {
     #[error("no C compiler found (set CC or install cc/clang/gcc)")]
     CompilerNotFound,
 
+    #[error(
+        "no C compiler builds for {arch}, which bp needs to load a grammar; found {found} (set CC to one that does)"
+    )]
+    CompilerWrongTarget { arch: &'static str, found: String },
+
     #[error("failed to launch C compiler `{compiler}` for `{language}`: {source}")]
     LaunchCompiler {
         language: String,

@@ -33,7 +33,7 @@ use crate::render::ColorPreference;
 use crate::render::PackListScope;
 
 const ADD_AFTER_LONG_HELP: &str = "\
-Official packs come from the backpressure repository at the release or commit this bp was built from, so they always match this version of bp (`bp --version` names the commit when it is not a release). Installing fetches the pack with git and compiles its grammar with a C compiler (CC, or cc, clang, or gcc); analysis runs afterwards stay offline.
+Official packs come from the backpressure repository at the release or commit this bp was built from, so they always match this version of bp (`bp --version` names the commit when it is not a release). Installing fetches the pack with git and compiles its grammar with the first C compiler that builds for bp's architecture (CC, then cc, clang, or gcc); analysis runs afterwards stay offline.
 
 --path and --git install a pack from a directory or git repository instead. Setting BP_LANG_REGISTRY to a directory or git URL makes official pack names install from there; a git URL is read at its default branch.
 

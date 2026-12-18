@@ -55,13 +55,6 @@ jobs:
           restore-keys: |
             bp-langs-1-${{ matrix.os }}-
 
-      - name: Diagnose C compilers (temporary)
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          for c in cc clang gcc; do echo "== $c"; command -v $c || continue; $c --version | head -2; $c -dumpmachine || true; done
-          echo "== cl"; command -v cl || true
-
       - name: Run tests
         env:
           BP_CACHE_DIR: ${{ runner.temp }}/bp-cache
