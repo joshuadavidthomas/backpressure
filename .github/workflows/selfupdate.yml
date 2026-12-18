@@ -68,9 +68,6 @@ jobs:
       FROM: ${{ inputs.from }}
       TO: ${{ needs.latest.outputs.tag }}
       ARCHIVE: bp_${{ matrix.os }}_${{ matrix.arch }}.${{ matrix.archive }}
-      # Packs and their cache stay inside the job; the old and new bp share them.
-      BP_LANGS_DIR: ${{ runner.temp }}/bp-langs
-      BP_CACHE_DIR: ${{ runner.temp }}/bp-cache
     defaults:
       run:
         shell: bash
@@ -106,6 +103,9 @@ jobs:
           # Newer updaters send it to api.github.com; older ones ignore it.
           GITHUB_TOKEN: ${{ github.token }}
           EXE: ${{ matrix.os == 'windows' && 'bp.exe' || 'bp' }}
+          # Packs and their cache stay inside the job; the old and new bp share them.
+          BP_LANGS_DIR: ${{ runner.temp }}/bp-langs
+          BP_CACHE_DIR: ${{ runner.temp }}/bp-cache
         run: |
           set -uo pipefail
           bin=$RUNNER_TEMP/bin
