@@ -18,6 +18,8 @@ and this project attempts to adhere to [Semantic Versioning](https://semver.org/
 
 ## [Unreleased]
 
+## [0.2.0]
+
 ### Added
 
 - Added language packs for Astro, CUDA, GLSL, HLSL, HTML, Luau, Objective-C, Odin, Razor, Slang, Starlark, Svelte, Templ, Vue, and WGSL.
@@ -48,7 +50,7 @@ and this project attempts to adhere to [Semantic Versioning](https://semver.org/
 - `bp self check` and `bp self update` now use `GITHUB_TOKEN` or `GH_TOKEN`, and explain GitHub rate-limit errors.
 - `bp diff`, `bp hotspots`, and every `bp report` view now name missing language packs, as the `bp report` overview already did.
 
-## [0.1.0] - 2026-12-14
+## [0.1.0]
 
 Initial release! 🎉
 
@@ -76,5 +78,6 @@ Initial release! 🎉
 - Josh Thomas <josh@joshthomas.dev> (maintainer)
 - Han Ming ([@hanming5](https://github.com/hanming5)), thanks for [#53](https://github.com/joshuadavidthomas/backpressure/pull/53)!
 
-[unreleased]: https://github.com/joshuadavidthomas/backpressure/compare/v0.1.0...HEAD
+[unreleased]: https://github.com/joshuadavidthomas/backpressure/compare/v0.2.0...HEAD
 [0.1.0]: https://github.com/joshuadavidthomas/backpressure/releases/tag/v0.1.0
+[0.2.0]: https://github.com/joshuadavidthomas/backpressure/releases/tag/v0.2.0
