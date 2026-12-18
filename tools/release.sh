@@ -34,18 +34,14 @@ die() {
 
 is_rc() { [[ $tag == *-rc* ]]; }
 
-# The body of CHANGELOG.md's `## [NAME]` section (an optional ` - YYYY-MM-DD` may follow the
-# heading), without the blank lines around it. Stops at the next `## ` heading or at the link
-# definitions that close the file.
+# The body of CHANGELOG.md's `## [NAME]` section, without the blank lines around it. Stops at the
+# next `## ` heading or at the link definitions that close the file.
 section() {
 	awk -v name="$1" '
 		BEGIN { heading = "## [" name "]" }
 		found && (/^## / || /^\[[^]]+\]: /) { exit }
 		found { lines[++n] = $0 }
-		!found && (index($0, heading) == 1) {
-			rest = substr($0, length(heading) + 1)
-			if (rest == "" || rest ~ /^ - [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/) found = 1
-		}
+		!found && $0 == heading { found = 1 }
 		END {
 			if (!found) exit 1
 			first = 1; last = n
