@@ -829,7 +829,7 @@ fn compile_grammar(
     let scanner_c = src_dir.join("scanner.c");
     let compiler = find_c_compiler()?;
 
-    let mut cmd = Command::new(&compiler);
+    let mut cmd = compiler_command(&compiler);
     cmd.arg("-O2");
 
     #[cfg(target_os = "macos")]
@@ -875,6 +875,9 @@ fn compile_grammar(
     Ok(())
 }
 
+/// The first of CC, cc, clang, gcc and zig cc that builds for bp's own architecture: bp can only load a
+/// grammar library built for it. Windows arm64 runners, for one, put an `x86_64` `MinGW` gcc first
+/// on PATH as `cc`.
 fn find_c_compiler() -> Result<String, Error> {
     let mut candidates = Vec::new();
     if let Ok(cc) = std::env::var("CC")
@@ -885,18 +888,51 @@ fn find_c_compiler() -> Result<String, Error> {
     candidates.push(String::from("cc"));
     candidates.push(String::from("clang"));
     candidates.push(String::from("gcc"));
+    candidates.push(String::from("zig cc"));
 
+    let mut other_targets = Vec::new();
     for candidate in candidates {
-        if Command::new(&candidate)
-            .arg("--version")
-            .output()
-            .is_ok_and(|out| out.status.success())
-        {
+        let Ok(output) = compiler_command(&candidate).arg("-dumpmachine").output() else {
+            continue;
+        };
+        if !output.status.success() {
+            continue;
+        }
+        let target = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if targets_arch(&target, std::env::consts::ARCH) {
             return Ok(candidate);
         }
+        other_targets.push(format!("{candidate} ({target})"));
     }
 
-    Err(Error::CompilerNotFound)
+    if other_targets.is_empty() {
+        Err(Error::CompilerNotFound)
+    } else {
+        Err(Error::CompilerWrongTarget {
+            arch: std::env::consts::ARCH,
+            found: other_targets.join(", "),
+        })
+    }
+}
+
+/// The command for a C compiler: CC's value, or a candidate such as `zig cc`. A value that names
+/// an existing file is the program, so a path with spaces works; otherwise the first word is the
+/// program and the rest are its arguments.
+fn compiler_command(compiler: &str) -> Command {
+    if Utf8Path::new(compiler).is_file() {
+        return Command::new(compiler);
+    }
+    let mut words = compiler.split_whitespace();
+    let mut cmd = Command::new(words.next().unwrap_or(compiler));
+    cmd.args(words);
+    cmd
+}
+
+/// Whether a compiler's target triple (from `-dumpmachine`) builds for `arch`, a value of
+/// `std::env::consts::ARCH`. Apple's compilers name aarch64 `arm64`.
+fn targets_arch(target: &str, arch: &str) -> bool {
+    let target_arch = target.split('-').next().unwrap_or_default();
+    target_arch == arch || (arch == "aarch64" && target_arch == "arm64")
 }
 
 fn copy_file(src: &Utf8Path, dst: &Utf8Path) -> Result<(), Error> {
@@ -933,3 +969,6 @@ fn capitalize(slug: &str) -> String {
         None => String::new(),
     }
 }
+
+#[cfg(test)]
+mod tests;

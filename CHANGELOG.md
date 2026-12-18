@@ -18,6 +18,14 @@ and this project attempts to adhere to [Semantic Versioning](https://semver.org/
 
 ## [Unreleased]
 
+### Added
+
+- `bp lang add` falls back to `zig cc` when no other C compiler is found, and CC may now include arguments, such as `CC="zig cc"`.
+
+### Fixed
+
+- `bp lang add` now compiles grammars with the first C compiler that builds for bp's architecture, so packs load on Windows arm64, where an x86_64 `cc` comes first on PATH.
+
 ## [0.2.0]
 
 ### Added
