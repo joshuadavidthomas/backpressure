@@ -18,6 +18,8 @@ and this project attempts to adhere to [Semantic Versioning](https://semver.org/
 
 ## [Unreleased]
 
+## [0.2.1]
+
 ### Added
 
 - `bp lang add` falls back to `zig cc` when no other C compiler is found, and CC may now include arguments, such as `CC="zig cc"`.
@@ -86,6 +88,7 @@ Initial release! 🎉
 - Josh Thomas <josh@joshthomas.dev> (maintainer)
 - Han Ming ([@hanming5](https://github.com/hanming5)), thanks for [#53](https://github.com/joshuadavidthomas/backpressure/pull/53)!
 
-[unreleased]: https://github.com/joshuadavidthomas/backpressure/compare/v0.2.0...HEAD
+[unreleased]: https://github.com/joshuadavidthomas/backpressure/compare/v0.2.1...HEAD
 [0.1.0]: https://github.com/joshuadavidthomas/backpressure/releases/tag/v0.1.0
 [0.2.0]: https://github.com/joshuadavidthomas/backpressure/releases/tag/v0.2.0
+[0.2.1]: https://github.com/joshuadavidthomas/backpressure/releases/tag/v0.2.1
