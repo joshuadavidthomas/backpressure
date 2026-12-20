@@ -11,6 +11,9 @@
 //!   SHA-256 digest GitHub reports for it, and only the `bp` (`bp.exe`) file at the archive's
 //!   root is installed.
 //! - The new executable is staged beside the old one and swapped in by a rename.
+//!
+//! A `bp` another tool installed (cargo, mise, or a packager; see [`InstallOwner`]) is never
+//! replaced: `bp self update` compares versions and prints that tool's instructions instead.
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -30,6 +33,15 @@ use sha2::Sha256;
 use tempfile::NamedTempFile;
 use thiserror::Error;
 use ureq::http::Response;
+
+mod owner;
+
+pub use owner::CargoInstall;
+pub use owner::CargoRoot;
+pub use owner::CargoSource;
+pub use owner::InstallOwner;
+pub use owner::Manager;
+pub use owner::MiseInstall;
 
 const REPOSITORY: &str = "joshuadavidthomas/backpressure";
 const GITHUB_API: &str = "https://api.github.com";
@@ -118,10 +130,27 @@ pub enum SelfUpdateError {
     UnstableBuild { version: String },
 
     #[error(
-        "bp at {} was installed by cargo; update it with `cargo install backpressure`",
-        path.display()
+        "{}{}",
+        latest_release_clause(*latest),
+        managed_update_advice(format_args!("bp at {} is managed by {manager}", path.display()), manager)
     )]
-    CargoInstall { path: PathBuf },
+    Managed {
+        path: PathBuf,
+        manager: Manager,
+        /// The latest release, when bp checked.
+        latest: Option<StableVersion>,
+    },
+
+    #[error(
+        "could not check for a newer release: {source}\n{}",
+        managed_update_advice(format_args!("bp at {} is managed by {manager}", path.display()), manager)
+    )]
+    ManagedCheckFailed {
+        path: PathBuf,
+        manager: Manager,
+        #[source]
+        source: Box<SelfUpdateError>,
+    },
 
     #[error("release {latest} is not newer than this bp ({current})")]
     NotNewer {
@@ -160,6 +189,16 @@ pub enum SelfUpdateError {
 
     #[error("{} changed while the update was downloading; nothing was replaced", path.display())]
     ExecutableChanged { path: PathBuf },
+
+    #[error(
+        "can't write to {}: {source}; if a package manager installed bp, update it with that, then run `bp lang update`",
+        path.display()
+    )]
+    NotWritable {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
 
     #[error("{action} {}: {source}", path.display())]
     Io {
@@ -330,6 +369,57 @@ fn io_error(action: &'static str, path: &Path) -> impl FnOnce(io::Error) -> Self
     }
 }
 
+/// Like [`io_error`], for a write beside the executable: a permission or read-only failure there
+/// means bp can't replace itself, which [`SelfUpdateError::NotWritable`] explains.
+fn write_error(action: &'static str, path: &Path) -> impl FnOnce(io::Error) -> SelfUpdateError {
+    let path = path.to_path_buf();
+    move |source| {
+        let kind = source.kind();
+        if kind == io::ErrorKind::PermissionDenied || kind == io::ErrorKind::ReadOnlyFilesystem {
+            SelfUpdateError::NotWritable { path, source }
+        } else {
+            SelfUpdateError::Io {
+                action,
+                path,
+                source,
+            }
+        }
+    }
+}
+
+/// Refuse to touch `executable`, which `manager` updates.
+fn managed(
+    executable: &Executable,
+    manager: &Manager,
+    latest: Option<StableVersion>,
+) -> SelfUpdateError {
+    SelfUpdateError::Managed {
+        path: executable.path.clone(),
+        manager: manager.clone(),
+        latest,
+    }
+}
+
+fn latest_release_clause(latest: Option<StableVersion>) -> String {
+    latest.map_or_else(String::new, |latest| {
+        format!("the latest release is bp {latest}; ")
+    })
+}
+
+/// How to update a `bp` that `manager` manages, then refresh its packs, following `lead`, a
+/// clause such as "bp at /usr/bin/bp is managed by mise". The result has no final period.
+#[must_use]
+pub fn managed_update_advice(lead: fmt::Arguments<'_>, manager: &Manager) -> String {
+    let instruction = manager.instruction();
+    match manager {
+        // The packager's message is its own sentence or more.
+        Manager::Packager(_) => format!("{lead}: {instruction}\nThen run `bp lang update`"),
+        Manager::Cargo(_) | Manager::Mise(_) => {
+            format!("{lead}, so {instruction}, then run `bp lang update`")
+        }
+    }
+}
+
 /// An exact stable release version, `vMAJOR.MINOR.PATCH` with no leading zeros.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct StableVersion {
@@ -425,7 +515,8 @@ struct Platform {
 }
 
 impl Platform {
-    fn this_platform() -> Result<Self, SelfUpdateError> {
+    /// The platform bp runs on, when releases include an archive for it.
+    fn this_platform() -> Option<Self> {
         let os = match std::env::consts::OS {
             "linux" => Some(Os::Linux),
             "macos" => Some(Os::Darwin),
@@ -437,13 +528,10 @@ impl Platform {
             "aarch64" => Some(Arch::Arm64),
             _ => None,
         };
-        match (os, arch) {
-            (Some(os), Some(arch)) => Ok(Self { os, arch }),
-            _ => Err(SelfUpdateError::UnsupportedPlatform {
-                os: std::env::consts::OS,
-                arch: std::env::consts::ARCH,
-            }),
-        }
+        Some(Self {
+            os: os?,
+            arch: arch?,
+        })
     }
 
     fn asset_name(self) -> String {
@@ -594,15 +682,6 @@ enum Swap {
     SelfReplace,
 }
 
-/// Who manages the installed executable.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InstallOwner {
-    /// A standalone binary that `bp self update` replaces.
-    Standalone,
-    /// `cargo install`, under `$CARGO_HOME/bin`: cargo updates it.
-    Cargo,
-}
-
 /// The running executable and who owns it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Executable {
@@ -619,7 +698,7 @@ impl Executable {
         let path = std::env::current_exe()
             .and_then(std::fs::canonicalize)
             .map_err(SelfUpdateError::LocateExecutable)?;
-        let owner = install_owner(&path, cargo_home().as_deref());
+        let owner = InstallOwner::of(&path);
         Ok(Self { path, owner })
     }
 
@@ -629,24 +708,8 @@ impl Executable {
     }
 
     #[must_use]
-    pub fn owner(&self) -> InstallOwner {
-        self.owner
-    }
-}
-
-fn cargo_home() -> Option<PathBuf> {
-    if let Some(home) = std::env::var_os("CARGO_HOME").filter(|home| !home.is_empty()) {
-        return Some(PathBuf::from(home));
-    }
-    std::env::home_dir().map(|home| home.join(".cargo"))
-}
-
-/// `Cargo` when `executable` is in `<cargo_home>/bin`.
-fn install_owner(executable: &Path, cargo_home: Option<&Path>) -> InstallOwner {
-    let cargo_bin = cargo_home.and_then(|home| std::fs::canonicalize(home.join("bin")).ok());
-    match (cargo_bin, executable.parent()) {
-        (Some(bin), Some(dir)) if bin == dir => InstallOwner::Cargo,
-        _ => InstallOwner::Standalone,
+    pub fn owner(&self) -> &InstallOwner {
+        &self.owner
     }
 }
 
@@ -663,15 +726,14 @@ pub enum UpdateStatus {
 
 /// The latest release and how the running `bp` compares to it.
 #[derive(Debug, Clone)]
-pub struct Check {
+pub struct Comparison {
     current: CurrentBuild,
     latest: StableVersion,
     release_url: String,
-    asset: Asset,
     status: UpdateStatus,
 }
 
-impl Check {
+impl Comparison {
     #[must_use]
     pub fn current(&self) -> &CurrentBuild {
         &self.current
@@ -692,6 +754,30 @@ impl Check {
     pub fn status(&self) -> UpdateStatus {
         self.status
     }
+}
+
+/// A [`Comparison`] plus the verified archive for this platform, which [`Updater::apply`]
+/// installs.
+#[derive(Debug, Clone)]
+pub struct Check {
+    comparison: Comparison,
+    asset: Asset,
+}
+
+impl Check {
+    #[must_use]
+    pub fn comparison(&self) -> &Comparison {
+        &self.comparison
+    }
+}
+
+/// What `bp self update` should do, decided by [`Updater::plan`].
+#[derive(Debug, Clone)]
+pub enum Plan {
+    /// The running `bp` is the latest release, or newer.
+    UpToDate(StableVersion),
+    /// A newer release for [`Updater::apply`] to install.
+    Install(Check),
 }
 
 #[derive(Debug, Clone)]
@@ -740,7 +826,8 @@ pub enum Applied {
 pub struct Updater {
     api_base: String,
     urls: UrlPolicy,
-    platform: Platform,
+    /// `None` when releases have no archive for this platform.
+    platform: Option<Platform>,
     current: CurrentBuild,
     swap: Swap,
     token: Option<GitHubToken>,
@@ -748,30 +835,29 @@ pub struct Updater {
 }
 
 impl Updater {
-    /// An updater for this build of `bp` on this platform.
-    ///
-    /// # Errors
-    /// When this platform has no release archives.
-    pub fn for_this_build() -> Result<Self, SelfUpdateError> {
+    /// An updater for this build of `bp` on this platform. On a platform without release
+    /// archives it can still compare versions, but [`Updater::check`] fails.
+    #[must_use]
+    pub fn for_this_build() -> Self {
         let swap = if cfg!(windows) {
             Swap::SelfReplace
         } else {
             Swap::Rename
         };
-        Ok(Self::new(
+        Self::new(
             GITHUB_API.to_owned(),
             UrlPolicy::GitHub,
-            Platform::this_platform()?,
+            Platform::this_platform(),
             CurrentBuild::this_build(),
             swap,
             GitHubToken::from_env(),
-        ))
+        )
     }
 
     fn new(
         api_base: String,
         urls: UrlPolicy,
-        platform: Platform,
+        platform: Option<Platform>,
         current: CurrentBuild,
         swap: Swap,
         token: Option<GitHubToken>,
@@ -805,12 +891,88 @@ impl Updater {
         &self.current
     }
 
-    /// Fetch the latest stable release and compare it with the running `bp`.
+    /// The platform whose release archive this updater installs.
+    fn platform(&self) -> Result<Platform, SelfUpdateError> {
+        self.platform.ok_or(SelfUpdateError::UnsupportedPlatform {
+            os: std::env::consts::OS,
+            arch: std::env::consts::ARCH,
+        })
+    }
+
+    /// Fetch the latest stable release and compare its version with the running `bp`. Unlike
+    /// [`Updater::check`], this ignores the release's archives, so it works on any platform.
     ///
     /// # Errors
-    /// When GitHub can't be reached, no stable release exists, or the release lacks a valid
-    /// archive for this platform.
+    /// When GitHub can't be reached or no stable release exists.
+    pub fn compare(&self) -> Result<Comparison, SelfUpdateError> {
+        self.compare_release(&self.latest_release()?)
+    }
+
+    /// Fetch the latest stable release, compare it with the running `bp`, and select the
+    /// release's archive for this platform.
+    ///
+    /// # Errors
+    /// When this platform has no release archives, GitHub can't be reached, no stable release
+    /// exists, or the release lacks a valid archive for this platform.
     pub fn check(&self) -> Result<Check, SelfUpdateError> {
+        let platform = self.platform()?;
+        let release = self.latest_release()?;
+        let comparison = self.compare_release(&release)?;
+        let asset = self.select_asset(platform, &release)?;
+        Ok(Check { comparison, asset })
+    }
+
+    /// What `bp self check` reports for an executable `owner` manages: a managed `bp` never
+    /// installs a release archive, so only versions are compared; a standalone one also needs a
+    /// valid archive for this platform, as [`Updater::check`] requires.
+    ///
+    /// # Errors
+    /// As [`Updater::compare`] for a managed `bp` and [`Updater::check`] for a standalone one.
+    pub fn compare_for(&self, owner: &InstallOwner) -> Result<Comparison, SelfUpdateError> {
+        match owner {
+            InstallOwner::Managed(_) => self.compare(),
+            InstallOwner::Standalone => self.check().map(|check| check.comparison),
+        }
+    }
+
+    /// Decide what `bp self update` does for `executable`.
+    ///
+    /// A `bp` a packager built is refused without asking GitHub. One cargo or mise manages is
+    /// compared with the latest release and is [`Plan::UpToDate`] or refused with that tool's
+    /// instructions. A standalone `bp` is refused without asking GitHub when it is not a stable
+    /// release build or not named `bp` (`bp.exe`); otherwise it is checked like
+    /// [`Updater::check`].
+    ///
+    /// # Errors
+    /// When another tool manages `executable` and it is not up to date (or the comparison
+    /// failed), the standalone `executable` can't replace itself, or the check fails.
+    pub fn plan(&self, executable: &Executable) -> Result<Plan, SelfUpdateError> {
+        let Some(manager) = executable.owner.manager() else {
+            let current = self.installable(executable)?;
+            let check = self.check()?;
+            return Ok(match check.comparison.status {
+                UpdateStatus::Available => Plan::Install(check),
+                UpdateStatus::UpToDate | UpdateStatus::NotComparable => Plan::UpToDate(current),
+            });
+        };
+        if matches!(manager, Manager::Packager(_)) {
+            return Err(managed(executable, manager, None));
+        }
+        let comparison = self
+            .compare()
+            .map_err(|source| SelfUpdateError::ManagedCheckFailed {
+                path: executable.path.clone(),
+                manager: manager.clone(),
+                source: Box::new(source),
+            })?;
+        match (comparison.status, &comparison.current) {
+            (UpdateStatus::UpToDate, CurrentBuild::Stable(current)) => Ok(Plan::UpToDate(*current)),
+            _ => Err(managed(executable, manager, Some(comparison.latest))),
+        }
+    }
+
+    /// GitHub's latest release, as its API reports it.
+    fn latest_release(&self) -> Result<GitHubRelease, SelfUpdateError> {
         let url = format!("{}/repos/{REPOSITORY}/releases/latest", self.api_base);
         self.urls.check(&url)?;
         let mut request = self
@@ -841,12 +1003,10 @@ impl Updater {
                 url: url.clone(),
                 source,
             })?;
-        let release: GitHubRelease =
-            serde_json::from_slice(&body).map_err(SelfUpdateError::Metadata)?;
-        self.check_release(release)
+        serde_json::from_slice(&body).map_err(SelfUpdateError::Metadata)
     }
 
-    fn check_release(&self, release: GitHubRelease) -> Result<Check, SelfUpdateError> {
+    fn compare_release(&self, release: &GitHubRelease) -> Result<Comparison, SelfUpdateError> {
         let not_stable = |reason| SelfUpdateError::NotStable {
             tag: release.tag_name.clone(),
             reason,
@@ -860,23 +1020,25 @@ impl Updater {
         let latest = StableVersion::parse_tag(&release.tag_name)
             .ok_or_else(|| not_stable(NotStableReason::Tag))?;
         self.urls.check(&release.html_url)?;
-        let asset = self.select_asset(&release)?;
         let status = match &self.current {
             CurrentBuild::Stable(current) if *current < latest => UpdateStatus::Available,
             CurrentBuild::Stable(_) => UpdateStatus::UpToDate,
             CurrentBuild::Unstable(_) => UpdateStatus::NotComparable,
         };
-        Ok(Check {
+        Ok(Comparison {
             current: self.current.clone(),
             latest,
-            release_url: release.html_url,
-            asset,
+            release_url: release.html_url.clone(),
             status,
         })
     }
 
-    fn select_asset(&self, release: &GitHubRelease) -> Result<Asset, SelfUpdateError> {
-        let name = self.platform.asset_name();
+    fn select_asset(
+        &self,
+        platform: Platform,
+        release: &GitHubRelease,
+    ) -> Result<Asset, SelfUpdateError> {
+        let name = platform.asset_name();
         let mut matching = release.assets.iter().filter(|asset| asset.name == name);
         let missing = |duplicate| SelfUpdateError::MissingAsset {
             tag: release.tag_name.clone(),
@@ -909,19 +1071,12 @@ impl Updater {
         })
     }
 
-    /// The running release's version, when `executable` is one `bp self update` may replace:
-    /// cargo doesn't own it, this is a stable release build, and it is named `bp` (`bp.exe`). Needs no
-    /// network, so `bp self update` can refuse before asking GitHub.
-    ///
-    /// # Errors
-    /// When cargo owns the executable, this is not a stable release build, or the executable has
-    /// another name.
-    pub fn installable(&self, executable: &Executable) -> Result<StableVersion, SelfUpdateError> {
-        if executable.owner == InstallOwner::Cargo {
-            return Err(SelfUpdateError::CargoInstall {
-                path: executable.path.clone(),
-            });
-        }
+    /// The running release's version, when the standalone `executable` is one `bp self update`
+    /// may replace: this platform has release archives, this is a stable release build, and the
+    /// executable is named `bp` (`bp.exe`). Needs no network, so `bp self update` can refuse
+    /// before asking GitHub.
+    fn installable(&self, executable: &Executable) -> Result<StableVersion, SelfUpdateError> {
+        let platform = self.platform()?;
         let current = match &self.current {
             CurrentBuild::Stable(version) => *version,
             CurrentBuild::Unstable(version) => {
@@ -930,7 +1085,7 @@ impl Updater {
                 });
             }
         };
-        let expected = self.platform.executable_name();
+        let expected = platform.executable_name();
         let name = executable
             .path
             .file_name()
@@ -948,22 +1103,25 @@ impl Updater {
     /// from a later step in [`Applied::InstalledWithError`].
     ///
     /// # Errors
-    /// When cargo owns the executable, this is not a stable release build, the release is not newer,
-    /// or downloading, verifying, extracting, or staging the new executable fails.
+    /// When another tool manages the executable, it can't replace itself (see [`Updater::plan`]),
+    /// the release is not newer, or downloading, verifying, extracting, or staging the new
+    /// executable fails.
     pub fn apply(
         &self,
         check: &Check,
         executable: &Executable,
     ) -> Result<Applied, SelfUpdateError> {
+        let latest = check.comparison.latest;
+        if let Some(manager) = executable.owner.manager() {
+            return Err(managed(executable, manager, Some(latest)));
+        }
         let target = executable.path();
         let current = self.installable(executable)?;
-        if check.latest <= current {
-            return Err(SelfUpdateError::NotNewer {
-                current,
-                latest: check.latest,
-            });
+        if latest <= current {
+            return Err(SelfUpdateError::NotNewer { current, latest });
         }
-        let expected = self.platform.executable_name();
+        let platform = self.platform()?;
+        let expected = platform.executable_name();
         let dir = target
             .parent()
             .ok_or_else(|| SelfUpdateError::LocateExecutable(io::ErrorKind::NotFound.into()))?;
@@ -972,19 +1130,20 @@ impl Updater {
             .map_err(io_error("read", target))?
             .permissions();
 
+        // Fails before any download when bp can't write beside the executable.
         let mut archive = tempfile::Builder::new()
             .prefix(".bp-download-")
             .tempfile_in(dir)
-            .map_err(io_error("create a temporary file in", dir))?;
+            .map_err(write_error("create a temporary file in", dir))?;
         self.download(&check.asset, archive.as_file_mut())?;
 
         let mut stage = tempfile::Builder::new()
             .prefix(".bp-update-")
             .tempfile_in(dir)
-            .map_err(io_error("create a temporary file in", dir))?;
+            .map_err(write_error("create a temporary file in", dir))?;
         extract(
             &check.asset.name,
-            self.platform.archive(),
+            platform.archive(),
             archive.as_file_mut(),
             expected,
             stage.as_file_mut(),
@@ -1007,7 +1166,7 @@ impl Updater {
         }
         let installed = Installed {
             previous: current,
-            version: check.latest,
+            version: latest,
             executable: target.to_path_buf(),
         };
         let after_swap = self.swap(stage, target)?;
@@ -1026,15 +1185,13 @@ impl Updater {
     ) -> Result<Result<(), SelfUpdateError>, SelfUpdateError> {
         match self.swap {
             Swap::Rename => {
-                stage.persist(target).map_err(|err| SelfUpdateError::Io {
-                    action: "replace",
-                    path: target.to_path_buf(),
-                    source: err.error,
-                })?;
+                stage
+                    .persist(target)
+                    .map_err(|err| write_error("replace", target)(err.error))?;
                 Ok(sync_parent(target))
             }
             Swap::SelfReplace => {
-                self_replace::self_replace(stage.path()).map_err(io_error("replace", target))?;
+                self_replace::self_replace(stage.path()).map_err(write_error("replace", target))?;
                 Ok(stage.close().map_err(io_error("remove", target)))
             }
         }

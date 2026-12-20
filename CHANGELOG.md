@@ -18,6 +18,21 @@ and this project attempts to adhere to [Semantic Versioning](https://semver.org/
 
 ## [Unreleased]
 
+### Added
+
+- Packagers can build `bp` with `BP_SELF_UPDATE_DISABLED_MESSAGE` set to their update instructions. `bp self update` then shows them, with a reminder to run `bp lang update`, instead of replacing itself.
+
+### Changed
+
+- `bp self update` leaves alone a `bp` that cargo, mise, or a package manager manages, and prints the command that updates it with that tool, followed by `bp lang update`. For cargo and mise it still checks GitHub first, and exits 0 when that `bp` is already the latest release.
+- `bp self check` suggests the command that updates a `bp` cargo, mise, or a package manager manages, instead of `bp self update`.
+
+### Fixed
+
+- `bp self update` now recognizes a `bp` installed by `cargo install` or `cargo binstall` in any install root, not only `~/.cargo/bin`, and one installed by mise, instead of replacing it.
+- `bp self update` and `bp self check` now compare versions for a `bp` another tool manages even when the release has no archive for this platform.
+- `bp self update` explains how to update a `bp` in a directory it can't write to, instead of failing with a bare permission error.
+
 ## [0.2.1]
 
 ### Added
