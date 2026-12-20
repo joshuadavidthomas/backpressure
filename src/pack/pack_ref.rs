@@ -29,8 +29,10 @@ pub fn choose(
 }
 
 /// The `bp --version` line: the version, plus where packs come from when that isn't its tag.
-pub fn long_version(version: &str, pack_ref: &str) -> String {
-    if pack_ref == format!("v{version}") {
+/// A release (`release_tag` is set) prints only the version, even when its packs come from the
+/// commit a crates.io package was published from rather than the tag itself.
+pub fn long_version(version: &str, pack_ref: &str, release_tag: Option<&str>) -> String {
+    if release_tag.is_some() || pack_ref == format!("v{version}") {
         version.to_owned()
     } else {
         format!("{version} (packs from {pack_ref})")
@@ -119,11 +121,17 @@ mod tests {
 
     #[test]
     fn long_version_names_the_ref_only_when_it_is_not_the_tag() {
-        assert_eq!(long_version("0.1.0", "v0.1.0"), "0.1.0");
+        assert_eq!(long_version("0.1.0", "v0.1.0", None), "0.1.0");
         assert_eq!(
-            long_version("0.1.0", SHA),
+            long_version("0.1.0", SHA, None),
             format!("0.1.0 (packs from {SHA})")
         );
+    }
+
+    #[test]
+    fn long_version_of_a_release_omits_the_ref() {
+        assert_eq!(long_version("0.1.0", SHA, Some("v0.1.0")), "0.1.0");
+        assert_eq!(long_version("0.1.0", "v0.1.0", Some("v0.1.0")), "0.1.0");
     }
 
     #[test]
