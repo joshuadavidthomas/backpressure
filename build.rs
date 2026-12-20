@@ -63,12 +63,12 @@ fn embed_pack_ref(manifest_dir: &Path) -> Result<(), Box<dyn Error>> {
         git_head.as_deref(),
         &version,
     );
+    let release_tag = pack_ref::release_tag(override_ref.as_deref(), vcs_info.as_deref(), &version);
     println!("cargo::rustc-env=BP_PACK_REF={pack_ref}");
     println!(
         "cargo::rustc-env=BP_LONG_VERSION={}",
-        pack_ref::long_version(&version, &pack_ref)
+        pack_ref::long_version(&version, &pack_ref, release_tag.as_deref())
     );
-    let release_tag = pack_ref::release_tag(override_ref.as_deref(), vcs_info.as_deref(), &version);
     println!(
         "cargo::rustc-env=BP_RELEASE_TAG={}",
         release_tag.unwrap_or_default()
