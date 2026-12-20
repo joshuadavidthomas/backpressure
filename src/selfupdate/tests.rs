@@ -140,6 +140,11 @@ impl Fixture {
         self.requests.lock().expect("test fixture").clone()
     }
 
+    /// The paths requested so far, in order.
+    fn request_paths(&self) -> Vec<String> {
+        self.requests().into_iter().map(|req| req.path).collect()
+    }
+
     fn updater(&self, platform: Platform, current: CurrentBuild) -> Updater {
         self.updater_with_token(platform, current, None)
     }
@@ -147,6 +152,20 @@ impl Fixture {
     fn updater_with_token(
         &self,
         platform: Platform,
+        current: CurrentBuild,
+        token: Option<&str>,
+    ) -> Updater {
+        self.updater_on(Some(platform), current, token)
+    }
+
+    /// An updater on a platform without release archives.
+    fn unsupported_updater(&self, current: CurrentBuild) -> Updater {
+        self.updater_on(None, current, None)
+    }
+
+    fn updater_on(
+        &self,
+        platform: Option<Platform>,
         current: CurrentBuild,
         token: Option<&str>,
     ) -> Updater {
@@ -215,6 +234,14 @@ impl Fixture {
         }
     }
 
+    /// Like [`Fixture::installed_binary`], for a `bp` that `manager` manages.
+    fn managed_binary(&self, platform: Platform, manager: Manager) -> Executable {
+        Executable {
+            owner: InstallOwner::Managed(manager),
+            ..self.installed_binary(platform)
+        }
+    }
+
     fn leftovers(&self) -> Vec<String> {
         std::fs::read_dir(self.dir.path())
             .expect("test fixture")
@@ -238,6 +265,39 @@ const WINDOWS: Platform = Platform {
     os: Os::Windows,
     arch: Arch::Arm64,
 };
+
+const PACKAGER_MESSAGE: &str = "Update bp with `apt upgrade bp`.";
+
+fn cargo() -> Manager {
+    Manager::Cargo(CargoInstall::new(CargoRoot::Default, CargoSource::CratesIo))
+}
+
+fn mise() -> Manager {
+    Manager::Mise(MiseInstall::new(Some("backpressure".to_owned())))
+}
+
+fn packager() -> Manager {
+    Manager::Packager(PACKAGER_MESSAGE)
+}
+
+/// Every kind of manager, with each variant that changes its instruction.
+fn every_manager() -> Vec<Manager> {
+    vec![
+        cargo(),
+        Manager::Cargo(CargoInstall::new(
+            CargoRoot::Custom(PathBuf::from("/opt/cargo")),
+            CargoSource::Other,
+        )),
+        Manager::Cargo(CargoInstall::new(CargoRoot::Default, CargoSource::Unknown)),
+        mise(),
+        Manager::Mise(MiseInstall::new(None)),
+        packager(),
+    ]
+}
+
+fn metadata_path() -> String {
+    format!("/repos/{REPOSITORY}/releases/latest")
+}
 
 fn release(tag: &str) -> CurrentBuild {
     CurrentBuild::Stable(StableVersion::parse_tag(tag).expect("test fixture"))
@@ -306,15 +366,15 @@ fn up_to_date() {
         .updater(LINUX, release("v0.2.0"))
         .check()
         .expect("test fixture");
-    assert_eq!(check.status(), UpdateStatus::UpToDate);
-    assert_eq!(check.latest().to_string(), "0.2.0");
+    assert_eq!(check.comparison().status(), UpdateStatus::UpToDate);
+    assert_eq!(check.comparison().latest().to_string(), "0.2.0");
 
     // A release newer than the latest one, such as during the release run, is up to date too.
     let check = fixture
         .updater(LINUX, release("v0.3.0"))
         .check()
         .expect("test fixture");
-    assert_eq!(check.status(), UpdateStatus::UpToDate);
+    assert_eq!(check.comparison().status(), UpdateStatus::UpToDate);
 }
 
 #[test]
@@ -329,7 +389,7 @@ fn update_available_installs_into_a_copy_of_a_binary() {
 
         let updater = fixture.updater(platform, release("v0.1.9"));
         let check = updater.check().expect("test fixture");
-        assert_eq!(check.status(), UpdateStatus::Available);
+        assert_eq!(check.comparison().status(), UpdateStatus::Available);
 
         let Applied::Installed(installed) =
             updater.apply(&check, &executable).expect("test fixture")
@@ -391,7 +451,7 @@ fn development_build_can_check_but_not_install() {
         CurrentBuild::Unstable("0.1.0 (packs from abc)".into()),
     );
     let check = updater.check().expect("test fixture");
-    assert_eq!(check.status(), UpdateStatus::NotComparable);
+    assert_eq!(check.comparison().status(), UpdateStatus::NotComparable);
     let err = updater.apply(&check, &executable).expect_err("should fail");
     assert!(
         matches!(err, SelfUpdateError::UnstableBuild { .. }),
@@ -491,36 +551,306 @@ fn no_release_yet() {
 }
 
 #[test]
-fn cargo_install_is_refused() {
+fn standalone_plan_installs_only_a_newer_release() {
     let fixture = Fixture::new();
     fixture.publish("v0.2.0", LINUX);
+    let executable = fixture.installed_binary(LINUX);
 
-    let cargo_home = tempfile::tempdir().expect("test fixture");
-    let bin = cargo_home.path().join("bin");
-    std::fs::create_dir(&bin).expect("test fixture");
-    std::fs::write(bin.join("bp"), b"old").expect("test fixture");
-    let path = std::fs::canonicalize(bin.join("bp")).expect("test fixture");
-    let owner = install_owner(&path, Some(cargo_home.path()));
-    assert_eq!(owner, InstallOwner::Cargo);
-    assert_eq!(
-        install_owner(&path, Some(fixture.dir.path())),
-        InstallOwner::Standalone
+    let plan = fixture
+        .updater(LINUX, release("v0.1.0"))
+        .plan(&executable)
+        .expect("test fixture");
+    assert!(
+        matches!(&plan, Plan::Install(check) if check.comparison().latest().to_string() == "0.2.0"),
+        "{plan:?}"
     );
-    assert_eq!(install_owner(&path, None), InstallOwner::Standalone);
+    for current in ["v0.2.0", "v0.3.0"] {
+        let plan = fixture
+            .updater(LINUX, release(current))
+            .plan(&executable)
+            .expect("test fixture");
+        assert!(
+            matches!(plan, Plan::UpToDate(version) if version.tag() == current),
+            "{current}: {plan:?}"
+        );
+    }
+}
 
+#[test]
+fn standalone_refusals_need_no_network() {
+    let fixture = Fixture::new();
+    fixture.publish("v0.2.0", LINUX);
+    let executable = fixture.installed_binary(LINUX);
+    let renamed = Executable {
+        path: fixture.dir.path().join("backpressure"),
+        owner: InstallOwner::Standalone,
+    };
+
+    let err = fixture
+        .updater(
+            LINUX,
+            CurrentBuild::Unstable("0.1.0 (packs from abc)".into()),
+        )
+        .plan(&executable)
+        .expect_err("should fail");
+    assert!(
+        matches!(err, SelfUpdateError::UnstableBuild { .. }),
+        "{err}"
+    );
+    let err = fixture
+        .updater(LINUX, release("v0.1.0"))
+        .plan(&renamed)
+        .expect_err("should fail");
+    assert!(
+        matches!(err, SelfUpdateError::ExecutableName { .. }),
+        "{err}"
+    );
+    let err = fixture
+        .unsupported_updater(release("v0.1.0"))
+        .plan(&executable)
+        .expect_err("should fail");
+    assert!(
+        matches!(err, SelfUpdateError::UnsupportedPlatform { .. }),
+        "{err}"
+    );
+    assert_eq!(fixture.request_paths(), Vec::<String>::new());
+}
+
+#[test]
+fn packager_is_refused_before_anything_else_without_network() {
+    let fixture = Fixture::new();
+    fixture.publish("v0.2.0", LINUX);
+    // A distro's source build is a development build, often on a platform without release
+    // archives, and need not be named `bp`; the packager's refusal still comes first.
+    let executable = Executable {
+        path: fixture.dir.path().join("backpressure"),
+        owner: InstallOwner::Managed(packager()),
+    };
+    let updater =
+        fixture.unsupported_updater(CurrentBuild::Unstable("0.2.0 (packs from abc)".into()));
+
+    let err = updater.plan(&executable).expect_err("should fail");
+    assert!(
+        matches!(
+            &err,
+            SelfUpdateError::Managed {
+                manager: Manager::Packager(_),
+                latest: None,
+                ..
+            }
+        ),
+        "{err}"
+    );
+    let message = err.to_string();
+    assert!(message.contains(PACKAGER_MESSAGE), "{message}");
+    assert!(message.contains("`bp lang update`"), "{message}");
+    assert_eq!(fixture.request_paths(), Vec::<String>::new());
+}
+
+#[test]
+fn managed_and_up_to_date_asks_only_for_release_metadata() {
+    for manager in [cargo(), mise()] {
+        let fixture = Fixture::new();
+        fixture.publish("v0.2.0", LINUX);
+        let executable = fixture.managed_binary(LINUX, manager.clone());
+        let before = contents(&executable);
+
+        // The latest release, or one newer, as during the release run.
+        for current in ["v0.2.0", "v0.3.0"] {
+            let plan = fixture
+                .updater(LINUX, release(current))
+                .plan(&executable)
+                .expect("test fixture");
+            assert!(
+                matches!(plan, Plan::UpToDate(version) if version.tag() == current),
+                "{manager}, {current}: {plan:?}"
+            );
+        }
+        assert_eq!(
+            fixture.request_paths(),
+            vec![metadata_path(); 2],
+            "{manager}"
+        );
+        assert_eq!(contents(&executable), before, "{manager}");
+    }
+}
+
+#[test]
+fn managed_with_a_newer_release_is_refused_with_its_instructions() {
+    for manager in [cargo(), mise()] {
+        // A stable build behind the latest release, and a development build such as
+        // `cargo install --git`, which can't be compared.
+        for current in [
+            release("v0.1.0"),
+            CurrentBuild::Unstable("0.1.0 (packs from abc)".into()),
+        ] {
+            let fixture = Fixture::new();
+            fixture.publish("v0.2.0", LINUX);
+            let executable = fixture.managed_binary(LINUX, manager.clone());
+            let before = contents(&executable);
+
+            let err = fixture
+                .updater(LINUX, current.clone())
+                .plan(&executable)
+                .expect_err("should fail");
+            assert!(
+                matches!(
+                    &err,
+                    SelfUpdateError::Managed { manager: refused, latest: Some(latest), .. }
+                        if *refused == manager && latest.to_string() == "0.2.0"
+                ),
+                "{manager}, {current}: {err}"
+            );
+            let message = err.to_string();
+            assert!(message.contains("bp 0.2.0"), "{message}");
+            assert!(message.contains(&manager.instruction()), "{message}");
+            assert!(message.contains("`bp lang update`"), "{message}");
+            assert_eq!(fixture.request_paths(), vec![metadata_path()], "{manager}");
+            assert_eq!(contents(&executable), before, "{manager}");
+            assert_eq!(fixture.leftovers(), Vec::<String>::new(), "{manager}");
+        }
+    }
+}
+
+#[test]
+fn managed_compares_versions_without_a_release_archive_for_this_platform() {
+    let fixture = Fixture::new();
+    fixture.publish("v0.2.0", WINDOWS);
+    let executable = fixture.managed_binary(LINUX, cargo());
+
+    for updater in [
+        fixture.updater(LINUX, release("v0.2.0")),
+        fixture.unsupported_updater(release("v0.2.0")),
+    ] {
+        let plan = updater.plan(&executable).expect("test fixture");
+        assert!(matches!(plan, Plan::UpToDate(_)), "{plan:?}");
+        let comparison = updater
+            .compare_for(executable.owner())
+            .expect("test fixture");
+        assert_eq!(comparison.status(), UpdateStatus::UpToDate);
+    }
+
+    // A standalone bp still needs the archive it would install.
+    let err = fixture
+        .updater(LINUX, release("v0.2.0"))
+        .compare_for(&InstallOwner::Standalone)
+        .expect_err("should fail");
+    assert!(matches!(err, SelfUpdateError::MissingAsset { .. }), "{err}");
+    let err = fixture
+        .unsupported_updater(release("v0.2.0"))
+        .compare_for(&InstallOwner::Standalone)
+        .expect_err("should fail");
+    assert!(
+        matches!(err, SelfUpdateError::UnsupportedPlatform { .. }),
+        "{err}"
+    );
+}
+
+#[test]
+fn managed_check_failure_still_gives_its_instructions() {
+    let fixture = Fixture::new();
+    fixture.route_latest(Route::status(500));
+    let executable = fixture.managed_binary(LINUX, cargo());
+
+    let err = fixture
+        .updater(LINUX, release("v0.1.0"))
+        .plan(&executable)
+        .expect_err("should fail");
+    assert!(
+        matches!(
+            &err,
+            SelfUpdateError::ManagedCheckFailed { source, .. }
+                if matches!(**source, SelfUpdateError::HttpStatus { status: 500, .. })
+        ),
+        "{err}"
+    );
+    let message = err.to_string();
+    assert!(message.contains("HTTP 500"), "{message}");
+    assert!(message.contains(&cargo().instruction()), "{message}");
+    assert!(message.contains("`bp lang update`"), "{message}");
+}
+
+#[test]
+fn apply_refuses_every_managed_executable_before_downloading() {
+    for manager in every_manager() {
+        let fixture = Fixture::new();
+        fixture.publish("v0.2.0", LINUX);
+        let executable = fixture.managed_binary(LINUX, manager.clone());
+        let before = contents(&executable);
+
+        let updater = fixture.updater(LINUX, release("v0.1.0"));
+        let check = updater.check().expect("test fixture");
+        let err = updater.apply(&check, &executable).expect_err("should fail");
+        assert!(
+            matches!(&err, SelfUpdateError::Managed { manager: refused, latest: Some(_), .. } if *refused == manager),
+            "{manager}: {err}"
+        );
+        assert_eq!(fixture.request_paths(), vec![metadata_path()], "{manager}");
+        assert_eq!(contents(&executable), before, "{manager}");
+        assert_eq!(fixture.leftovers(), Vec::<String>::new(), "{manager}");
+    }
+}
+
+#[test]
+fn every_managed_message_says_to_update_packs() {
+    let path = PathBuf::from("/opt/bin/bp");
+    for manager in every_manager() {
+        let errors = [
+            SelfUpdateError::Managed {
+                path: path.clone(),
+                manager: manager.clone(),
+                latest: None,
+            },
+            SelfUpdateError::Managed {
+                path: path.clone(),
+                manager: manager.clone(),
+                latest: StableVersion::parse_tag("v0.2.0"),
+            },
+            SelfUpdateError::ManagedCheckFailed {
+                path: path.clone(),
+                manager: manager.clone(),
+                source: Box::new(SelfUpdateError::NoStableRelease),
+            },
+        ];
+        for err in errors {
+            let message = err.to_string();
+            assert!(message.contains("/opt/bin/bp"), "{message}");
+            assert!(message.contains(&manager.instruction()), "{message}");
+            assert!(message.contains("`bp lang update`"), "{message}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unwritable_directory_is_refused_before_downloading() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let fixture = Fixture::new();
+    fixture.publish("v0.2.0", LINUX);
+    let executable = fixture.installed_binary(LINUX);
+    let before = contents(&executable);
     let updater = fixture.updater(LINUX, release("v0.1.0"));
     let check = updater.check().expect("test fixture");
-    let err = updater
-        .apply(
-            &check,
-            &Executable {
-                path: path.clone(),
-                owner,
-            },
-        )
-        .expect_err("should fail");
-    assert!(matches!(err, SelfUpdateError::CargoInstall { .. }), "{err}");
-    assert_eq!(std::fs::read(&path).expect("test fixture"), b"old");
+
+    let dir = fixture.dir.path();
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555)).expect("test fixture");
+    // A process that can write anyway, such as one running as root, can't test this.
+    let writable = tempfile::tempfile_in(dir).is_ok();
+    let result = (!writable).then(|| updater.apply(&check, &executable));
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).expect("test fixture");
+    let Some(result) = result else {
+        return;
+    };
+
+    let err = result.expect_err("should fail");
+    assert!(
+        matches!(&err, SelfUpdateError::NotWritable { path, source } if Some(path.as_path()) == executable.path().parent() && source.kind() == io::ErrorKind::PermissionDenied),
+        "{err}"
+    );
+    assert!(err.to_string().contains("`bp lang update`"), "{err}");
+    assert_eq!(fixture.request_paths(), vec![metadata_path()]);
+    assert_eq!(contents(&executable), before);
 }
 
 #[test]

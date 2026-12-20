@@ -68,6 +68,18 @@ Pushing a `vX.Y.Z` or `vX.Y.Z-rcN` tag runs `.github/workflows/release.yml`. It 
 
 `tools/release.sh notes vX.Y.Z` prints the notes a tag will get, so you can check them before tagging.
 
+## Packaging bp
+
+If you package `bp` for a distribution or another package manager, set `BP_SELF_UPDATE_DISABLED_MESSAGE` at build time to the instructions your users should follow to update it:
+
+```bash
+BP_SELF_UPDATE_DISABLED_MESSAGE='Update bp with `apt upgrade bp`.' cargo build --release
+```
+
+Such a `bp` never replaces itself: `bp self update` shows the message as written, followed by a reminder to run `bp lang update`, without going online, and `bp self check` shows the same when a newer release exists.
+
+`BP_PACK_REF` does something else and doesn't disable self-update. It is the git ref of this repository that `bp lang add` and `bp lang update` fetch official packs from, and it decides whether the build is a release. Without it, `build.rs` uses the commit a crates.io package was published from, else the commit checked out in a git checkout, else `vX.Y.Z` for `Cargo.toml`'s version. A build is a release only when `BP_PACK_REF` is exactly `vX.Y.Z` for that version (as the release workflow sets it) or it comes from a clean crates.io package. Any other build, including one from a source archive without `BP_PACK_REF`, is a development build, which `bp self check` can't compare with releases. So when you build a release from source, also set `BP_PACK_REF=vX.Y.Z`: packs then come from the release's tag, and `bp self check` can tell users when a newer release exists.
+
 ## Swamp Extension
 
 `integrations/swamp/` is the `@josh/backpressure` extension for [Swamp](https://github.com/swamp-club/swamp), versioned and published separately from `bp`. `just swamp` tests it against this checkout's `bp`.

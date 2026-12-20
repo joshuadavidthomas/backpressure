@@ -10,8 +10,10 @@ use crate::selfupdate::Applied;
 use crate::selfupdate::Executable;
 use crate::selfupdate::InstallOwner;
 use crate::selfupdate::Installed;
+use crate::selfupdate::Plan;
 use crate::selfupdate::UpdateStatus;
 use crate::selfupdate::Updater;
+use crate::selfupdate::managed_update_advice;
 
 pub(super) const AFTER_LONG_HELP: &str = "\
 bp never checks for updates on its own: only these commands go online. Pre-releases are never offered.
@@ -22,6 +24,8 @@ Examples:
 
 const CHECK_AFTER_LONG_HELP: &str = "\
 Asks GitHub for the latest stable release of bp and compares its version with this one. A pre-release, or a development build such as one built from a git checkout (`bp --version` names its commit), has no stable version to compare.
+
+When a newer release is available, bp says to run `bp self update`. A bp that cargo, mise, or a package manager manages (detection is best effort) updates with that tool instead, so bp prints the command that updates it, followed by `bp lang update`.
 
 If GITHUB_TOKEN or GH_TOKEN is set (GITHUB_TOKEN takes precedence), bp sends it to api.github.com to raise GitHub's API rate limit on shared runners, CI fleets, and VPNs.
 
@@ -37,11 +41,13 @@ Examples:
 const UPDATE_AFTER_LONG_HELP: &str = "\
 Downloads the latest stable release's archive for this platform from GitHub, checks it against the SHA-256 digest GitHub reports for it, and replaces this executable with the `bp` inside. Then it runs the new bp's `bp lang update`, so installed packs match the new version.
 
-Only a bp installed from a release archive replaces itself. A bp installed with `cargo install` is left alone (run `cargo install backpressure` to update it), and a pre-release or development build can't update itself.
+bp leaves alone a bp that cargo, mise, or a package manager manages (detection is best effort), and instead prints the command that updates it with that tool, followed by `bp lang update`. For cargo and mise, it first asks GitHub for the latest release and exits 0 if this bp is already that release or newer. A package manager's build of bp is refused without going online. A standalone pre-release or development build can't update itself.
 
 If GITHUB_TOKEN or GH_TOKEN is set (GITHUB_TOKEN takes precedence), bp sends it to api.github.com (never to asset download redirects) to raise GitHub's API rate limit on shared runners, CI fleets, and VPNs.
 
-Exits 0 when bp was updated or is already the latest release, and 1 when the update or the pack update failed.
+Exit status:
+  0  bp was updated, or is already the latest release (whether bp or another tool manages it).
+  1  The update or the pack update failed, or another tool manages this bp and must update it.
 
 Examples:
   bp self update";
@@ -72,16 +78,18 @@ impl SelfCommand {
 /// `bp self check`: exit 0 when up to date, 1 when an update is available, 2 when this build
 /// can't be compared, and 3 when the check fails.
 fn check<W: Write>(writer: &mut W) -> Result<ExitCode, Failure> {
-    let check = match Updater::for_this_build().and_then(|updater| updater.check()) {
-        Ok(check) => check,
+    // Without the executable's location, report as for a standalone bp.
+    let owner = Executable::current().map_or(InstallOwner::Standalone, |exe| exe.owner().clone());
+    let comparison = match Updater::for_this_build().compare_for(&owner) {
+        Ok(comparison) => comparison,
         Err(err) => {
             eprintln!("error: {err}");
             return Ok(ExitCode::from(CHECK_FAILED));
         }
     };
-    let current = check.current();
-    let latest = check.latest();
-    let code = match check.status() {
+    let current = comparison.current();
+    let latest = comparison.latest();
+    let code = match comparison.status() {
         UpdateStatus::UpToDate => {
             writeln!(
                 writer,
@@ -90,12 +98,14 @@ fn check<W: Write>(writer: &mut W) -> Result<ExitCode, Failure> {
             0
         }
         UpdateStatus::Available => {
-            writeln!(
-                writer,
-                "bp {latest} is available (this is {current}): run `{}`.\nRelease notes: {}",
-                update_command(),
-                check.release_url()
-            )?;
+            let available = format_args!("bp {latest} is available (this is {current})");
+            match owner.manager() {
+                Some(manager) => {
+                    writeln!(writer, "{}.", managed_update_advice(available, manager))?;
+                }
+                None => writeln!(writer, "{available}: run `bp self update`.")?,
+            }
+            writeln!(writer, "Release notes: {}", comparison.release_url())?;
             1
         }
         UpdateStatus::NotComparable => {
@@ -109,26 +119,17 @@ fn check<W: Write>(writer: &mut W) -> Result<ExitCode, Failure> {
     Ok(ExitCode::from(code))
 }
 
-/// How to update this bp: `cargo install` owns a bp it installed.
-fn update_command() -> &'static str {
-    let cargo = Executable::current().is_ok_and(|exe| exe.owner() == InstallOwner::Cargo);
-    if cargo {
-        "cargo install backpressure"
-    } else {
-        "bp self update"
-    }
-}
-
 /// `bp self update`: replace this executable with the latest release, then update packs.
 fn update<W: Write>(writer: &mut W) -> Result<ExitCode, Failure> {
-    let updater = Updater::for_this_build()?;
+    let updater = Updater::for_this_build();
     let executable = Executable::current()?;
-    let current = updater.installable(&executable)?;
-    let check = updater.check()?;
-    if check.status() != UpdateStatus::Available {
-        writeln!(writer, "bp {current} is already the latest release.")?;
-        return Ok(ExitCode::SUCCESS);
-    }
+    let check = match updater.plan(&executable)? {
+        Plan::UpToDate(current) => {
+            writeln!(writer, "bp {current} is already the latest release.")?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Plan::Install(check) => check,
+    };
     let (installed, error) = match updater.apply(&check, &executable)? {
         Applied::Installed(installed) => (installed, None),
         Applied::InstalledWithError(installed, err) => (installed, Some(err)),
