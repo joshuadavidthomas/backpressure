@@ -30,6 +30,8 @@ and this project attempts to adhere to [Semantic Versioning](https://semver.org/
 - `bp self update` leaves alone a `bp` that cargo, mise, or a package manager manages, and prints the command that updates it with that tool, followed by `bp lang update`. For cargo and mise it still checks GitHub first, and exits 0 when that `bp` is already the latest release.
 - `bp self check` suggests the command that updates a `bp` cargo, mise, or a package manager manages, instead of `bp self update`.
 - Exits now follow one rule across packs: exit keywords and statements count, and so do never-returning built-ins called unqualified, while library-qualified calls and conditional propagation don't. Newly counted: Rust `panic!`, `unreachable!`, `todo!`, and `unimplemented!`; Go `panic(...)`; Zig `@panic(...)` and `unreachable` (as a statement or the fallback of `orelse` / `catch`); Ruby `raise` and `fail` without a receiver; Julia `error(...)`; Elixir `exit(...)`; PHP `die(...)`; Swift `fatalError(...)` and `preconditionFailure(...)`; and Kotlin `error(...)` and `TODO(...)`. Odin `or_return` and OCaml module-qualified calls such as `Stdlib.raise` no longer count. Exits never change cognitive complexity.
+- Odin `or_else` is a value fallback like `??` and `orelse`, so it no longer adds cognitive or cyclomatic complexity or breaks a run of `&&` / `||`. Zig `catch` still counts as a catch branch, even with a plain value.
+- Haskell list comprehensions now count each generator (`x <- xs`) as a loop and each filter as an `if`, including parallel comprehensions. `let`, `then`, and `then group` qualifiers don't count.
 
 ### Fixed
 

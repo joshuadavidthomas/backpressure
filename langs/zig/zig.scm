@@ -25,6 +25,8 @@
 (switch_case) @branch.arm
 
 ; Error handling
+; Every `catch` is a branch, even a value-only `x catch default`: `catch` is Zig's
+; error-handling construct, unlike the `orelse` value fallback, which isn't captured.
 ; Only the handler (the last child) is the catch branch, so branches in the
 ; fallible left operand don't nest under it. A handler that is itself a
 ; construct (`catch return x`, `catch if ...`) holds both roles.
