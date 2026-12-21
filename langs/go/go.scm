@@ -9,6 +9,48 @@
 
 (func_literal) @lambda
 
+; A function literal bound by a package-level `var` is a function named after the
+; variable; one bound inside a function stays a lambda of that function. A spec that
+; binds several names (`var a, b = ...`) can't pair each name with its value, so its
+; function literals are reported as `<anonymous>`.
+(source_file
+  (var_declaration
+    (var_spec
+      value: (expression_list
+        (func_literal) @function))))
+
+(source_file
+  (var_declaration
+    (var_spec_list
+      (var_spec
+        value: (expression_list
+          (func_literal) @function)))))
+
+(source_file
+  (var_declaration
+    (var_spec
+      .
+      name: (identifier) @function.name
+      .
+      type: (_)?
+      .
+      value: (expression_list
+        .
+        (func_literal) @function .))))
+
+(source_file
+  (var_declaration
+    (var_spec_list
+      (var_spec
+        .
+        name: (identifier) @function.name
+        .
+        type: (_)?
+        .
+        value: (expression_list
+          .
+          (func_literal) @function .)))))
+
 ; Conditionals
 (if_statement) @branch.if
 (if_statement
