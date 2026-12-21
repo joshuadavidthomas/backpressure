@@ -20,13 +20,21 @@
   (#not-match? @_type "^(text/javascript|application/javascript|module|text/ecmascript|application/ecmascript)$")
   (#set! injection.language "none"))
 
-; Explicit lang="..." attribute (e.g. ts, typescript)
+; Explicit lang="..." or lang=... attribute (e.g. ts, typescript)
 ((script_element
   (start_tag
     (attribute
       (attribute_name) @_attr
       (quoted_attribute_value
         (attribute_value) @injection.language)))
+  (raw_text) @injection.content)
+  (#eq? @_attr "lang"))
+
+((script_element
+  (start_tag
+    (attribute
+      (attribute_name) @_attr
+      (attribute_value) @injection.language))
   (raw_text) @injection.content)
   (#eq? @_attr "lang"))
 

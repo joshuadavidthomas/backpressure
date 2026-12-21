@@ -1933,6 +1933,119 @@ function init(ready: boolean) {
 }
 
 #[test]
+fn starlark_resolves_bazel_extension() {
+    let resolved = registry()
+        .for_path(Utf8Path::new("pkg/BUILD.bazel"))
+        .expect(".bazel should match starlark pack");
+    assert_eq!(resolved.slug().as_str(), "starlark");
+
+    let file = analyze(
+        "pkg/BUILD.bazel",
+        "starlark",
+        "def gen(name, debug):\n    if debug and name:\n        return 1\n    return 0\n",
+    );
+    assert_eq!(file.functions().len(), 1);
+    assert_eq!(file.functions()[0].name(), "gen");
+    assert_eq!(file.functions()[0].metrics().cognitive(), 2);
+}
+
+fn injected_names(file: &FileMetrics) -> Vec<&str> {
+    file.functions().iter().map(FunctionMetrics::name).collect()
+}
+
+#[test]
+fn html_and_astro_handle_unquoted_script_attributes() {
+    let html = r"<!doctype html>
+<script type=application/json>
+function notRealJs() { if (a && b) { return 1; } }
+</script>
+<script type=importmap>
+function alsoNotJs() { return 1; }
+</script>
+<script lang=ts>
+function typed<T>(flag: T): number {
+  if (flag) {
+    return 1;
+  }
+  return 0;
+}
+</script>
+<script type=module>
+function moduleFn(open) {
+  if (open) {
+    return 1;
+  }
+  return 0;
+}
+</script>
+";
+    let astro = r"---
+const title = 1;
+---
+<script type=application/json>
+function notRealJs() { if (a && b) { return 1; } }
+</script>
+<script type=text/x-template>
+function notRealEither() { return 1; }
+</script>
+<script type=module>
+function moduleFn(open) {
+  if (open) {
+    return 1;
+  }
+  return 0;
+}
+</script>
+<script lang=ts>
+function typed<T>(flag: T): number {
+  if (flag) {
+    return 1;
+  }
+  return 0;
+}
+</script>
+<script type=text/javascript>
+function legacy(open) {
+  if (open) {
+    return 1;
+  }
+  return 0;
+}
+</script>
+<script type=application/ecmascript>
+function ecma(open) {
+  if (open) {
+    return 1;
+  }
+  return 0;
+}
+</script>
+";
+    let reg = registry();
+
+    let html_spec = reg.get(&LanguageSlug::new("html")).expect("html pack");
+    let html_file = analyze_source_in_registry(Utf8Path::new("page.html"), html_spec, html, reg)
+        .expect("analyze html");
+    // `typed<T>` only parses as TypeScript, so finding it proves `lang=ts` was honored.
+    assert_eq!(injected_names(&html_file), ["typed", "moduleFn"]);
+    assert!(
+        html_file
+            .functions()
+            .iter()
+            .all(|func| func.metrics().cognitive() == 1)
+    );
+
+    let astro_spec = reg.get(&LanguageSlug::new("astro")).expect("astro pack");
+    let astro_file =
+        analyze_source_in_registry(Utf8Path::new("Page.astro"), astro_spec, astro, reg)
+            .expect("analyze astro");
+    assert_eq!(
+        injected_names(&astro_file),
+        ["moduleFn", "typed", "legacy", "ecma"]
+    );
+}
+
+#[test]
 fn templ_and_razor_measure_components_scripts_and_methods() {
     let templ = r"package ui
 
