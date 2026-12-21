@@ -45,6 +45,7 @@ and this project attempts to adhere to [Semantic Versioning](https://semver.org/
 - JavaScript and TypeScript `function*` expressions assigned to a variable or class field now count as named functions, and inline ones count as lambdas, so their branches and exits no longer add to the enclosing function. A Lua or Luau function assigned after the first value, as in `local a, b = 1, function() end`, now counts as a lambda instead of being named after the first variable.
 - Missing decisions now count: a Java braceless `else`, Zig `else` and `else if` in `if` expressions, Rust `let ... else` and `let` chains, C++/CUDA `and` and `or`, WGSL `break if`, and Haskell function and binding guards (`otherwise` stays the default). Targeted jumps now count in Kotlin (`break@outer`), Swift (`break outer`), Zig (`continue :outer`), Julia (`@goto`), and Bash (`break 2`), and PHP `break 1` / `continue 1` no longer count as one.
 - Elixir `with` now scores like an `if`: its success body counts toward NPath (alongside one fall-through path, or each `else` clause), and each further `<-` clause counts as a decision. Keyword-form `with ..., do: ...` now counts at all, and keyword-form `if`/`unless` (`if x, do: 1, else: 2`) now counts its `else:` branch.
+- A braceless `else` or Zig `catch` handler that is itself a construct now counts as both, as in `else return x` (R, Java, Zig), `else for ...`, and Zig `catch return`, `catch if ...`, or `catch switch ...`: the `else` or `catch` scores and so does the `return`, loop, or branch it holds.
 
 ## [0.2.1]
 

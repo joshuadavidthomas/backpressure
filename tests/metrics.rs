@@ -2426,6 +2426,32 @@ fn handler_payload_return() !u32 {
     return foo() catch |err| return err;
 }
 
+fn handler_switch(x: u8) u32 {
+    return foo() catch switch (x) {
+        0 => 1,
+        else => 2,
+    };
+}
+
+fn handler_for(xs: []const u8) u32 {
+    return foo() catch for (xs) |x| {
+        if (x > 0) break 1;
+    } else 0;
+}
+
+fn handler_labeled_loop(ok: bool) u32 {
+    return foo() catch outer: while (ok) {
+        break :outer 1;
+    } else 0;
+}
+
+fn handler_break(xs: []const u8) u32 {
+    for (xs) |_| {
+        _ = foo() catch break;
+    }
+    return 0;
+}
+
 fn handler_if(ok: bool) u32 {
     return foo() catch if (ok) 1 else 2;
 }
@@ -2443,6 +2469,10 @@ fn chained() u32 {
             ("handler_block", 3, 3, 2, 3, 3),
             ("handler_return", 1, 2, 1, 2, 2),
             ("handler_payload_return", 1, 2, 1, 2, 2),
+            ("handler_switch", 3, 3, 2, 3, 1),
+            ("handler_for", 6, 4, 3, 4, 1),
+            ("handler_labeled_loop", 4, 3, 2, 3, 1),
+            ("handler_break", 3, 3, 2, 3, 1),
             ("handler_if", 4, 3, 2, 3, 1),
             ("chained", 3, 3, 2, 3, 1),
         ],
@@ -2589,8 +2619,32 @@ class A {
         &[
             ("braceless", 2, 2, 1, 2, 1),
             ("chain", 3, 3, 1, 3, 1),
-            // The `return` keeps its exit role; its `else` waits on #130.
-            ("elseExit", 1, 2, 1, 2, 2),
+            // The braceless `else return 1;` is both the `else` (+1) and an exit.
+            ("elseExit", 2, 2, 1, 2, 2),
+        ],
+    );
+}
+
+#[test]
+fn r_braceless_else_return_is_an_else_and_an_exit() {
+    let source = r"
+sign <- function(x) {
+    if (x > 0) return(1) else return(-1)
+}
+
+else_loop <- function(xs) {
+    if (length(xs) == 0) 0 else for (x in xs) print(x)
+}
+";
+    assert_function_scores(
+        "sign.R",
+        "r",
+        source,
+        &[
+            // if (+1) + else (+1); NPath 2; two explicit exits plus the implicit fall-through.
+            ("sign", 2, 2, 1, 2, 3),
+            // if (+1) + else (+1) + loop nested in the else (+2); NPath 1 + (1 + 1).
+            ("else_loop", 4, 3, 2, 3, 1),
         ],
     );
 }
@@ -2623,8 +2677,8 @@ fn else_exit(x: ?u8) u8 {
             ("pick", 2, 2, 1, 2, 1),
             ("chain", 3, 3, 1, 3, 1),
             ("unwrap", 2, 2, 1, 2, 1),
-            // The `return` keeps its exit role; its `else` waits on #130.
-            ("else_exit", 1, 2, 1, 2, 2),
+            // The `else return 0` is both the `else` (+1) and an exit.
+            ("else_exit", 2, 2, 1, 2, 2),
         ],
     );
 }

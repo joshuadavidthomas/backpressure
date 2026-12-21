@@ -122,6 +122,69 @@ impl ControlRole {
             Self::SwitchDefaultArm | Self::Lambda | Self::Exit => false,
         }
     }
+
+    /// Whether the role names a branch body (`else`, a `catch` handler) that a single node can
+    /// share with the construct it holds, as in a braceless `else return x` or Zig's
+    /// `catch return x`.
+    const fn wraps(self) -> bool {
+        matches!(self, Self::Else | Self::Catch)
+    }
+
+    /// Whether the role replaces another core role already captured on the same node.
+    const fn overrides(self) -> bool {
+        matches!(
+            self,
+            Self::ElseIf
+                | Self::Switch
+                | Self::SwitchDefaultArm
+                | Self::Ternary
+                | Self::Loop
+                | Self::Logical(_)
+                | Self::Exit
+                | Self::LabeledJump
+        )
+    }
+}
+
+/// Whether `role` is itself the alternative an `else` names (`else if`, a `case`'s `else`
+/// arm), so it replaces `@branch.else` on the same node instead of nesting inside it.
+const fn replaces_else(role: ControlRole) -> bool {
+    matches!(role, ControlRole::ElseIf | ControlRole::SwitchDefaultArm)
+}
+
+/// The roles captured on one CST node: an optional `else`/`catch` wrapper (see
+/// [`ControlRole::wraps`]) and at most one core construct. Core roles stay mutually exclusive:
+/// `@branch.arm.default` beats `@branch.arm`, `@branch.elif` beats `@branch.if`, and both beat
+/// `@branch.else`.
+#[derive(Debug, Clone, Copy, Default)]
+struct NodeRoles {
+    wrapper: Option<ControlRole>,
+    core: Option<ControlRole>,
+}
+
+impl NodeRoles {
+    fn record(&mut self, role: ControlRole) {
+        if role.wraps() {
+            let replaced = role == ControlRole::Else && self.core.is_some_and(replaces_else);
+            if !replaced {
+                self.wrapper.get_or_insert(role);
+            }
+            return;
+        }
+        if replaces_else(role) && self.wrapper == Some(ControlRole::Else) {
+            self.wrapper = None;
+        }
+        if self.core.is_none() || role.overrides() {
+            self.core = Some(role);
+        }
+    }
+
+    const fn primary(self) -> Option<ControlRole> {
+        match self.wrapper {
+            Some(role) => Some(role),
+            None => self.core,
+        }
+    }
 }
 
 /// A host-tree node whose byte/point range should be re-parsed with another language.
@@ -153,7 +216,7 @@ impl InjectionRange {
 #[derive(Debug)]
 pub struct QueryIndex {
     functions: FxHashMap<usize, String>,
-    roles: FxHashMap<usize, ControlRole>,
+    roles: FxHashMap<usize, NodeRoles>,
     comment_nodes: FxHashSet<usize>,
     decl_offsets: Vec<usize>,
     flow_offsets: Vec<usize>,
@@ -255,12 +318,27 @@ impl QueryIndex {
         !self.functions.is_empty() && self.functions.contains_key(&node.id())
     }
 
+    /// The node's outermost role: its `else`/`catch` wrapper when it has one, otherwise its
+    /// core construct.
     #[must_use]
     pub fn role(&self, node: Node<'_>) -> Option<ControlRole> {
         if self.roles.is_empty() {
             return None;
         }
-        self.roles.get(&node.id()).copied()
+        self.roles.get(&node.id()).and_then(|roles| roles.primary())
+    }
+
+    /// The core construct the node holds inside `wrapper`, as the `return` in a braceless
+    /// `else return x`; `None` unless `wrapper` is the node's wrapper role.
+    #[must_use]
+    pub fn wrapped_role(&self, node: Node<'_>, wrapper: ControlRole) -> Option<ControlRole> {
+        if self.roles.is_empty() {
+            return None;
+        }
+        self.roles
+            .get(&node.id())
+            .filter(|roles| roles.wrapper == Some(wrapper))
+            .and_then(|roles| roles.core)
     }
 
     #[must_use]
@@ -410,7 +488,7 @@ fn static_injection_language(query: &Query, pattern_index: usize) -> Option<Stri
 #[derive(Default)]
 struct IndexBuilder {
     functions: FxHashMap<usize, String>,
-    roles: FxHashMap<usize, ControlRole>,
+    roles: FxHashMap<usize, NodeRoles>,
     comment_nodes: FxHashSet<usize>,
     decl_offsets: Vec<usize>,
     flow_offsets: Vec<usize>,
@@ -488,35 +566,25 @@ impl IndexBuilder {
     }
 
     fn record_role(&mut self, id: usize, start_byte: usize, role: ControlRole) {
-        let should_overwrite = matches!(
-            role,
-            ControlRole::ElseIf
-                | ControlRole::Switch
-                | ControlRole::SwitchDefaultArm
-                | ControlRole::Ternary
-                | ControlRole::Catch
-                | ControlRole::Loop
-                | ControlRole::Logical(_)
-                | ControlRole::Exit
-                | ControlRole::LabeledJump
-        );
-        if should_overwrite {
-            if self.roles.insert(id, role).is_none() {
+        self.roles
+            .entry(id)
+            .or_insert_with(|| {
                 self.flow_offsets.push(start_byte);
-            }
-        } else {
-            self.roles.entry(id).or_insert_with(|| {
-                self.flow_offsets.push(start_byte);
-                role
-            });
-        }
+                NodeRoles::default()
+            })
+            .record(role);
     }
 
     fn finish(mut self) -> QueryIndex {
         // Remove any `@lambda` role on nodes that were also captured as named `@function`.
         for fn_id in self.functions.keys() {
-            if self.roles.get(fn_id) == Some(&ControlRole::Lambda) {
-                self.roles.remove(fn_id);
+            if let Some(roles) = self.roles.get_mut(fn_id)
+                && roles.core == Some(ControlRole::Lambda)
+            {
+                roles.core = None;
+                if roles.wrapper.is_none() {
+                    self.roles.remove(fn_id);
+                }
             }
         }
 
@@ -573,4 +641,59 @@ pub(crate) fn count_merged_rows(spans: &mut [(usize, usize)]) -> usize {
     }
     total += cur_end.saturating_sub(cur_start) + 1;
     total
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ControlRole;
+    use super::NodeRoles;
+
+    fn recorded(roles: &[ControlRole]) -> (Option<ControlRole>, Option<ControlRole>) {
+        let mut node = NodeRoles::default();
+        for &role in roles {
+            node.record(role);
+        }
+        (node.wrapper, node.core)
+    }
+
+    #[test]
+    fn exclusive_roles_replace_each_other_in_either_order() {
+        use ControlRole::Else;
+        use ControlRole::ElseIf;
+        use ControlRole::If;
+        use ControlRole::SwitchArm;
+        use ControlRole::SwitchDefaultArm;
+
+        for roles in [[If, ElseIf, Else], [Else, ElseIf, If], [ElseIf, If, Else]] {
+            assert_eq!(recorded(&roles), (None, Some(ElseIf)), "{roles:?}");
+        }
+        for roles in [[SwitchArm, SwitchDefaultArm], [SwitchDefaultArm, SwitchArm]] {
+            assert_eq!(
+                recorded(&roles),
+                (None, Some(SwitchDefaultArm)),
+                "{roles:?}"
+            );
+        }
+        for roles in [[Else, SwitchDefaultArm], [SwitchDefaultArm, Else]] {
+            assert_eq!(
+                recorded(&roles),
+                (None, Some(SwitchDefaultArm)),
+                "{roles:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn else_and_catch_wrap_the_construct_on_their_node() {
+        use ControlRole::Catch;
+        use ControlRole::Else;
+        use ControlRole::Exit;
+        use ControlRole::If;
+        use ControlRole::Loop;
+
+        assert_eq!(recorded(&[Exit, Else]), (Some(Else), Some(Exit)));
+        assert_eq!(recorded(&[Else, Loop]), (Some(Else), Some(Loop)));
+        assert_eq!(recorded(&[If, Catch]), (Some(Catch), Some(If)));
+        assert_eq!(recorded(&[Catch]), (Some(Catch), None));
+    }
 }
