@@ -1802,3 +1802,66 @@ classify <- function(x) {
         .expect(".R should match r pack");
     assert_eq!(resolved.slug().as_str(), "r");
 }
+
+#[test]
+fn trailing_comments_do_not_change_exit_counts() {
+    // Each sample ends with an explicit `return` (exits = 1) followed by trailing comments, and
+    // has an early return (exits = 2) before a trailing-commented final return.
+    let cases = [
+        (
+            "sample.js",
+            "javascript",
+            "function f(x) {\n  return x; // explanation\n}\n\
+             function g(x) {\n  if (x) {\n    return 0;\n  }\n  return 1;\n  // trailing\n  /* block */\n}\n",
+        ),
+        (
+            "sample.py",
+            "python",
+            "def f(x):\n    return x  # explanation\n\n\
+             def g(x):\n    if x:\n        return 0\n    return 1\n    # trailing\n",
+        ),
+        (
+            "sample.go",
+            "go",
+            "package main\n\n\
+             func f(x int) int {\n\treturn x // explanation\n}\n\n\
+             func g(x int) int {\n\tif x > 0 {\n\t\treturn 0\n\t}\n\treturn 1\n\t// trailing\n}\n",
+        ),
+        (
+            "sample.rs",
+            "rust",
+            "fn f(x: i32) -> i32 {\n    return x; // explanation\n}\n\n\
+             fn g(x: i32) -> i32 {\n    if x > 0 {\n        return 0;\n    }\n    return 1;\n    // trailing\n    /* block */\n}\n",
+        ),
+    ];
+    for (path, slug, source) in cases {
+        let file = analyze(path, slug, source);
+        let exits: Vec<u64> = file
+            .functions()
+            .iter()
+            .map(|func| func.metrics().exits())
+            .collect();
+        assert_eq!(exits, [1, 2], "exits for {path}");
+    }
+}
+
+#[test]
+fn rust_comment_lines_exclude_the_following_declaration() {
+    let cases = [
+        ("/// Hello\nfn f() {}\n", 1),
+        ("/// Hello\n/// World\nfn f() {}\n", 2),
+        ("// Hello\nfn f() {}\n", 1),
+        ("/* Hello */\nfn f() {}\n", 1),
+        ("/*\n * Hello\n */\nfn f() {}\n", 3),
+        ("/** Hello */\nfn f() {}\n", 1),
+        ("fn f() {}\n/// Trailing doc without newline", 1),
+    ];
+    for (source, expected) in cases {
+        let file = analyze("sample.rs", "rust", source);
+        assert_eq!(
+            file.comment_lines(),
+            expected,
+            "comment lines for {source:?}"
+        );
+    }
+}

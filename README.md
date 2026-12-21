@@ -82,7 +82,7 @@ Complexity
   cyclomatic  1,546  3.3   2    10   37          execute     go/cobra/command.go:905
   nesting     -      1.0   1    3    7           search      typescript/hono/trie-router-node.ts:84
   npath       -      -     2    36   66,060,288  execute     go/cobra/command.go:905
-  exits       746    1.6   1    4    16          execute     go/cobra/command.go:905
+  exits       736    1.6   1    4    16          execute     go/cobra/command.go:905
   lines       7,367  15.7  8    52   180         parseValue  swift/swift-argument-parser/ArgumentSet.swift:293
 
 More detail: --by dir, --by file, --by function, --by range, bp duplicates, or bp hotspots
