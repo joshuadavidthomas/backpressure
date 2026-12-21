@@ -2219,3 +2219,151 @@ h(x)::Int = x > 0 ? x : -x
         ("f.jl", "julia", julia, &[("f", 2), ("g", 2), ("h", 2)]),
     ]);
 }
+
+/// `(name, cognitive, cyclomatic, nesting, npath, exits)` for each function, in order.
+type RubyScores<'a> = (&'a str, u64, u64, u64, u64, u64);
+
+fn assert_ruby_scores(source: &str, expected: &[RubyScores<'_>]) {
+    let file = analyze("s.rb", "ruby", source);
+    let actual: Vec<(&str, u64, u64, u64, BigUint, u64)> = file
+        .functions()
+        .iter()
+        .map(|func| {
+            let m = func.metrics();
+            (
+                func.name(),
+                m.cognitive(),
+                m.cyclomatic(),
+                m.nesting(),
+                m.npath().clone(),
+                m.exits(),
+            )
+        })
+        .collect();
+    let expected: Vec<(&str, u64, u64, u64, BigUint, u64)> = expected
+        .iter()
+        .map(|&(name, cog, cyc, nest, npath, exits)| {
+            (name, cog, cyc, nest, BigUint::from(npath), exits)
+        })
+        .collect();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn ruby_case_else_is_a_default_arm() {
+    let source = r#"
+def label(n)
+  case n
+  when 0 then "zero"
+  when 1 then "one"
+  else "many"
+  end
+end
+
+def nested_in_when(n, ok)
+  case n
+  when 0
+    "zero" if ok
+  else
+    "many"
+  end
+end
+
+def nested_in_else(n, ok)
+  case n
+  when 0
+    "zero"
+  else
+    "many" if ok
+  end
+end
+
+def plain_if(ok)
+  if ok then 1 else 2 end
+end
+"#;
+    assert_ruby_scores(
+        source,
+        &[
+            ("label", 1, 3, 1, 3, 1),
+            ("nested_in_when", 3, 3, 2, 3, 1),
+            ("nested_in_else", 3, 3, 2, 3, 1),
+            ("plain_if", 2, 2, 1, 2, 1),
+        ],
+    );
+}
+
+#[test]
+fn ruby_case_in_pattern_matching_counts_like_case_when() {
+    let source = r#"
+def label(value)
+  case value
+  in 0 then "zero"
+  in Integer => n if n > 1 then "many"
+  in String unless value.empty? then "text"
+  else "other"
+  end
+end
+
+def no_else(value)
+  case value
+  in 0 then "zero"
+  in 1 then "one"
+  end
+end
+"#;
+    assert_ruby_scores(
+        source,
+        &[("label", 1, 4, 1, 4, 1), ("no_else", 1, 3, 1, 2, 1)],
+    );
+}
+
+#[test]
+fn ruby_arrow_lambdas_nest_once_like_blocks() {
+    let source = r"
+def arrow_brace(ok)
+  -> { 1 if ok }
+end
+
+def arrow_do(ok)
+  -> do
+    1 if ok
+  end
+end
+
+def arrow_params(ok)
+  ->(x) { x if ok }
+end
+
+def lambda_call(ok)
+  lambda { 1 if ok }
+end
+
+def brace_block(items, ok)
+  items.each { |x| x if ok }
+end
+
+def do_block(items, ok)
+  items.each do |x|
+    x if ok
+  end
+end
+
+def index_block(items, ok)
+  items[0] { 1 if ok }
+end
+";
+    let one_closure = |name| (name, 2, 2, 2, 2, 1);
+    assert_ruby_scores(
+        source,
+        &[
+            one_closure("arrow_brace"),
+            one_closure("arrow_do"),
+            one_closure("arrow_params"),
+            one_closure("lambda_call"),
+            one_closure("brace_block"),
+            one_closure("do_block"),
+            one_closure("index_block"),
+        ],
+    );
+}
