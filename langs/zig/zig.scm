@@ -1,6 +1,7 @@
 ; Functions & tests
 (function_declaration
-  name: (identifier) @function.name) @function
+  name: (identifier) @function.name
+  body: (_)) @function
 
 ; Conditionals
 (if_expression) @branch.if

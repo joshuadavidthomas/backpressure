@@ -1,12 +1,26 @@
 ; Functions, methods & blocks
 (function_definition
-  declarator: (function_declarator
-    declarator: (identifier) @function.name)) @function
-
-(function_definition
-  declarator: (pointer_declarator
-    declarator: (function_declarator
-      declarator: (identifier) @function.name))) @function
+  declarator: [
+    (function_declarator
+      declarator: (identifier) @function.name)
+    (pointer_declarator
+      declarator: (function_declarator
+        declarator: (identifier) @function.name))
+    (pointer_declarator
+      declarator: (pointer_declarator
+        declarator: (function_declarator
+          declarator: (identifier) @function.name)))
+    (pointer_declarator
+      declarator: (pointer_declarator
+        declarator: (pointer_declarator
+          declarator: (function_declarator
+            declarator: (identifier) @function.name))))
+    (function_declarator
+      declarator: (parenthesized_declarator
+        (pointer_declarator
+          declarator: (function_declarator
+            declarator: (identifier) @function.name))))
+  ]) @function
 
 (method_definition
   (identifier) @function.name) @function

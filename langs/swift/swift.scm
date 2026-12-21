@@ -1,9 +1,14 @@
-; Functions and initializers
+; Functions, initializers and deinitializers
 (function_declaration
   name: (simple_identifier) @function.name) @function
 
 (init_declaration
-  name: "init" @function.name) @function
+  name: "init" @function.name
+  body: (_)) @function
+
+(deinit_declaration
+  "deinit" @function.name
+  body: (_)) @function
 
 ; Anonymous closures
 (lambda_literal) @lambda

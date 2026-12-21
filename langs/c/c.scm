@@ -1,12 +1,27 @@
-; Functions
+; Functions, including ones returning pointers (up to three levels) or
+; function pointers
 (function_definition
-  declarator: (function_declarator
-    declarator: (identifier) @function.name)) @function
-
-(function_definition
-  declarator: (pointer_declarator
-    declarator: (function_declarator
-      declarator: (identifier) @function.name))) @function
+  declarator: [
+    (function_declarator
+      declarator: (identifier) @function.name)
+    (pointer_declarator
+      declarator: (function_declarator
+        declarator: (identifier) @function.name))
+    (pointer_declarator
+      declarator: (pointer_declarator
+        declarator: (function_declarator
+          declarator: (identifier) @function.name)))
+    (pointer_declarator
+      declarator: (pointer_declarator
+        declarator: (pointer_declarator
+          declarator: (function_declarator
+            declarator: (identifier) @function.name))))
+    (function_declarator
+      declarator: (parenthesized_declarator
+        (pointer_declarator
+          declarator: (function_declarator
+            declarator: (identifier) @function.name))))
+  ]) @function
 
 ; Conditionals
 (if_statement) @branch.if

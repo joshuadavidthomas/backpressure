@@ -2034,3 +2034,188 @@ fn rust_comment_lines_exclude_the_following_declaration() {
         );
     }
 }
+
+/// A function's name and cyclomatic complexity.
+type NamedCyclomatic<'a> = (&'a str, u64);
+
+/// Asserts the exact functions (name and cyclomatic complexity, in source order) each
+/// `(path, slug, source, expected)` sample yields.
+fn assert_functions(cases: &[(&str, &str, &str, &[NamedCyclomatic<'_>])]) {
+    for &(path, slug, src, expected) in cases {
+        let file = analyze(path, slug, src);
+        let actual: Vec<NamedCyclomatic<'_>> = file
+            .functions()
+            .iter()
+            .map(|func| (func.name(), func.metrics().cyclomatic()))
+            .collect();
+        assert_eq!(actual, expected, "functions for {path}");
+    }
+}
+
+#[test]
+fn bodyless_declarations_are_not_functions() {
+    let java = r"
+interface Shape {
+    double area();
+    default boolean empty() { if (area() == 0) { return true; } return false; }
+}
+
+abstract class Base {
+    abstract void run();
+    native int peek();
+}
+";
+    let go = r"
+package p
+
+func asm(x int) int
+
+func (t T) linked()
+
+func body(x int) int {
+    if x > 0 {
+        return x
+    }
+    return 0
+}
+";
+    let templ = r"
+package p
+
+func asm(x int) int
+
+func (t T) linked()
+
+func body(x int) int {
+    if x > 0 {
+        return x
+    }
+    return 0
+}
+";
+    let zig = r#"
+extern fn a() void;
+pub extern "c" fn b(x: i32) i32;
+
+fn c(x: i32) i32 {
+    if (x > 0) return x;
+    return 0;
+}
+"#;
+    let swift = r"
+protocol Shape {
+    init(size: Int)
+}
+
+class Square {
+    init(size: Int) {
+        if size > 0 { }
+    }
+}
+";
+    let cpp = r"
+struct S {
+    S() = delete;
+    S(const S&) = default;
+    ~S() = default;
+    S& operator=(const S&) = default;
+    void stop() = delete;
+    virtual void pure() = 0;
+    int run(int x) { if (x) { return 1; } return 0; }
+};
+";
+    assert_functions(&[
+        ("Shape.java", "java", java, &[("empty", 2)]),
+        ("p.go", "go", go, &[("body", 2)]),
+        ("p.templ", "templ", templ, &[("body", 2)]),
+        ("c.zig", "zig", zig, &[("c", 2)]),
+        ("s.swift", "swift", swift, &[("init", 2)]),
+        ("s.cpp", "cpp", cpp, &[("run", 2)]),
+        ("s.cu", "cuda", cpp, &[("run", 2)]),
+        ("s.hlsl", "hlsl", cpp, &[("run", 2)]),
+        ("s.slang", "slang", cpp, &[("run", 2)]),
+    ]);
+}
+
+#[test]
+fn executable_definitions_are_functions() {
+    let java = r"
+record Range(int lo, int hi) {
+    Range {
+        if (lo > hi) { throw new IllegalArgumentException(); }
+    }
+}
+";
+    let swift = r"
+class Handle {
+    deinit {
+        if open { close() }
+    }
+}
+";
+    let c = r"
+int **two(int x) { if (x) { return 0; } return 0; }
+int ***three(int x) { if (x) { return 0; } return 0; }
+int (*pick(int x))(int) { if (x) { return 0; } return 0; }
+";
+    let cpp = r"
+struct S {
+    ~S() { if (p) { release(); } }
+    bool operator==(const S& o) const { if (p) { return true; } return false; }
+    S& self(int x) { if (x) { return *this; } return *this; }
+    int **pp(int x) { if (x) { return 0; } return 0; }
+    explicit operator bool() const { if (p) { return true; } return false; }
+};
+S::~S() { if (p) { release(); } }
+bool S::operator<(const S& o) const { if (p) { return true; } return false; }
+S& S::ref(int x) { if (x) { return *this; } return *this; }
+int **twice(int x) { if (x) { return 0; } return 0; }
+int &free_ref(int x) { if (x) { return g; } return g; }
+int ns::S::nested(int x) { if (x) { return 1; } return 0; }
+";
+    let cpp_expected: &[NamedCyclomatic<'_>] = &[
+        ("~S", 2),
+        ("operator==", 2),
+        ("self", 2),
+        ("pp", 2),
+        ("bool", 2),
+        ("~S", 2),
+        ("operator<", 2),
+        ("ref", 2),
+        ("twice", 2),
+        ("free_ref", 2),
+        ("nested", 2),
+    ];
+    let csharp = r"
+class V {
+    public static V operator +(V a, V b) { if (a == null) { return b; } return a; }
+    public static bool operator ==(V a, V b) => a is null ? b is null : true;
+    public static implicit operator int(V v) { if (v == null) { return 0; } return 1; }
+    public static extern V operator -(V a);
+}
+";
+    let razor = r"
+@code {
+    public static V operator +(V a, V b) { if (a == null) { return b; } return a; }
+    public static explicit operator int(V v) { if (v == null) { return 0; } return 1; }
+}
+";
+    let julia = r"
+f(x::T) where T = x > 0 ? x : -x
+g(x::T)::T where T = x > 0 ? x : -x
+h(x)::Int = x > 0 ? x : -x
+";
+    assert_functions(&[
+        ("Range.java", "java", java, &[("Range", 2)]),
+        ("h.swift", "swift", swift, &[("deinit", 2)]),
+        ("p.c", "c", c, &[("two", 2), ("three", 2), ("pick", 2)]),
+        ("p.m", "objc", c, &[("two", 2), ("three", 2), ("pick", 2)]),
+        ("s.cpp", "cpp", cpp, cpp_expected),
+        ("s.cu", "cuda", cpp, cpp_expected),
+        ("s.hlsl", "hlsl", cpp, cpp_expected),
+        ("s.slang", "slang", cpp, cpp_expected),
+        ("V.cs", "csharp", csharp, &[("+", 2), ("==", 2), ("int", 2)]),
+        ("V.razor", "razor", razor, &[("+", 2), ("int", 2)]),
+        ("f.jl", "julia", julia, &[("f", 2), ("g", 2), ("h", 2)]),
+    ]);
+}

@@ -1,4 +1,4 @@
-; Methods, constructors, destructors, local functions & lambdas
+; Methods, constructors, destructors, operators, local functions & lambdas
 (method_declaration
   name: (identifier) @function.name
   body: (_)) @function
@@ -9,6 +9,15 @@
 
 (destructor_declaration
   name: (identifier) @function.name
+  body: (_)) @function
+
+(operator_declaration
+  operator: _ @function.name
+  body: (_)) @function
+
+; Conversion operators are named by their target type.
+(conversion_operator_declaration
+  type: (_) @function.name
   body: (_)) @function
 
 (local_function_statement
