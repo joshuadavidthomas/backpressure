@@ -1,0 +1,16 @@
+[pack]
+name = "powershell"
+version = "0.1.0"
+format = 1
+description = "PowerShell complexity metrics"
+
+[languages.powershell]
+name = "PowerShell"
+extensions = ["ps1", "psm1", "psd1"]
+aliases = ["ps1", "pwsh"]
+query = "powershell.scm"
+symbol = "tree_sitter_powershell"
+
+[languages.powershell.grammar]
+repo = "https://github.com/airbus-cert/tree-sitter-powershell"
+rev = "v0.26.6"

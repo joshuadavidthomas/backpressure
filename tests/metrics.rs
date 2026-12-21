@@ -812,6 +812,181 @@ vec4 shade(float alpha, bool active, int n) {
 }
 
 #[test]
+fn powershell_default_arm_does_not_count_as_decision() {
+    let source = r"
+function Get-Label {
+    param([int]$N)
+    switch ($N) {
+        0 { return 0 }
+        1 { return 1 }
+        Default { return 2 }
+    }
+}
+";
+    assert_default_arms_ignored(&[("d.ps1", "powershell", source)]);
+
+    let string_default = r#"
+function Get-Kind {
+    param([string]$Name)
+    switch ($Name) {
+        "a" { return 1 }
+        "default" { return 2 }
+        default { return 0 }
+    }
+}
+"#;
+    let file = analyze("k.ps1", "powershell", string_default);
+    assert_eq!(file.functions().len(), 1);
+    let func = &file.functions()[0];
+    assert_eq!(func.name(), "Get-Kind");
+    // switch (+1) cognitive; 1 + "a" + "default" = 3 cyclomatic (bare default ignored)
+    assert_eq!(func.metrics().cognitive(), 1);
+    assert_eq!(func.metrics().cyclomatic(), 3);
+}
+
+#[test]
+fn powershell_measures_control_flow_and_errors() {
+    let source = r#"
+<#
+.SYNOPSIS
+    Sample PowerShell metrics test.
+#>
+function Test-ElseIfChain {
+    [CmdletBinding()]
+    param([int]$Code, [switch]$Strict)
+    if ($Code -eq 1 -and -not $Strict) {
+        return "one"
+    }
+    elseif ($Code -eq 2 -or $Code -eq 3) {
+        return "two-or-three"
+    }
+    elseif ($Code -eq 4 -AND $Strict) {
+        return "four"
+    }
+    else {
+        throw "unexpected"
+    }
+}
+
+function Test-LoopsAndLabels {
+    param([int[]]$Items)
+    $sum = 0
+    for ($i = 0; $i -lt $Items.Length; $i++) { $sum += $Items[$i] }
+    :outer foreach ($item in $Items) {
+        $j = 0
+        while ($j -lt $item) {
+            if ($j -eq 5) { break :outer }
+            $j++
+        }
+    }
+    do { $sum-- } until ($sum -le 0)
+    return $sum
+}
+
+function Test-TryCatchTrap {
+    trap [System.IO.IOException] { return "trapped" }
+    try { Get-Content "missing.txt" -ErrorAction Stop }
+    catch [System.IO.FileNotFoundException] { return "not-found" }
+    catch { exit 1 }
+    finally {
+        # cleanup comment
+        Write-Verbose "done"
+    }
+}
+"#;
+    let file = analyze("flow.psm1", "powershell", source);
+    let names: Vec<&str> = file.functions().iter().map(FunctionMetrics::name).collect();
+    assert_eq!(
+        names,
+        [
+            "Test-ElseIfChain",
+            "Test-LoopsAndLabels",
+            "Test-TryCatchTrap"
+        ]
+    );
+    // Block comment (4 lines) + inline comment (1 line)
+    assert_eq!(file.comment_lines(), 5);
+
+    let elseif_fn = &file.functions()[0];
+    // if (1) + -and (1) + elseif (1) + -or (1) + elseif (1) + -AND (1) + else (1) = 7
+    assert_eq!(elseif_fn.metrics().cognitive(), 7);
+    assert_eq!(elseif_fn.metrics().cyclomatic(), 7);
+    // elseif chain must not double-nest
+    assert_eq!(elseif_fn.metrics().nesting(), 1);
+    assert_eq!(elseif_fn.metrics().exits(), 5);
+
+    let loops_fn = &file.functions()[1];
+    // for (1) + foreach (1) + while (2) + if (3) + labeled break (1) + do..until (1) = 9
+    assert_eq!(loops_fn.metrics().cognitive(), 9);
+    assert_eq!(loops_fn.metrics().cyclomatic(), 6);
+    assert_eq!(loops_fn.metrics().nesting(), 3);
+
+    let try_fn = &file.functions()[2];
+    // trap (1) + typed catch (1) + bare catch (1) = 3; finally ignored
+    assert_eq!(try_fn.metrics().cognitive(), 3);
+    assert_eq!(try_fn.metrics().cyclomatic(), 4);
+    assert_eq!(try_fn.metrics().nesting(), 1);
+    assert_eq!(try_fn.metrics().exits(), 4);
+}
+
+#[test]
+fn powershell_measures_logical_ops_filters_and_classes() {
+    let source = r"
+function Test-LogicalOps {
+    param($Obj, $A, $B, $C)
+    $x = $A -and $B -and $C
+    $y = $A -and $B -or $C
+    $Obj.Check($A -and $B -or $C)
+    $z = $A -xor $B
+    return $x
+}
+
+filter Select-Positive {
+    if ($_ -gt 0) { $_ }
+}
+
+class Greeter {
+    [string]$Name
+
+    Greeter([string]$name) {
+        $this.Name = $name
+    }
+
+    [string] Greet([bool]$Loud) {
+        if ($Loud) { return $this.Name.ToUpper() }
+        return $this.Name
+    }
+}
+";
+    let file = analyze("types.psm1", "powershell", source);
+    let names: Vec<&str> = file.functions().iter().map(FunctionMetrics::name).collect();
+    assert_eq!(
+        names,
+        ["Test-LogicalOps", "Select-Positive", "Greeter", "Greet"]
+    );
+
+    let logical_fn = &file.functions()[0];
+    // ($A -and $B -and $C): cog 1, cyc 2
+    // ($A -and $B -or $C): cog 2, cyc 2
+    // $Obj.Check($A -and $B -or $C): cog 2, cyc 2
+    // -xor ignored
+    assert_eq!(logical_fn.metrics().cognitive(), 5);
+    assert_eq!(logical_fn.metrics().cyclomatic(), 7);
+
+    let filter_fn = &file.functions()[1];
+    assert_eq!(filter_fn.metrics().cognitive(), 1);
+    assert_eq!(filter_fn.metrics().cyclomatic(), 2);
+
+    let ctor = &file.functions()[2];
+    assert_eq!(ctor.metrics().cognitive(), 0);
+    assert_eq!(ctor.metrics().cyclomatic(), 1);
+
+    let greet = &file.functions()[3];
+    assert_eq!(greet.metrics().cognitive(), 1);
+    assert_eq!(greet.metrics().cyclomatic(), 2);
+}
+
+#[test]
 fn shader_languages_count_discard_and_control_flow() {
     let wgsl = r"
 @fragment

@@ -232,6 +232,7 @@ for path in sorted(glob.glob(os.path.join(root, "langs", "*", "pack.toml"))):
 | [`ocaml`](langs/ocaml/) | `.ml` |
 | [`odin`](langs/odin/) | `.odin` |
 | [`php`](langs/php/) | `.php` |
+| [`powershell`](langs/powershell/) | `.ps1`, `.psm1`, `.psd1` |
 | [`python`](langs/python/) | `.py`, `.pyi` |
 | [`razor`](langs/razor/) | `.razor`, `.cshtml` |
 | [`ruby`](langs/ruby/) | `.rb`, `.rake` |
