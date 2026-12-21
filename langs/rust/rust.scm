@@ -40,10 +40,10 @@
 
 ; Exits and labeled jumps
 (return_expression) @exit
-; Never-returning prelude macros, only when unqualified (`std::panic!` is not counted).
+; Never-returning unqualified macros (`std::panic!` is not counted).
 ((macro_invocation
   macro: (identifier) @_exit_macro) @exit
-  (#match? @_exit_macro "^(panic|unreachable|todo|unimplemented)$"))
+  (#any-of? @_exit_macro "panic" "unreachable" "todo" "unimplemented"))
 (break_expression
   (label)) @jump.labeled
 (continue_expression
