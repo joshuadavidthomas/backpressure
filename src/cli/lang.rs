@@ -84,7 +84,8 @@ pack.toml:
 
 Query captures:
   @function, @function.name   A function and its name.
-  @lambda                     An anonymous function.
+  @lambda                     An anonymous function. Exits inside it end the lambda, not the enclosing function.
+  @block                      A block that nests like @lambda, but whose exits end the enclosing function (a Ruby block passed to a method).
   @branch.if, @branch.elif, @branch.else
   @branch.switch, @branch.arm, @branch.arm.default
   @branch.ternary, @branch.catch

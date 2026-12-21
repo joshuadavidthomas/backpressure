@@ -36,7 +36,7 @@ pub const CURRENT_RECEIPT_SCHEMA: u32 = 1;
 ///
 /// The format covers the manifest layout and the query capture vocabulary
 /// ([`crate::query::CaptureKind`]). Raise it only for a change an older bp would misread.
-pub const SUPPORTED_PACK_FORMAT: u32 = 2;
+pub const SUPPORTED_PACK_FORMAT: u32 = 3;
 
 /// Environment variable overriding the default installed-languages directory.
 pub const PACKS_DIR_ENV: &str = "BP_LANGS_DIR";

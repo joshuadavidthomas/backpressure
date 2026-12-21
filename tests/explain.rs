@@ -52,11 +52,32 @@ fn contributor_rows(func: &FunctionExplanation) -> Vec<(usize, ContributorKind, 
         .collect()
 }
 
+static RUBY_PACK: LazyLock<Result<LanguageRegistry, Error>> =
+    LazyLock::new(|| support::pack_registry(&["ruby"]));
+
 #[expect(clippy::expect_used, reason = "Integration test helper")]
 fn explain_braceless(path: &str, slug: &str, source: &str) -> FileExplanation {
     let registry = BRACELESS_PACKS
         .as_ref()
         .expect("r, java, and zig packs should install and load");
+    explain_in(registry, path, slug, source)
+}
+
+#[expect(clippy::expect_used, reason = "Integration test helper")]
+fn explain_ruby(source: &str) -> FileExplanation {
+    let registry = RUBY_PACK
+        .as_ref()
+        .expect("ruby pack should install and load");
+    explain_in(registry, "s.rb", "ruby", source)
+}
+
+#[expect(clippy::expect_used, reason = "Integration test helper")]
+fn explain_in(
+    registry: &LanguageRegistry,
+    path: &str,
+    slug: &str,
+    source: &str,
+) -> FileExplanation {
     let spec = registry
         .get(&LanguageSlug::new(slug))
         .expect("pack language should exist");
@@ -855,6 +876,39 @@ fn beta(a: bool, b: bool) -> i32 {
         stderr.contains("no function spans line 99"),
         "stderr: {stderr}"
     );
+}
+
+#[test]
+fn ruby_block_return_is_attributed_to_the_method_and_lambda_return_is_not() {
+    use ContributorKind::Block;
+    use ContributorKind::Branch;
+    use ContributorKind::Exit;
+    use ContributorKind::Lambda;
+
+    let file = explain_ruby(
+        "def first(items)\n  items.each do |x|\n    return x if x > 0\n  end\n  nil\nend\n\n\
+         def make(ok)\n  lambda { return 1 if ok }\nend\n",
+    );
+    let [block_fn, lambda_fn] = file.functions() else {
+        panic!("expected two functions, got {}", file.functions().len());
+    };
+    assert_eq!(
+        contributor_rows(block_fn),
+        [
+            (2, Block, "block", 0, 0),
+            (3, Branch, "if", 2, 1),
+            (3, Exit, "return", 0, 0),
+        ]
+    );
+    assert_eq!(block_fn.explicit_exits(), 1);
+    assert_eq!(block_fn.metrics().metrics().exits(), 2);
+
+    assert_eq!(
+        contributor_rows(lambda_fn),
+        [(9, Lambda, "closure", 0, 0), (9, Branch, "if", 2, 1)]
+    );
+    assert_eq!(lambda_fn.explicit_exits(), 0);
+    assert_eq!(lambda_fn.metrics().metrics().exits(), 1);
 }
 
 #[test]

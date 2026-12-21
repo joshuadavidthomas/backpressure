@@ -56,6 +56,7 @@ impl CaptureKind {
             "function" => Self::Function,
             "function.name" => Self::FunctionName,
             "lambda" => Self::Role(ControlRole::Lambda),
+            "block" => Self::Role(ControlRole::Block),
             "branch.if" => Self::Role(ControlRole::If),
             "branch.elif" => Self::Role(ControlRole::ElseIf),
             "branch.else" => Self::Role(ControlRole::Else),
@@ -97,7 +98,11 @@ pub enum ControlRole {
     Ternary,
     Catch,
     Loop,
+    /// An anonymous function: raises nesting and owns the exits inside it.
     Lambda,
+    /// A block that raises nesting but whose exits leave the enclosing function, such as a
+    /// Ruby block passed to a method call (`items.each { return x }`).
+    Block,
     Logical(LogicalOp),
     Exit,
     LabeledJump,
@@ -105,7 +110,7 @@ pub enum ControlRole {
 
 impl ControlRole {
     /// Whether the construct chooses between paths: a branch, loop, handler, boolean operator,
-    /// or jump. Exits, closures, and default arms do not.
+    /// or jump. Exits, closures, blocks, and default arms do not.
     #[must_use]
     pub const fn branches(self) -> bool {
         match self {
@@ -119,7 +124,7 @@ impl ControlRole {
             | Self::Loop
             | Self::Logical(_)
             | Self::LabeledJump => true,
-            Self::SwitchDefaultArm | Self::Lambda | Self::Exit => false,
+            Self::SwitchDefaultArm | Self::Lambda | Self::Block | Self::Exit => false,
         }
     }
 
@@ -154,8 +159,8 @@ const fn replaces_else(role: ControlRole) -> bool {
 
 /// The roles captured on one CST node: an optional `else`/`catch` wrapper (see
 /// [`ControlRole::wraps`]) and at most one core construct. Core roles stay mutually exclusive:
-/// `@branch.arm.default` beats `@branch.arm`, `@branch.elif` beats `@branch.if`, and both beat
-/// `@branch.else`.
+/// `@branch.arm.default` beats `@branch.arm`, `@branch.elif` beats `@branch.if`, both beat
+/// `@branch.else`, and any other construct beats `@block`.
 #[derive(Debug, Clone, Copy, Default)]
 struct NodeRoles {
     wrapper: Option<ControlRole>,
@@ -174,7 +179,11 @@ impl NodeRoles {
         if replaces_else(role) && self.wrapper == Some(ControlRole::Else) {
             self.wrapper = None;
         }
-        if self.core.is_none() || role.overrides() {
+        // `@block` is the weakest core role: any other construct on the same node wins.
+        if role == ControlRole::Block && self.core.is_some() {
+            return;
+        }
+        if self.core.is_none() || self.core == Some(ControlRole::Block) || role.overrides() {
             self.core = Some(role);
         }
     }
@@ -578,10 +587,10 @@ impl IndexBuilder {
     }
 
     fn finish(mut self) -> QueryIndex {
-        // Remove any `@lambda` role on nodes that were also captured as named `@function`.
+        // Remove any `@lambda` or `@block` role on nodes that were also captured as `@function`.
         for fn_id in self.functions.keys() {
             if let Some(roles) = self.roles.get_mut(fn_id)
-                && roles.core == Some(ControlRole::Lambda)
+                && matches!(roles.core, Some(ControlRole::Lambda | ControlRole::Block))
             {
                 roles.core = None;
                 if roles.wrapper.is_none() {
@@ -683,6 +692,21 @@ mod tests {
                 "{roles:?}"
             );
         }
+    }
+
+    #[test]
+    fn any_other_core_role_replaces_block_in_either_order() {
+        use ControlRole::Block;
+        use ControlRole::Lambda;
+        use ControlRole::Loop;
+
+        for roles in [[Block, Lambda], [Lambda, Block]] {
+            assert_eq!(recorded(&roles), (None, Some(Lambda)), "{roles:?}");
+        }
+        for roles in [[Block, Loop], [Loop, Block]] {
+            assert_eq!(recorded(&roles), (None, Some(Loop)), "{roles:?}");
+        }
+        assert_eq!(recorded(&[Block]), (None, Some(Block)));
     }
 
     #[test]

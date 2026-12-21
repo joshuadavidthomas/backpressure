@@ -6,18 +6,28 @@
   name: (_) @function.name) @function
 
 ; `-> { }` and `-> do end` wrap their body in a `block`/`do_block`; capture only the
-; `lambda` so the closure nests once. Other blocks belong to a method call or index.
+; `lambda` so the closure nests once. `return` in a lambda returns from the lambda.
 (lambda) @lambda
+(call
+  method: (identifier) @_method
+  block: [
+    (block)
+    (do_block)
+  ] @lambda
+  (#eq? @_method "lambda"))
+
+; Any other block (`items.each { }`, `proc { }`, `items[0] { }`) nests, but `return`
+; inside it returns from the enclosing method. `@lambda` wins on a `lambda { }` block.
 (call
   block: [
     (block)
     (do_block)
-  ] @lambda)
+  ] @block)
 (element_reference
   block: [
     (block)
     (do_block)
-  ] @lambda)
+  ] @block)
 
 ; Conditionals
 (if) @branch.if
