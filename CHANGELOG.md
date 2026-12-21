@@ -20,6 +20,7 @@ and this project attempts to adhere to [Semantic Versioning](https://semver.org/
 
 ### Added
 
+- Added language packs for Godot (`gdscript` and `gdshader`).
 - Packagers can build `bp` with `BP_SELF_UPDATE_DISABLED_MESSAGE` set to their update instructions. `bp self update` then shows them, with a reminder to run `bp lang update`, instead of replacing itself.
 
 ### Changed

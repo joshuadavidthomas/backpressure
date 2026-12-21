@@ -370,6 +370,44 @@ int classify(int x) {
 }
 
 #[test]
+fn godot_else_if_chains_do_not_double_nest() {
+    let gdscript = r"
+func classify(x: int) -> int:
+    if x < 0:
+        return -1
+    elif x == 0:
+        return 0
+    else:
+        return 1
+";
+    let gdshader = r"
+int classify(int x) {
+    if (x < 0) {
+        return -1;
+    } else if (x == 0) {
+        return 0;
+    } else {
+        return 1;
+    }
+}
+";
+    for (path, slug, src) in [
+        ("c.gd", "gdscript", gdscript),
+        ("c.gdshader", "gdshader", gdshader),
+    ] {
+        let file = analyze(path, slug, src);
+        let func = &file.functions()[0];
+        assert_eq!(func.metrics().cognitive(), 3, "cognitive for {path}");
+        assert_eq!(func.metrics().nesting(), 1, "nesting for {path}");
+        assert_eq!(
+            func.metrics().npath(),
+            &BigUint::from(3u8),
+            "npath for {path}"
+        );
+    }
+}
+
+#[test]
 fn npath_multiplies_sequential_ifs_and_handles_u64_overflow() {
     let mut source = String::from("fn huge(x: i32) -> i32 {\n    let mut n = 0;\n");
     for i in 0..70 {
@@ -525,11 +563,22 @@ def inline_suite(n):
         case 1: return 1
         case _: return 2
 ";
+    let gd = r"
+func label(n: int) -> int:
+    match n:
+        0:
+            return 0
+        1:
+            return 1
+        _:
+            return 2
+";
     assert_default_arms_ignored(&[
         ("d.c", "c", c),
         ("D.java", "java", java),
         ("d.zig", "zig", zig),
         ("d.py", "python", py),
+        ("d.gd", "gdscript", gd),
     ]);
 }
 
@@ -566,7 +615,155 @@ int label(int n) {
         ("d.glsl", "glsl", c_like),
         ("d.hlsl", "hlsl", c_like),
         ("d.slang", "slang", c_like),
+        ("d.gdshader", "gdshader", c_like),
     ]);
+}
+
+#[test]
+fn gdscript_counts_constructors_matches_lambdas_and_control_flow() {
+    let source = r"
+extends Node
+
+#region helpers
+class Inner:
+    static func clamp_sign(x: int) -> int:
+        return 1 if x > 0 else -1
+#endregion
+
+func _init(n: int) -> void:
+    match n:
+        0:
+            pass
+        1, _:
+            pass
+        _, 2:
+            pass
+        _ when n < 0:
+            pass
+        _:
+            pass
+
+func check(x: int, active: bool) -> int:
+    if x < 0 or not active:
+        return -1
+    elif x == 0 && active:
+        return 0
+    for i in range(x):
+        while i > 2 and active:
+            return i
+    return 1
+
+func filter_positive(items: Array) -> Array:
+    return items.filter(func(v):
+        if v > 0:
+            return true
+        return false
+    )
+";
+    let file = analyze("sample.gd", "gdscript", source);
+    let names: Vec<&str> = file.functions().iter().map(FunctionMetrics::name).collect();
+    assert_eq!(names, ["clamp_sign", "_init", "check", "filter_positive"]);
+
+    // Inner static helper with ternary conditional_expression
+    let helper = &file.functions()[0];
+    assert_eq!(helper.metrics().cognitive(), 1);
+    assert_eq!(helper.metrics().cyclomatic(), 2);
+    assert_eq!(helper.metrics().exits(), 1);
+
+    // _init match: `0:`, `1, _:`, `_, 2:`, `_ when n < 0:` (arm + guard); bare `_:` adds nothing.
+    let init = &file.functions()[1];
+    // match (+1) + nested `when` guard (+2) = 3
+    assert_eq!(init.metrics().cognitive(), 3);
+    // 1 + 4 arms + 1 guard = 6
+    assert_eq!(init.metrics().cyclomatic(), 6);
+    assert_eq!(init.metrics().nesting(), 2);
+
+    // check: if (+1) + or (+1) + elif (+1) + && (+1) + for (+1) + while (+2) + and (+1) = 8
+    let check = &file.functions()[2];
+    assert_eq!(check.metrics().cognitive(), 8);
+    // 1 + if + or + elif + && + for + while + and = 8
+    assert_eq!(check.metrics().cyclomatic(), 8);
+    assert_eq!(check.metrics().nesting(), 2);
+    assert_eq!(check.metrics().exits(), 4);
+
+    // filter_positive: lambda increases nesting without adding cyclomatic to outer fn.
+    let filter = &file.functions()[3];
+    // if inside lambda at depth 2 -> +2
+    assert_eq!(filter.metrics().cognitive(), 2);
+    assert_eq!(filter.metrics().cyclomatic(), 2);
+    assert_eq!(filter.metrics().nesting(), 2);
+}
+
+#[test]
+fn gdshader_counts_discard_ternary_and_control_flow() {
+    let source = r"
+shader_type spatial;
+render_mode unshaded;
+
+uniform float cutoff : hint_range(0.0, 1.0) = 0.1;
+
+float pick(float a, float b, bool flag) {
+    return flag ? a : b;
+}
+
+void fragment() {
+    if (ALPHA < cutoff || !FRONT_FACING) {
+        discard;
+    }
+    float sum = 0.0;
+    int i = 0;
+    while (i < 4) {
+        if (i > 2 && FRONT_FACING) {
+            sum += 1.0;
+        }
+        i++;
+    }
+    ALBEDO = vec3(pick(sum, 0.0, true));
+}
+";
+    let file = analyze("shade.gdshader", "gdshader", source);
+    let names: Vec<&str> = file.functions().iter().map(FunctionMetrics::name).collect();
+    assert_eq!(names, ["pick", "fragment"]);
+
+    let pick = &file.functions()[0];
+    assert_eq!(pick.metrics().cognitive(), 1);
+    assert_eq!(pick.metrics().cyclomatic(), 2);
+    assert_eq!(pick.metrics().exits(), 1);
+
+    let frag = &file.functions()[1];
+    // if (+1) + || (+1) + while (+1) + nested if (+2) + && (+1) = 6
+    assert_eq!(frag.metrics().cognitive(), 6);
+    // 1 + if + || + while + if + && = 6
+    assert_eq!(frag.metrics().cyclomatic(), 6);
+    assert_eq!(frag.metrics().nesting(), 2);
+    // discard (early exit) + implicit fallthrough return = 2
+    assert_eq!(frag.metrics().exits(), 2);
+
+    // Also verify `.gdshaderinc` extension and `for` loop parsing.
+    // Upstream tree-sitter-gdshader v0.4.0 parses a `for` loop's `{ ... }` body as a sibling
+    // compound_statement (`prec.left` + `optional($.statement)`), so cyclomatic/exits are exact
+    // while cognitive/nesting do not nest the body under `for`.
+    let for_src = r"
+vec4 shade(float alpha, bool active, int n) {
+    if (alpha < 0.1 || !active) {
+        discard;
+    }
+    float sum = 0.0;
+    for (int i = 0; i < n; i++) {
+        if (i > 2) {
+            sum += 1.0;
+        }
+    }
+    return vec4(sum, 0.0, 0.0, 1.0);
+}
+";
+    let inc_file = analyze("shade.gdshaderinc", "gdshader", for_src);
+    assert_eq!(inc_file.functions().len(), 1);
+    let shade = &inc_file.functions()[0];
+    assert_eq!(shade.metrics().cyclomatic(), 5);
+    assert_eq!(shade.metrics().exits(), 2);
+    assert_eq!(shade.metrics().cognitive(), 4);
+    assert_eq!(shade.metrics().nesting(), 1);
 }
 
 #[test]
