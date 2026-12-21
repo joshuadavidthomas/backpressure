@@ -33,8 +33,10 @@
 (switch_section) @branch.arm
 
 (switch_expression) @branch.switch
-(switch_expression_arm
+; `_ when cond =>` is a guarded arm, not the default.
+((switch_expression_arm
   (discard)) @branch.arm.default
+  (#not-match? @branch.arm.default "^_\\s+when\\b"))
 (switch_expression_arm) @branch.arm
 
 ; Exception handling

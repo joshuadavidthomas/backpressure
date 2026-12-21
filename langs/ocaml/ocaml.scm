@@ -22,21 +22,23 @@
   expression: (if_expression) @branch.elif)
 (else_clause) @branch.else
 
-; Pattern matching
+; Pattern matching (`_ when cond -> ...` is a guarded arm, not the default)
 (match_expression) @branch.switch
 (function_expression) @branch.switch
 
 ((match_expression
   (match_case
     pattern: (_) @_pat) @branch.arm.default)
-  (#eq? @_pat "_"))
+  (#eq? @_pat "_")
+  (#not-match? @branch.arm.default "^_\\s+when\\b"))
 (match_expression
   (match_case) @branch.arm)
 
 ((function_expression
   (match_case
     pattern: (_) @_pat) @branch.arm.default)
-  (#eq? @_pat "_"))
+  (#eq? @_pat "_")
+  (#not-match? @branch.arm.default "^_\\s+when\\b"))
 (function_expression
   (match_case) @branch.arm)
 

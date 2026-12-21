@@ -19,7 +19,8 @@
 (match_expression
   body: (match_body
     (match_arm
-      pattern: (wildcard_pattern)) @branch.arm.default))
+      pattern: (wildcard_pattern)
+      !guard) @branch.arm.default))
 (match_expression
   body: (match_body
     (match_arm) @branch.arm))

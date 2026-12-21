@@ -1094,6 +1094,175 @@ def singleton_sequence(p):
     assert_eq!(file.functions()[3].metrics().cyclomatic(), 2);
 }
 
+/// Each sample has a `guarded` function whose `_` arm has a guard and a `plain` function
+/// whose `_` arm has none. Only the guarded wildcard is a decision: 3 vs 2 cyclomatic.
+fn assert_guarded_wildcard_is_an_arm(cases: &[(&str, &str, &str)]) {
+    for &(path, slug, src) in cases {
+        let file = analyze(path, slug, src);
+        let scores: Vec<u64> = file
+            .functions()
+            .iter()
+            .map(|func| func.metrics().cyclomatic())
+            .collect();
+        assert_eq!(scores, [3, 2], "guarded, plain cyclomatic in {path}");
+    }
+}
+
+#[test]
+fn guarded_wildcard_arms_are_not_default_arms_rust_scala_baml() {
+    let rust = r"
+fn guarded(n: i32) -> i32 {
+    match n {
+        0 => 0,
+        _ if n > 0 => 1,
+        _ => 2,
+    }
+}
+
+fn plain(n: i32) -> i32 {
+    match n {
+        0 => 0,
+        _ => 2,
+    }
+}
+";
+    let scala = r"
+object Labels {
+  def guarded(n: Int): Int = n match {
+    case 0 => 0
+    case _ if n > 0 => 1
+    case _ => 2
+  }
+
+  def plain(n: Int): Int = n match {
+    case 0 => 0
+    case _ => 2
+  }
+}
+";
+    let scala_indented = r"
+object Labels:
+  def guarded(n: Int): Int = n match
+    case 0 => 0
+    case _ if n > 0 => 1
+    case _ => 2
+
+  def plain(n: Int): Int = n match
+    case 0 => 0
+    case _ => 2
+";
+    let baml = r"
+function guarded(n: int) -> int {
+  match (n) {
+    0 => 0,
+    _ if n > 0 => 1,
+    _ => 2,
+  }
+}
+
+function plain(n: int) -> int {
+  match (n) {
+    0 => 0,
+    _ => 2,
+  }
+}
+";
+    assert_guarded_wildcard_is_an_arm(&[
+        ("g.rs", "rust", rust),
+        ("g.scala", "scala", scala),
+        ("gi.scala", "scala", scala_indented),
+        ("g.baml", "baml", baml),
+    ]);
+}
+
+#[test]
+fn guarded_wildcard_arms_are_not_default_arms_ocaml_haskell() {
+    let ocaml = r"
+let guarded n = match n with
+  | 0 -> 0
+  | _ when n > 0 -> 1
+  | _ -> 2
+
+let plain n = match n with
+  | 0 -> 0
+  | _ -> 2
+";
+    let ocaml_function = r"
+let guarded = function
+  | 0 -> 0
+  | _ when true -> 1
+  | _ -> 2
+
+let plain = function
+  | 0 -> 0
+  | _ -> 2
+";
+    let haskell = r"
+guarded n = case n of
+  0 -> 0
+  _ | n > 0 -> 1
+  _ -> 2
+
+plain n = case n of
+  0 -> 0
+  _ | otherwise -> 2
+";
+    assert_guarded_wildcard_is_an_arm(&[
+        ("g.ml", "ocaml", ocaml),
+        ("gf.ml", "ocaml", ocaml_function),
+        ("G.hs", "haskell", haskell),
+    ]);
+}
+
+#[test]
+fn guarded_wildcard_arms_are_not_default_arms_csharp_razor_dart() {
+    let csharp = r"
+class Labels {
+    int guarded(int n) => n switch {
+        0 => 0,
+        _ when n > 0 => 1,
+        _ => 2,
+    };
+
+    int plain(int n) => n switch {
+        0 => 0,
+        _ => 2,
+    };
+}
+";
+    let razor = r"
+@code {
+    int guarded(int n) => n switch {
+        0 => 0,
+        _ when n > 0 => 1,
+        _ => 2,
+    };
+
+    int plain(int n) => n switch {
+        0 => 0,
+        _ => 2,
+    };
+}
+";
+    let dart = r"
+int guarded(int n) => switch (n) {
+  0 => 0,
+  _ when n > 0 => 1,
+  _ => 2,
+};
+
+int plain(int n) => switch (n) {
+  0 => 0,
+  _ => 2,
+};
+";
+    assert_guarded_wildcard_is_an_arm(&[
+        ("G.cs", "csharp", csharp),
+        ("G.razor", "razor", razor),
+        ("g.dart", "dart", dart),
+    ]);
+}
+
 #[test]
 fn rust_cfg_test_module_functions_are_analyzed_like_other_functions() {
     let source = r"

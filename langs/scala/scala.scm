@@ -13,17 +13,20 @@
 
 ; Pattern matching
 (match_expression) @branch.switch
+; `case _ if cond =>` is a guarded arm, not the default.
 (match_expression
   body: (case_block
-    (case_clause
-      pattern: (wildcard)) @branch.arm.default))
+    ((case_clause
+      pattern: (wildcard)) @branch.arm.default
+      (#not-match? @branch.arm.default "^case\\s+_\\s+if\\b"))))
 (match_expression
   body: (case_block
     (case_clause) @branch.arm))
 (match_expression
   body: (indented_cases
-    (case_clause
-      pattern: (wildcard)) @branch.arm.default))
+    ((case_clause
+      pattern: (wildcard)) @branch.arm.default
+      (#not-match? @branch.arm.default "^case\\s+_\\s+if\\b"))))
 (match_expression
   body: (indented_cases
     (case_clause) @branch.arm))
