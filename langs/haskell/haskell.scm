@@ -22,8 +22,19 @@
 (case) @branch.switch
 (lambda_case) @branch.switch
 (lambda_cases) @branch.switch
+; `_ | cond -> ...` is a guarded arm; `_ -> ...` and `_ | otherwise -> ...` are defaults.
 (alternative
-  pattern: (wildcard)) @branch.arm.default
+  pattern: (wildcard)
+  match: (match !guards)) @branch.arm.default
+((alternative
+  pattern: (wildcard)
+  match: (match
+    guards: (guards
+      .
+      guard: (boolean
+        (variable) @_g)
+      .))) @branch.arm.default
+  (#eq? @_g "otherwise"))
 (alternative) @branch.arm
 
 ; Guards in multi-way if & guarded equations

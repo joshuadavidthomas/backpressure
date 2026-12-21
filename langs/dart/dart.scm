@@ -73,10 +73,12 @@
 (switch_statement_default) @branch.arm.default
 
 (switch_expression) @branch.switch
+; `_ when cond => ...` is a guarded arm, not the default.
 ((switch_expression_case
   .
   (_) @_pat) @branch.arm.default
-  (#eq? @_pat "_"))
+  (#eq? @_pat "_")
+  (#not-match? @branch.arm.default "^_\\s+when\\b"))
 (switch_expression_case) @branch.arm
 
 ; Exception handling (capture the catch block so nested control flow increments nesting)

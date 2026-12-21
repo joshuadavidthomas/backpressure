@@ -37,6 +37,7 @@ and this project attempts to adhere to [Semantic Versioning](https://semver.org/
 - `bp self update` explains how to update a `bp` in a directory it can't write to, instead of failing with a bare permission error.
 - A comment after a function's final `return` no longer adds an extra exit.
 - A Rust `///` doc comment no longer counts the line after it, such as the `fn` it documents, as a comment line.
+- A guarded wildcard arm (`_ if cond`, `_ when cond`, or `_ | cond`) in Rust, Scala, OCaml, C#, Razor, Dart, Haskell, or BAML now counts as a match arm instead of the default arm.
 
 ## [0.2.1]
 

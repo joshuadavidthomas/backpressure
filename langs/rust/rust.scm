@@ -12,8 +12,9 @@
 
 ; Match
 (match_expression) @branch.switch
+; `_ if cond =>` is a guarded arm, not the default.
 (match_arm
-  pattern: (match_pattern "_")) @branch.arm.default
+  pattern: (match_pattern "_" !condition)) @branch.arm.default
 (match_arm) @branch.arm
 
 ; Loops
