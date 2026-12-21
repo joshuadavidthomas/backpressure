@@ -2835,3 +2835,125 @@ function f($x) {
 ";
     assert_function_scores("g.php", "php", source, &[("f", 2, 2, 1, 2, 1)]);
 }
+
+#[test]
+fn elixir_with_counts_its_success_body_and_fallible_clauses() {
+    let source = r"
+defmodule M do
+  def bare do
+    with {:ok, a} <- f() do
+      a
+    end
+  end
+
+  def body_if do
+    with {:ok, a} <- f() do
+      if a > 0, do: 1, else: 2
+    end
+  end
+
+  def chained do
+    with {:ok, a} <- f(), {:ok, b} <- g(a) do
+      a + b
+    else
+      {:error, e} -> e
+    end
+  end
+
+  def wildcard do
+    with {:ok, a} <- f() do
+      a
+    else
+      {:error, e} -> e
+      :timeout -> 0
+      _ -> nil
+    end
+  end
+
+  def keyword do
+    with {:ok, a} <- f(), do: a
+  end
+
+  def keyword_else do
+    with {:ok, a} <- f(), {:ok, b} <- g(a), do: a + b, else: ({:error, e} -> e; _ -> 0)
+  end
+end
+";
+    // `with` scores like an `if` on its first fallible clause; each further `<-` clause adds a
+    // decision. Without `else`, NPath is the success body plus one fall-through path; with
+    // `else`, the body plus each `else` clause.
+    assert_function_scores(
+        "m.ex",
+        "elixir",
+        source,
+        &[
+            ("bare", 1, 2, 1, 2, 1),
+            ("body_if", 4, 3, 2, 3, 1),
+            ("chained", 2, 4, 1, 2, 1),
+            ("wildcard", 2, 4, 1, 4, 1),
+            ("keyword", 1, 2, 1, 2, 1),
+            ("keyword_else", 2, 4, 1, 3, 1),
+        ],
+    );
+}
+
+#[test]
+fn elixir_keyword_if_else_is_an_else_branch() {
+    let source = r"
+defmodule M do
+  def parens(x) do
+    if(x, do: 1, else: 2)
+  end
+
+  def bare(x) do
+    if x, do: 1, else: 2
+  end
+
+  def negated(x) do
+    unless x, do: 1, else: 2
+  end
+
+  def no_else(x) do
+    if x, do: 1
+  end
+
+  def nested(x, y) do
+    if x, do: 1, else: if(y, do: 2, else: 3)
+  end
+
+  def block_nested(x, y) do
+    if x do
+      1
+    else
+      if y do
+        2
+      else
+        3
+      end
+    end
+  end
+
+  def block(x) do
+    if x do
+      1
+    else
+      2
+    end
+  end
+end
+";
+    assert_function_scores(
+        "m.ex",
+        "elixir",
+        source,
+        &[
+            ("parens", 2, 2, 1, 2, 1),
+            ("bare", 2, 2, 1, 2, 1),
+            ("negated", 2, 2, 1, 2, 1),
+            ("no_else", 1, 2, 1, 2, 1),
+            ("nested", 5, 3, 2, 3, 1),
+            ("block_nested", 5, 3, 2, 3, 1),
+            ("block", 2, 2, 1, 2, 1),
+        ],
+    );
+}

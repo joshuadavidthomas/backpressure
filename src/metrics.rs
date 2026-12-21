@@ -1712,10 +1712,15 @@ fn compute_else_chain_npath(
             return compute_if_chain_npath(child, root_fn_id, index);
         }
     }
-    (
-        multiply_children_npath(node, root_fn_id, index),
-        BranchTermination::HasElse,
-    )
+    // An `else` made of match clauses, like Elixir's `with ... else`, takes one of them.
+    let mut arm_sum = NPathAcc::ZERO;
+    collect_switch_arm_npaths(node, root_fn_id, index, &mut arm_sum);
+    let paths = if arm_sum.is_zero() {
+        multiply_children_npath(node, root_fn_id, index)
+    } else {
+        arm_sum
+    };
+    (paths, BranchTermination::HasElse)
 }
 
 fn compute_switch_npath(node: Node<'_>, root_fn_id: usize, index: &QueryIndex) -> NPathAcc {
