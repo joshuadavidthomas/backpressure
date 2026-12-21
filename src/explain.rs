@@ -783,7 +783,7 @@ fn explain_function(fn_node: Node<'_>, name: &str, env: &ExplainEnv<'_>) -> Func
 
 fn contributor_line(role: ControlRole, node: Node<'_>) -> usize {
     if matches!(role, ControlRole::Logical(_))
-        && let Some(op_node) = node.child_by_field_name("operator")
+        && let Some(op_node) = logical_operator(node)
     {
         return op_node.start_position().row + 1;
     }
@@ -791,51 +791,89 @@ fn contributor_line(role: ControlRole, node: Node<'_>) -> usize {
 }
 
 fn contributor_label(role: ControlRole, node: Node<'_>, source: &[u8]) -> String {
-    let keyword = leading_keyword(node, source);
+    let keyword = |allowed: &[&'static str], fallback| {
+        source_keyword(node, source, allowed).unwrap_or(fallback)
+    };
     let label = match role {
-        ControlRole::If => match_keyword(keyword, &["if", "unless", "guard", "when"], "if"),
-        ControlRole::ElseIf => match_keyword(keyword, &["elif", "elsif"], "else if"),
+        ControlRole::If => keyword(&["if", "unless", "guard", "when", "with"], "if"),
+        ControlRole::ElseIf => keyword(&["elif", "elsif", "elseif"], "else if"),
         ControlRole::Else => "else",
-        ControlRole::Switch => match_keyword(
-            keyword,
+        ControlRole::Switch => keyword(
             &["match", "switch", "select", "case", "when", "cond"],
             "switch",
         ),
-        ControlRole::SwitchArm | ControlRole::SwitchDefaultArm => {
-            match_keyword(keyword, &["case", "when"], "arm")
-        }
-        ControlRole::Ternary => "?:",
-        ControlRole::Catch => match_keyword(keyword, &["catch", "except", "rescue"], "catch"),
-        ControlRole::Loop => match_keyword(
-            keyword,
-            &["for", "while", "loop", "do", "until", "foreach"],
+        ControlRole::SwitchArm | ControlRole::SwitchDefaultArm => keyword(&["case", "when"], "arm"),
+        ControlRole::Ternary => keyword(&["if"], "?:"),
+        ControlRole::Catch => keyword(&["catch", "except", "rescue"], "catch"),
+        ControlRole::Loop => keyword(
+            &["for", "while", "loop", "do", "until", "foreach", "repeat"],
             "loop",
         ),
-        ControlRole::Lambda => match_keyword(keyword, &["lambda"], "closure"),
+        ControlRole::Lambda => keyword(&["lambda"], "closure"),
         ControlRole::Logical(op) => return logical_label(op, node, source),
-        ControlRole::Exit => match_keyword(
-            keyword,
-            &["return", "throw", "raise", "panic", "yield"],
-            "return",
-        ),
-        ControlRole::LabeledJump => match_keyword(keyword, &["break", "continue", "goto"], "jump"),
+        ControlRole::Exit => keyword(EXIT_KEYWORDS, "exit"),
+        ControlRole::LabeledJump => keyword(&["break", "continue", "goto"], "jump"),
     };
     label.to_owned()
 }
 
+/// Keywords and exit functions captured as `@exit` across the bundled packs.
+const EXIT_KEYWORDS: &[&str] = &[
+    "return",
+    "throw",
+    "raise",
+    "panic",
+    "yield",
+    "exit",
+    "discard",
+    "rethrow",
+    "reraise",
+    "stop",
+    "failwith",
+    "invalid_arg",
+    "raise_notrace",
+    "or_return",
+];
+
 fn logical_label(op: LogicalOp, node: Node<'_>, source: &[u8]) -> String {
-    if let Some(op_node) = node.child_by_field_name("operator")
-        && let Ok(text) = op_node.utf8_text(source)
-    {
-        let trimmed = text.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_owned();
-        }
+    logical_operator(node)
+        .and_then(|op_node| op_node.utf8_text(source).ok())
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map_or_else(
+            || match op {
+                LogicalOp::And => String::from("&&"),
+                LogicalOp::Or => String::from("||"),
+            },
+            str::to_owned,
+        )
+}
+
+/// The operator token of a logical expression: its `operator` field, else its first anonymous
+/// child (grammars such as `tree-sitter-luau` leave `and` / `or` unfielded).
+fn logical_operator(node: Node<'_>) -> Option<Node<'_>> {
+    node.child_by_field_name("operator").or_else(|| {
+        let mut cursor = node.walk();
+        node.children(&mut cursor).find(|child| !child.is_named())
+    })
+}
+
+/// The first allowed keyword among the node's leading word and its anonymous tokens, so infix
+/// keywords such as Python's `a if c else b` or Odin's `x or_return` are found too.
+fn source_keyword(node: Node<'_>, source: &[u8], allowed: &[&'static str]) -> Option<&'static str> {
+    let matching = |word: &str| {
+        allowed
+            .iter()
+            .copied()
+            .find(|candidate| candidate.eq_ignore_ascii_case(word))
+    };
+    if let Some(found) = leading_keyword(node, source).and_then(matching) {
+        return Some(found);
     }
-    match op {
-        LogicalOp::And => String::from("&&"),
-        LogicalOp::Or => String::from("||"),
-    }
+    let mut cursor = node.walk();
+    node.children(&mut cursor)
+        .filter(|child| !child.is_named())
+        .find_map(|child| child.utf8_text(source).ok().and_then(matching))
 }
 
 fn leading_keyword<'a>(node: Node<'_>, source: &'a [u8]) -> Option<&'a str> {
@@ -843,27 +881,12 @@ fn leading_keyword<'a>(node: Node<'_>, source: &'a [u8]) -> Option<&'a str> {
     let trimmed = slice.trim_start();
     let end = trimmed
         .iter()
-        .position(|byte| !byte.is_ascii_alphabetic())
+        .position(|&byte| !(byte.is_ascii_alphabetic() || byte == b'_'))
         .unwrap_or(trimmed.len());
     if end == 0 {
         return None;
     }
     std::str::from_utf8(trimmed.get(..end)?).ok()
-}
-
-fn match_keyword(
-    keyword: Option<&str>,
-    allowed: &[&'static str],
-    fallback: &'static str,
-) -> &'static str {
-    let Some(word) = keyword else {
-        return fallback;
-    };
-    allowed
-        .iter()
-        .copied()
-        .find(|candidate| candidate.eq_ignore_ascii_case(word))
-        .unwrap_or(fallback)
 }
 
 fn snippet_for_line(source_lines: &[&[u8]], line: usize) -> String {
