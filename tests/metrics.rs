@@ -2221,10 +2221,14 @@ h(x)::Int = x > 0 ? x : -x
 }
 
 /// `(name, cognitive, cyclomatic, nesting, npath, exits)` for each function, in order.
-type RubyScores<'a> = (&'a str, u64, u64, u64, u64, u64);
+type FunctionScores<'a> = (&'a str, u64, u64, u64, u64, u64);
 
-fn assert_ruby_scores(source: &str, expected: &[RubyScores<'_>]) {
-    let file = analyze("s.rb", "ruby", source);
+fn assert_ruby_scores(source: &str, expected: &[FunctionScores<'_>]) {
+    assert_function_scores("s.rb", "ruby", source, expected);
+}
+
+fn assert_function_scores(path: &str, slug: &str, source: &str, expected: &[FunctionScores<'_>]) {
+    let file = analyze(path, slug, source);
     let actual: Vec<(&str, u64, u64, u64, BigUint, u64)> = file
         .functions()
         .iter()
@@ -2364,6 +2368,108 @@ end
             one_closure("brace_block"),
             one_closure("do_block"),
             one_closure("index_block"),
+        ],
+    );
+}
+
+#[test]
+fn ocaml_try_nests_only_with_handlers_under_catch() {
+    let source = r#"
+let protected_if x =
+  try if x then 1 else 2 with Not_found -> 3
+
+let handler_if x =
+  try 1 with Not_found -> if x then 1 else 2
+
+let handlers s =
+  try int_of_string s with
+  | Not_found -> 1
+  | Failure m when m = "" -> 2
+  | _ -> 3
+
+let handler_match x =
+  try 1 with
+  | Not_found -> (match x with 0 -> 1 | _ -> 2)
+"#;
+    assert_function_scores(
+        "t.ml",
+        "ocaml",
+        source,
+        &[
+            ("protected_if", 3, 3, 1, 4, 1),
+            ("handler_if", 4, 3, 2, 3, 1),
+            ("handlers", 3, 4, 1, 8, 1),
+            ("handler_match", 3, 3, 2, 3, 1),
+        ],
+    );
+}
+
+#[test]
+fn zig_catch_nests_only_its_handler() {
+    let source = r"
+fn lhs(ok: bool) u32 {
+    return (if (ok) foo() else bar()) catch 0;
+}
+
+fn handler_block(ok: bool) !u32 {
+    return foo() catch |err| {
+        if (ok) return err;
+        return 1;
+    };
+}
+
+fn handler_return() !u32 {
+    return foo() catch return 2;
+}
+
+fn handler_payload_return() !u32 {
+    return foo() catch |err| return err;
+}
+
+fn handler_if(ok: bool) u32 {
+    return foo() catch if (ok) 1 else 2;
+}
+
+fn chained() u32 {
+    return foo() catch bar() catch 3;
+}
+";
+    assert_function_scores(
+        "c.zig",
+        "zig",
+        source,
+        &[
+            ("lhs", 2, 3, 1, 4, 1),
+            ("handler_block", 3, 3, 2, 3, 3),
+            ("handler_return", 1, 2, 1, 2, 2),
+            ("handler_payload_return", 1, 2, 1, 2, 2),
+            ("handler_if", 3, 3, 2, 3, 1),
+            ("chained", 3, 3, 2, 3, 1),
+        ],
+    );
+}
+
+#[test]
+fn ocaml_named_fun_bindings_score_like_curried_definitions() {
+    let source = r"
+let curried x = if x then 1 else 2
+let named_fun = fun x -> if x then 1 else 2
+let typed_fun : bool -> int = fun x -> if x then 1 else 2
+let mapped xs = List.map (fun x -> if x then 1 else 2) xs
+let returned x = fun y -> if y then x else 2
+";
+    let flat = |name| (name, 2, 2, 1, 2, 1);
+    let in_lambda = |name| (name, 3, 2, 2, 2, 1);
+    assert_function_scores(
+        "f.ml",
+        "ocaml",
+        source,
+        &[
+            flat("curried"),
+            flat("named_fun"),
+            flat("typed_fun"),
+            in_lambda("mapped"),
+            in_lambda("returned"),
         ],
     );
 }

@@ -41,6 +41,7 @@ and this project attempts to adhere to [Semantic Versioning](https://semver.org/
 - Declarations without a body are no longer counted as functions: Java interface, abstract, and native methods, Go and Templ bodyless functions, Zig `extern fn`, Swift protocol `init` requirements, and C++/CUDA/HLSL/Slang `= default` and `= delete` definitions.
 - Executable definitions that were missed now count as functions: Java record compact constructors, Swift `deinit`, C and Objective-C functions returning multi-level or function pointers, C++/CUDA/HLSL/Slang destructors, operators, conversion operators, and functions returning references or multi-level pointers, C# and Razor operators and conversion operators, and Julia short-form definitions with `where` or a return type.
 - Ruby `case` now treats its `else` as the default arm, `case ... in` pattern matching counts as a switch with one arm per `in` clause, and `-> { }` and `-> do ... end` lambdas nest once instead of twice.
+- OCaml `try ... with` and Zig `catch` now nest only their handlers under the catch, so branches in the protected expression or fallible operand no longer gain catch nesting, and each OCaml `with` case counts as its own catch. OCaml `let f = fun x -> ...` now scores like `let f x = ...` instead of nesting a lambda inside the function.
 
 ## [0.2.1]
 
