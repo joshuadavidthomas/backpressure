@@ -1,21 +1,88 @@
-; Functions & methods
+; Functions, methods, constructors, destructors & operators that have a body
+; (`= default` and `= delete` have none), returning by value, by reference, or
+; through up to three levels of pointer
 (function_definition
-  declarator: (function_declarator
-    declarator: (identifier) @function.name)) @function
+  declarator: [
+    (function_declarator
+      declarator: [
+        (identifier) @function.name
+        (field_identifier) @function.name
+        (destructor_name) @function.name
+        (operator_name) @function.name
+        (qualified_identifier
+          name: [(identifier) (destructor_name) (operator_name)] @function.name)
+        (qualified_identifier
+          name: (qualified_identifier
+            name: [(identifier) (destructor_name) (operator_name)] @function.name))
+      ])
+    (reference_declarator
+      (function_declarator
+        declarator: [
+          (identifier) @function.name
+          (field_identifier) @function.name
+          (destructor_name) @function.name
+          (operator_name) @function.name
+          (qualified_identifier
+            name: [(identifier) (destructor_name) (operator_name)] @function.name)
+          (qualified_identifier
+            name: (qualified_identifier
+              name: [(identifier) (destructor_name) (operator_name)] @function.name))
+        ]))
+    (pointer_declarator
+      declarator: (function_declarator
+        declarator: [
+          (identifier) @function.name
+          (field_identifier) @function.name
+          (destructor_name) @function.name
+          (operator_name) @function.name
+          (qualified_identifier
+            name: [(identifier) (destructor_name) (operator_name)] @function.name)
+          (qualified_identifier
+            name: (qualified_identifier
+              name: [(identifier) (destructor_name) (operator_name)] @function.name))
+        ]))
+    (pointer_declarator
+      declarator: (pointer_declarator
+        declarator: (function_declarator
+          declarator: [
+            (identifier) @function.name
+            (field_identifier) @function.name
+            (destructor_name) @function.name
+            (operator_name) @function.name
+            (qualified_identifier
+              name: [(identifier) (destructor_name) (operator_name)] @function.name)
+            (qualified_identifier
+              name: (qualified_identifier
+                name: [(identifier) (destructor_name) (operator_name)] @function.name))
+          ])))
+    (pointer_declarator
+      declarator: (pointer_declarator
+        declarator: (pointer_declarator
+          declarator: (function_declarator
+            declarator: [
+              (identifier) @function.name
+              (field_identifier) @function.name
+              (destructor_name) @function.name
+              (operator_name) @function.name
+              (qualified_identifier
+                name: [(identifier) (destructor_name) (operator_name)] @function.name)
+              (qualified_identifier
+                name: (qualified_identifier
+                  name: [(identifier) (destructor_name) (operator_name)] @function.name))
+            ]))))
+  ]
+  body: (_)) @function
 
+; Conversion operators are named by their target type.
 (function_definition
-  declarator: (function_declarator
-    declarator: (field_identifier) @function.name)) @function
-
-(function_definition
-  declarator: (function_declarator
-    declarator: (qualified_identifier
-      name: (identifier) @function.name))) @function
-
-(function_definition
-  declarator: (pointer_declarator
-    declarator: (function_declarator
-      declarator: (identifier) @function.name))) @function
+  declarator: [
+    (operator_cast
+      type: (_) @function.name)
+    (qualified_identifier
+      name: (operator_cast
+        type: (_) @function.name))
+  ]
+  body: (_)) @function
 
 (lambda_expression) @lambda
 

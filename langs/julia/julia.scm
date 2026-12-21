@@ -31,8 +31,24 @@
 
 (assignment
   .
-  (call_expression
-    (identifier) @function.name)) @function
+  [
+    (call_expression
+      (identifier) @function.name)
+    (typed_expression
+      .
+      (call_expression
+        (identifier) @function.name))
+    (where_expression
+      .
+      (call_expression
+        (identifier) @function.name))
+    (where_expression
+      .
+      (typed_expression
+        .
+        (call_expression
+          (identifier) @function.name)))
+  ]) @function
 
 (macro_definition
   (signature

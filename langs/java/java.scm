@@ -1,9 +1,15 @@
 ; Methods, constructors & lambdas
 (method_declaration
-  name: (identifier) @function.name) @function
+  name: (identifier) @function.name
+  body: (_)) @function
 
 (constructor_declaration
-  name: (identifier) @function.name) @function
+  name: (identifier) @function.name
+  body: (_)) @function
+
+(compact_constructor_declaration
+  name: (identifier) @function.name
+  body: (_)) @function
 
 (lambda_expression) @lambda
 

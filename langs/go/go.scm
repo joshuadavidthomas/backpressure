@@ -1,9 +1,11 @@
 ; Functions and methods
 (function_declaration
-  name: (identifier) @function.name) @function
+  name: (identifier) @function.name
+  body: (_)) @function
 
 (method_declaration
-  name: (field_identifier) @function.name) @function
+  name: (field_identifier) @function.name
+  body: (_)) @function
 
 (func_literal) @lambda
 
