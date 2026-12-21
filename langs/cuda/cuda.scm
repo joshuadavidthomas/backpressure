@@ -111,9 +111,9 @@
 
 ; Short-circuit logical operators
 (binary_expression
-  operator: "&&") @logical.and
+  operator: ["&&" "and"]) @logical.and
 (binary_expression
-  operator: "||") @logical.or
+  operator: ["||" "or"]) @logical.or
 
 ; Exits & jumps
 (return_statement) @exit

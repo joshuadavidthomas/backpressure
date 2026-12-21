@@ -90,6 +90,12 @@
   (identifier) @_fn) @exit
   (#match? @_fn "^(throw|rethrow)$"))
 
+; Labeled jumps
+((macrocall_expression
+  (macro_identifier
+    (identifier) @_macro)) @jump.labeled
+  (#eq? @_macro "goto"))
+
 ; Comments
 (line_comment) @comment
 (block_comment) @comment

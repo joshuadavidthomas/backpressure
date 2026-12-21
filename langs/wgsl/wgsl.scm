@@ -7,6 +7,8 @@
 (if_statement) @branch.if
 (else_if_clause) @branch.elif
 (else_clause) @branch.else
+; `break if cond;` (in a `continuing` block) leaves the loop when `cond` holds.
+(break_if_statement) @branch.if
 
 ; Switch
 (switch_statement) @branch.switch

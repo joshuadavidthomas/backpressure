@@ -43,6 +43,7 @@ and this project attempts to adhere to [Semantic Versioning](https://semver.org/
 - Ruby `case` now treats its `else` as the default arm, `case ... in` pattern matching counts as a switch with one arm per `in` clause, and `-> { }` and `-> do ... end` lambdas nest once instead of twice.
 - OCaml `try ... with` and Zig `catch` now nest only their handlers under the catch, so branches in the protected expression or fallible operand no longer gain catch nesting, and each OCaml `with` case counts as its own catch. OCaml `let f = fun x -> ...` now scores like `let f x = ...` instead of nesting a lambda inside the function.
 - JavaScript and TypeScript `function*` expressions assigned to a variable or class field now count as named functions, and inline ones count as lambdas, so their branches and exits no longer add to the enclosing function. A Lua or Luau function assigned after the first value, as in `local a, b = 1, function() end`, now counts as a lambda instead of being named after the first variable.
+- Missing decisions now count: a Java braceless `else`, Zig `else` and `else if` in `if` expressions, Rust `let ... else` and `let` chains, C++/CUDA `and` and `or`, WGSL `break if`, and Haskell function and binding guards (`otherwise` stays the default). Targeted jumps now count in Kotlin (`break@outer`), Swift (`break outer`), Zig (`continue :outer`), Julia (`@goto`), and Bash (`break 2`), and PHP `break 1` / `continue 1` no longer count as one.
 
 ## [0.2.1]
 
