@@ -1,4 +1,4 @@
-; Methods, constructors, destructors, operators, local functions & lambdas
+; Methods, constructors, destructors, operators, property accessors, local functions & lambdas
 (method_declaration
   name: (identifier) @function.name
   body: (_)) @function
@@ -23,6 +23,29 @@
 (local_function_statement
   name: (identifier) @function.name
   body: (_)) @function
+
+; Property and indexer accessors with a block or `=>` body, named after the
+; property (`this` for indexers). Auto-properties and abstract or interface
+; accessors (`get;`) have no body and are skipped.
+(property_declaration
+  name: (identifier) @function.name
+  accessors: (accessor_list
+    (accessor_declaration
+      body: (_)) @function))
+
+(property_declaration
+  name: (identifier) @function.name
+  value: (arrow_expression_clause)) @function
+
+(indexer_declaration
+  "this" @function.name
+  accessors: (accessor_list
+    (accessor_declaration
+      body: (_)) @function))
+
+(indexer_declaration
+  "this" @function.name
+  value: (arrow_expression_clause)) @function
 
 (lambda_expression) @lambda
 (anonymous_method_expression) @lambda

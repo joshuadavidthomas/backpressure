@@ -739,6 +739,114 @@ func _set_delegated(v: int) -> void:
     assert_eq!(delegated.metrics().cyclomatic(), 1);
 }
 
+/// Names with cognitive and cyclomatic scores, in source order.
+fn function_scores(file: &FileMetrics) -> Vec<(&str, u64, u64)> {
+    file.functions()
+        .iter()
+        .map(|func| {
+            (
+                func.name(),
+                func.metrics().cognitive(),
+                func.metrics().cyclomatic(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn csharp_and_razor_count_property_accessors_with_bodies() {
+    let members = r"
+    public int Auto { get; set; }
+    public int InitOnly { get; init; }
+    public int Seeded { get; } = 3;
+    public int Arrow => ready ? 1 : 2;
+    public int Block
+    {
+        get { if (ready) return 1; return 2; }
+        set { if (value > 0 && ready) count = value; }
+    }
+    public int Expr { get => ready ? 1 : 2; init => count = value > 0 ? value : 0; }
+    public int this[int i] { get { return i > 0 ? 1 : 0; } }
+    public int this[string s] => s == null ? 0 : 1;
+";
+    let csharp = format!(
+        "class C {{{members}}}\ninterface I {{ int P {{ get; set; }} }}\n\
+         abstract class K {{ public abstract int Q {{ get; }} }}\n"
+    );
+    let razor = format!("<p>@Arrow</p>\n@code {{{members}}}\n");
+    let expected = [
+        ("Arrow", 1, 2),
+        ("Block", 1, 2),
+        ("Block", 2, 3),
+        ("Expr", 1, 2),
+        ("Expr", 1, 2),
+        ("this", 1, 2),
+        ("this", 1, 2),
+    ];
+    for (path, slug, source) in [("C.cs", "csharp", &csharp), ("C.razor", "razor", &razor)] {
+        let file = analyze(path, slug, source);
+        assert_eq!(function_scores(&file), expected, "{slug}");
+    }
+}
+
+#[test]
+fn kotlin_counts_property_accessors_with_bodies() {
+    let source = r"
+abstract class C {
+    val stored: Int = 1
+    abstract val pending: Int
+    var hidden: Int = 0
+        private set
+    val Int.doubled: Int get() = if (this > 0) this * 2 else 0
+    var guarded: Int
+        get() {
+            if (ready) return 1
+            return 2
+        }
+        set(value) {
+            if (value > 0 && ready) field = value
+        }
+}
+";
+    let file = analyze("C.kt", "kotlin", source);
+    assert_eq!(
+        function_scores(&file),
+        [("doubled", 2, 2), ("guarded", 1, 2), ("guarded", 2, 3)]
+    );
+}
+
+#[test]
+fn swift_counts_computed_properties_and_observers() {
+    let source = r"
+protocol P { var required: Int { get set } }
+struct S {
+    var stored: Int = 1
+    var implicit: Int { if ready { return 1 }; return 2 }
+    var explicit: Int {
+        get { if ready { return 1 }; return 2 }
+        set { if newValue > 0 && ready { count = newValue } }
+    }
+    var observed: Int = 0 {
+        willSet { if newValue > 0 { log(newValue) } }
+        didSet { log(oldValue) }
+    }
+    subscript(i: Int) -> Int { i > 0 ? 1 : 0 }
+}
+";
+    let file = analyze("S.swift", "swift", source);
+    assert_eq!(
+        function_scores(&file),
+        [
+            ("implicit", 1, 2),
+            ("explicit", 1, 2),
+            ("explicit", 2, 3),
+            ("observed", 1, 2),
+            ("observed", 0, 1),
+            ("subscript", 1, 2),
+        ]
+    );
+}
+
 #[test]
 fn gdshader_counts_discard_ternary_and_control_flow() {
     let source = r"

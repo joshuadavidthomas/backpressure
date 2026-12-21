@@ -1,4 +1,4 @@
-; Functions, initializers and deinitializers
+; Functions, initializers, deinitializers, and property accessors
 (function_declaration
   name: (simple_identifier) @function.name) @function
 
@@ -10,7 +10,49 @@
   "deinit" @function.name
   body: (_)) @function
 
-; Anonymous closures
+; Computed property getters and setters (explicit `get`/`set` or an implicit
+; getter) and `willSet`/`didSet` observers, named after the property. Stored
+; properties and protocol `{ get set }` requirements have no body.
+(property_declaration
+  name: (pattern
+    bound_identifier: (simple_identifier) @function.name)
+  computed_value: (computed_property
+    [
+      (computed_getter)
+      (computed_setter)
+      (computed_modify)
+    ] @function))
+
+(property_declaration
+  name: (pattern
+    bound_identifier: (simple_identifier) @function.name)
+  computed_value: (computed_property
+    (statements)) @function)
+
+(property_declaration
+  name: (pattern
+    bound_identifier: (simple_identifier) @function.name)
+  (willset_didset_block
+    [
+      (willset_clause)
+      (didset_clause)
+    ] @function))
+
+; Subscripts are named `subscript`.
+(subscript_declaration
+  "subscript" @function.name
+  (computed_property
+    [
+      (computed_getter)
+      (computed_setter)
+      (computed_modify)
+    ] @function))
+
+(subscript_declaration
+  "subscript" @function.name
+  (computed_property
+    (statements)) @function)
+
 (lambda_literal) @lambda
 
 ; Conditionals

@@ -64,7 +64,7 @@ sample("report")
 ```sh
 $ bp report
 Overview
-  functions   468
+  functions   491
   files       14
   lines       10,699
   duplicates  21 clusters (330 lines, 3.1%)
@@ -73,17 +73,17 @@ Overview
   Go          2      138  2,216  3.4      60       2.5%
   Python      2      81   2,104  4.3      40       0.9%
   Rust        3      117  2,147  1.8      17       3.5%
-  Swift       3      68   2,195  4.5      37       8.2%
+  Swift       3      91   2,195  3.6      37       8.2%
   TypeScript  4      64   2,037  4.5      124      0.0%
 
 Complexity
               total  avg   p50  p95  max         worst
-  cognitive   1,613  3.4   1    14   124         search      typescript/hono/trie-router-node.ts:84
-  cyclomatic  1,555  3.3   2    10   37          execute     go/cobra/command.go:905
+  cognitive   1,633  3.3   1    14   124         search      typescript/hono/trie-router-node.ts:84
+  cyclomatic  1,609  3.3   2    10   37          execute     go/cobra/command.go:905
   nesting     -      1.0   1    3    7           search      typescript/hono/trie-router-node.ts:84
-  npath       -      -     2    36   66,060,288  execute     go/cobra/command.go:905
-  exits       736    1.6   1    4    16          execute     go/cobra/command.go:905
-  lines       7,367  15.7  8    52   180         parseValue  swift/swift-argument-parser/ArgumentSet.swift:293
+  npath       -      -     2    33   66,060,288  execute     go/cobra/command.go:905
+  exits       788    1.6   1    4    16          execute     go/cobra/command.go:905
+  lines       7,512  15.3  8    50   180         parseValue  swift/swift-argument-parser/ArgumentSet.swift:293
 
 More detail: --by dir, --by file, --by function, --by range, bp duplicates, or bp hotspots
 ```
