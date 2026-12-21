@@ -162,6 +162,7 @@ pub enum ContributorKind {
     Catch,
     Loop,
     Lambda,
+    Block,
     LogicalSwitch,
     LogicalContinuation,
     Exit,
@@ -182,6 +183,7 @@ impl ContributorKind {
             Self::Else
             | Self::SwitchArm
             | Self::Lambda
+            | Self::Block
             | Self::LogicalSwitch
             | Self::LogicalContinuation
             | Self::Exit
@@ -201,6 +203,7 @@ impl ContributorKind {
             Self::Catch => "catch",
             Self::Loop => "loop",
             Self::Lambda => "lambda",
+            Self::Block => "block",
             Self::LogicalSwitch => "logical_switch",
             Self::LogicalContinuation => "logical_continuation",
             Self::Exit => "exit",
@@ -702,6 +705,7 @@ impl ContributorKind {
             ControlRole::Catch => Self::Catch,
             ControlRole::Loop => Self::Loop,
             ControlRole::Lambda => Self::Lambda,
+            ControlRole::Block => Self::Block,
             // An operator adds cognitive complexity only when it starts a new sequence.
             ControlRole::Logical(_) if score.cognitive() == 0 => Self::LogicalContinuation,
             ControlRole::Logical(_) => Self::LogicalSwitch,
@@ -715,7 +719,7 @@ impl ContributorKind {
 struct ContributorRecorder<'a> {
     env: &'a ExplainEnv<'a>,
     contributors: Vec<Contributor>,
-    lambda_starts: Vec<usize>,
+    closure_starts: Vec<usize>,
 }
 
 impl FlowSink for ContributorRecorder<'_> {
@@ -724,18 +728,18 @@ impl FlowSink for ContributorRecorder<'_> {
             .push(build_contributor(self.env, node, score));
     }
 
-    fn enter_lambda(&mut self) {
-        self.lambda_starts.push(self.contributors.len());
+    fn enter_closure(&mut self) {
+        self.closure_starts.push(self.contributors.len());
     }
 
-    fn exit_lambda(&mut self, node: Node<'_>, depth: u64) {
-        let start = self.lambda_starts.pop().unwrap_or(self.contributors.len());
+    fn exit_closure(&mut self, node: Node<'_>, role: ControlRole, depth: u64) {
+        let start = self.closure_starts.pop().unwrap_or(self.contributors.len());
         // Show the closure only when control flow inside it actually incurs the extra nesting level.
         let raised_nesting = self.contributors[start..]
             .iter()
             .any(|contrib| contrib.depth > depth);
         if raised_nesting {
-            let score = FlowScore::unscored(ControlRole::Lambda, depth);
+            let score = FlowScore::unscored(role, depth);
             let contrib = build_contributor(self.env, node, score);
             self.contributors.insert(start, contrib);
         }
@@ -760,7 +764,7 @@ fn explain_function(fn_node: Node<'_>, name: &str, env: &ExplainEnv<'_>) -> Func
     let mut recorder = ContributorRecorder {
         env,
         contributors: Vec::new(),
-        lambda_starts: Vec::new(),
+        closure_starts: Vec::new(),
     };
     let flow = walk_function_flow(fn_node, env.index, &mut recorder);
 
@@ -810,6 +814,7 @@ fn contributor_label(role: ControlRole, node: Node<'_>, source: &[u8]) -> String
             "loop",
         ),
         ControlRole::Lambda => keyword(&["lambda"], "closure"),
+        ControlRole::Block => "block",
         ControlRole::Logical(op) => return logical_label(op, node, source),
         ControlRole::Exit => keyword(EXIT_KEYWORDS, "exit"),
         ControlRole::LabeledJump => keyword(&["break", "continue", "goto"], "jump"),

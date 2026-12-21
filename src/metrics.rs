@@ -1213,19 +1213,21 @@ impl FlowScore {
 pub(crate) trait FlowSink {
     fn scored(&mut self, node: Node<'_>, score: FlowScore);
 
-    fn enter_lambda(&mut self);
+    /// Entering a `@lambda` or `@block` that raises nesting for the control flow inside it.
+    fn enter_closure(&mut self);
 
-    /// `depth` is the nesting level control flow inside the closure was scored at.
-    fn exit_lambda(&mut self, node: Node<'_>, depth: u64);
+    /// `role` is the closure's `Lambda` or `Block` role; `depth` is the nesting level control
+    /// flow inside it was scored at.
+    fn exit_closure(&mut self, node: Node<'_>, role: ControlRole, depth: u64);
 }
 
 /// Sink for `bp report`, which only needs the totals.
 impl FlowSink for () {
     fn scored(&mut self, _node: Node<'_>, _score: FlowScore) {}
 
-    fn enter_lambda(&mut self) {}
+    fn enter_closure(&mut self) {}
 
-    fn exit_lambda(&mut self, _node: Node<'_>, _depth: u64) {}
+    fn exit_closure(&mut self, _node: Node<'_>, _role: ControlRole, _depth: u64) {}
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1287,9 +1289,16 @@ impl FlowState {
     }
 
     const fn lambda(self) -> Self {
+        let mut state = self.block();
+        state.lambda = LambdaContext::InsideLambda;
+        state
+    }
+
+    /// State inside a block: nested one level deeper, but exits still leave the enclosing
+    /// function (or lambda).
+    const fn block(self) -> Self {
         let mut state = self.standalone();
         state.nesting += 1;
-        state.lambda = LambdaContext::InsideLambda;
         state
     }
 }
@@ -1351,11 +1360,17 @@ impl<S: FlowSink> FlowWalker<'_, S> {
                 self.walk_children(node, state.standalone());
             }
             ControlRole::SwitchDefaultArm => self.walk_children(node, state.standalone()),
-            ControlRole::Lambda => {
+            ControlRole::Lambda | ControlRole::Block => {
                 // Closures raise nesting for control flow inside them without adding +1 themselves.
-                self.sink.enter_lambda();
-                self.walk_children(node, state.lambda());
-                self.sink.exit_lambda(node, state.nesting + 1);
+                // Only a lambda owns the exits inside it; a block's exits leave the enclosing one.
+                let inner = if role == ControlRole::Lambda {
+                    state.lambda()
+                } else {
+                    state.block()
+                };
+                self.sink.enter_closure();
+                self.walk_children(node, inner);
+                self.sink.exit_closure(node, role, state.nesting + 1);
             }
             ControlRole::Logical(op) => {
                 let cognitive = u64::from(state.parent_logical != Some(op));
@@ -1599,6 +1614,7 @@ fn compute_role_npath(
         ControlRole::SwitchArm
         | ControlRole::SwitchDefaultArm
         | ControlRole::Lambda
+        | ControlRole::Block
         | ControlRole::Logical(_)
         | ControlRole::Exit
         | ControlRole::LabeledJump => multiply_children_npath(node, root_fn_id, index),
@@ -1693,6 +1709,7 @@ impl IfChainState {
                 | ControlRole::Catch
                 | ControlRole::Loop
                 | ControlRole::Lambda
+                | ControlRole::Block
                 | ControlRole::Logical(_)
                 | ControlRole::Exit
                 | ControlRole::LabeledJump,

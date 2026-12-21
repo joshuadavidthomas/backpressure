@@ -2596,6 +2596,91 @@ end
 }
 
 #[test]
+fn ruby_block_returns_exit_the_enclosing_method() {
+    let source = r"
+def brace_block(items)
+  items.each { |x| return x if x > 0 }
+  nil
+end
+
+def do_block(items)
+  items.each do |x|
+    return x if x > 0
+  end
+end
+
+def index_block(items, ok)
+  items[0] { return 1 if ok }
+end
+
+def proc_block(ok)
+  proc { return 1 if ok }
+end
+
+def ends_in_block(items)
+  items.each { |x| return x }
+end
+";
+    // Each `return` leaves the method, but the block may run zero times: exits = 1 + 1.
+    let one_block = |name| (name, 2, 2, 2, 2, 2);
+    assert_ruby_scores(
+        source,
+        &[
+            one_block("brace_block"),
+            one_block("do_block"),
+            one_block("index_block"),
+            one_block("proc_block"),
+            ("ends_in_block", 0, 1, 0, 1, 2),
+        ],
+    );
+}
+
+#[test]
+fn ruby_lambda_returns_stay_in_the_lambda() {
+    let source = r"
+def arrow_brace(ok)
+  -> { return 1 if ok }
+end
+
+def arrow_do(ok)
+  -> do
+    return 1 if ok
+  end
+end
+
+def lambda_brace(ok)
+  lambda { return 1 if ok }
+end
+
+def lambda_do(ok)
+  lambda do
+    return 1 if ok
+  end
+end
+
+def kernel_lambda(ok)
+  Kernel.lambda { return 1 if ok }
+end
+
+def block_in_lambda(items)
+  -> { items.each { |x| return x if x } }
+end
+";
+    let one_lambda = |name| (name, 2, 2, 2, 2, 1);
+    assert_ruby_scores(
+        source,
+        &[
+            one_lambda("arrow_brace"),
+            one_lambda("arrow_do"),
+            one_lambda("lambda_brace"),
+            one_lambda("lambda_do"),
+            one_lambda("kernel_lambda"),
+            ("block_in_lambda", 3, 2, 3, 2, 1),
+        ],
+    );
+}
+
+#[test]
 fn ocaml_try_nests_only_with_handlers_under_catch() {
     let source = r#"
 let protected_if x =

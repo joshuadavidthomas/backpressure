@@ -394,7 +394,7 @@ path = "src"
     let query_body = format!(
         r"; Tree-sitter metrics query for {normalized}.
 ; Map your grammar's CST nodes to backpressure's capture vocabulary:
-;   @function, @function.name, @lambda
+;   @function, @function.name, @lambda, @block
 ;   @branch.if, @branch.elif, @branch.else
 ;   @branch.switch, @branch.arm, @branch.arm.default
 ;   @branch.ternary, @branch.catch
