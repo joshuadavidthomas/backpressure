@@ -518,8 +518,10 @@ impl IndexBuilder {
             match kind {
                 CaptureKind::Function => matched_fn = Some((node.id(), node.start_byte())),
                 CaptureKind::FunctionName => {
+                    // Some generated lexers (BAML's) start a name token where the keyword
+                    // before it ended, so its span includes the separating whitespace.
                     if let Ok(text) = node.utf8_text(source) {
-                        matched_fn_name = Some(text.to_owned());
+                        matched_fn_name = Some(text.trim().to_owned());
                     }
                 }
                 CaptureKind::Comment => {

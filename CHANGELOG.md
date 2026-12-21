@@ -47,6 +47,7 @@ and this project attempts to adhere to [Semantic Versioning](https://semver.org/
 - Elixir `with` now scores like an `if`: its success body counts toward NPath (alongside one fall-through path, or each `else` clause), and each further `<-` clause counts as a decision. Keyword-form `with ..., do: ...` now counts at all, and keyword-form `if`/`unless` (`if x, do: 1, else: 2`) now counts its `else:` branch.
 - A braceless `else` or Zig `catch` handler that is itself a construct now counts as both, as in `else return x` (R, Java, Zig), `else for ...`, and Zig `catch return`, `catch if ...`, or `catch switch ...`: the `else` or `catch` scores and so does the `return`, loop, or branch it holds.
 - `bp explain` labels now name the source keyword instead of a generic stand-in: exits show `exit`, `discard`, `rethrow`, `stop`, `or_return`, and the like instead of `return` (an unrecognized exit shows `exit`), Python and Starlark conditional expressions show `if` instead of `?:`, Luau `and` / `or` no longer show as `&&` / `||`, Lua, Luau, and Swift `repeat` loops show `repeat`, Lua, Luau, Julia, and PHP `elseif` shows `elseif`, and Elixir `with` shows `with`.
+- BAML function names no longer start with a space, and function names from any pack are trimmed of surrounding whitespace.
 
 ## [0.2.1]
 
