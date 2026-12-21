@@ -4,28 +4,19 @@
 
 (closure_expression) @lambda
 
-; A closure bound by a `static` or `const` item at module, `impl`, or `trait` scope
-; is a function named after the item; one bound inside a function stays a lambda of
-; that function.
-(source_file
-  [
-    (static_item
-      name: (identifier) @function.name
-      value: (closure_expression) @function)
-    (const_item
-      name: (identifier) @function.name
-      value: (closure_expression) @function)
-  ])
+; A closure bound by a `static` or `const` item outside any function (module, `impl`,
+; or `trait` scope) is a function named after the item; one bound inside a function
+; stays a lambda of that function. Using `#set! function.scope "outer"` avoids keeping
+; container-spanning `source_file`/`declaration_list` match states open across the file.
+((static_item
+  name: (identifier) @function.name
+  value: (closure_expression) @function)
+  (#set! function.scope "outer"))
 
-(declaration_list
-  [
-    (static_item
-      name: (identifier) @function.name
-      value: (closure_expression) @function)
-    (const_item
-      name: (identifier) @function.name
-      value: (closure_expression) @function)
-  ])
+((const_item
+  name: (identifier) @function.name
+  value: (closure_expression) @function)
+  (#set! function.scope "outer"))
 
 ; Conditionals
 (if_expression) @branch.if

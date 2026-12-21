@@ -3603,11 +3603,11 @@ fn module_scope_bound_closures_are_functions_and_local_ones_stay_lambdas() {
         (
             "a.rs",
             "rust",
-            "static HANDLER: fn(&[i32]) -> i32 = |xs| {\n    for x in xs {\n        if *x > 0 {\n            return *x;\n        }\n    }\n    0\n};\n\nimpl S {\n    const CHECK: fn(i32) -> bool = |x| x > 0 && x < 9;\n}\n\nfn outer() -> i32 {\n    let f = |x: i32| {\n        if x > 0 {\n            return x;\n        }\n        0\n    };\n    f(1)\n}\n",
+            "static HANDLER: fn(&[i32]) -> i32 = |xs| {\n    for x in xs {\n        if *x > 0 {\n            return *x;\n        }\n    }\n    0\n};\n\nimpl S {\n    const CHECK: fn(i32) -> bool = |x| x > 0 && x < 9;\n}\n\nfn outer() -> i32 {\n    const LOCAL: fn(i32) -> i32 = |x| {\n        if x > 0 {\n            return x;\n        }\n        0\n    };\n    let f = |x: i32| {\n        if x > 0 {\n            return x;\n        }\n        0\n    };\n    LOCAL(1) + f(1)\n}\n",
             &[
                 ("HANDLER", 3, 3, 2, 2),
                 ("CHECK", 1, 2, 0, 1),
-                ("outer", 2, 2, 2, 1),
+                ("outer", 4, 3, 2, 1),
             ],
         ),
     ];
