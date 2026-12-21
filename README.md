@@ -240,7 +240,7 @@ for path in sorted(glob.glob(os.path.join(root, "langs", "*", "pack.toml"))):
 | [`rust`](langs/rust/) | `.rs` |
 | [`scala`](langs/scala/) | `.scala`, `.sc` |
 | [`slang`](langs/slang/) | `.slang` |
-| [`starlark`](langs/starlark/) | `.bzl`, `.star` |
+| [`starlark`](langs/starlark/) | `.bazel`, `.bzl`, `.star` |
 | [`svelte`](langs/svelte/) | `.svelte` |
 | [`swift`](langs/swift/) | `.swift` |
 | [`templ`](langs/templ/) | `.templ` |

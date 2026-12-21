@@ -3,7 +3,7 @@ name = "html"
 version = "0.1.0"
 format = 2
 description = "HTML inline script complexity metrics"
-requires = ["javascript"]
+requires = ["typescript", "javascript"]
 
 [languages.html]
 name = "HTML"

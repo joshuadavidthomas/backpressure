@@ -3,7 +3,7 @@
   (frontmatter_js_block) @injection.content)
   (#set! injection.language "typescript"))
 
-; Skip non-JS/TS data scripts
+; Skip non-JS/TS data scripts (quoted or unquoted type; allowlist matches html.scm)
 ((script_element
   (start_tag
     (attribute
@@ -12,16 +12,34 @@
         (attribute_value) @_type)))
   (raw_text) @injection.content)
   (#eq? @_attr "type")
-  (#not-match? @_type "^(text/javascript|application/javascript|module)$")
+  (#not-match? @_type "^(text/javascript|application/javascript|module|text/ecmascript|application/ecmascript)$")
   (#set! injection.language "none"))
 
-; Explicit lang="..." on <script>
+((script_element
+  (start_tag
+    (attribute
+      (attribute_name) @_attr
+      (attribute_value) @_type))
+  (raw_text) @injection.content)
+  (#eq? @_attr "type")
+  (#not-match? @_type "^(text/javascript|application/javascript|module|text/ecmascript|application/ecmascript)$")
+  (#set! injection.language "none"))
+
+; Explicit lang="..." or lang=... on <script>
 ((script_element
   (start_tag
     (attribute
       (attribute_name) @_attr
       (quoted_attribute_value
         (attribute_value) @injection.language)))
+  (raw_text) @injection.content)
+  (#eq? @_attr "lang"))
+
+((script_element
+  (start_tag
+    (attribute
+      (attribute_name) @_attr
+      (attribute_value) @injection.language))
   (raw_text) @injection.content)
   (#eq? @_attr "lang"))
 
