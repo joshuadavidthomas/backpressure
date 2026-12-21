@@ -3,9 +3,19 @@
   pattern: (value_name) @function.name
   (parameter)) @function
 
+; `let f = fun x -> ...` (optionally `let f : t = fun ...`): the `fun` is the
+; function itself, so it isn't also counted as a nested lambda.
 (let_binding
   pattern: (value_name) @function.name
-  body: (fun_expression)) @function
+  .
+  body: (fun_expression) @function)
+
+(let_binding
+  pattern: (value_name) @function.name
+  .
+  type: (_)
+  .
+  body: (fun_expression) @function)
 
 (let_binding
   pattern: (value_name) @function.name
@@ -43,7 +53,10 @@
   (match_case) @branch.arm)
 
 ; Exception handling
-(try_expression) @branch.catch
+; Exception handling: each `with` case is a catch branch; the protected
+; expression is not.
+(try_expression
+  (match_case) @branch.catch)
 
 ; Loops
 (for_expression) @loop

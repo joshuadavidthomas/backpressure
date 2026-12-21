@@ -17,7 +17,16 @@
 (switch_case) @branch.arm
 
 ; Error handling
-(catch_expression) @branch.catch
+; Only the handler (the last child) is the catch branch, so branches in the
+; fallible left operand don't nest under it. A handler that carries its own
+; role (`return`, `if`, `switch`, a loop, `break`) would lose one of the two
+; roles on that shared node (#130), so those keep the whole expression.
+((catch_expression
+  (_) @branch.catch .)
+  (#not-match? @branch.catch "^((return|if|switch|while|for|inline|break)\\b|[A-Za-z_][A-Za-z0-9_]*\\s*:)"))
+((catch_expression
+  (_) @_handler .) @branch.catch
+  (#match? @_handler "^((return|if|switch|while|for|inline|break)\\b|[A-Za-z_][A-Za-z0-9_]*\\s*:)"))
 
 ; Loops
 (for_expression) @loop
