@@ -41,9 +41,14 @@
 (binary_expression
   operator: "||") @logical.or
 
-; Exits
+; Exits & labeled jumps
 (return_expression) @exit
 (throw_expression) @exit
+
+; Labeled jumps: `break@outer` / `continue@outer`
+((labeled_expression
+  (label) @_label) @jump.labeled
+  (#match? @_label "^(break|continue)@"))
 
 ; Comments
 (line_comment) @comment

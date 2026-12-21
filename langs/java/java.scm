@@ -17,8 +17,10 @@
 (if_statement) @branch.if
 (if_statement
   alternative: (if_statement) @branch.elif)
+; A braceless `else foo();` is the statement itself. `else if` keeps `@branch.elif`,
+; and an `else return;` keeps only its exit until a node can hold both roles (#130).
 (if_statement
-  alternative: (block) @branch.else)
+  alternative: (_) @branch.else)
 (ternary_expression) @branch.ternary
 
 ; Switch

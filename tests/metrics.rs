@@ -2439,11 +2439,11 @@ fn chained() u32 {
         "zig",
         source,
         &[
-            ("lhs", 2, 3, 1, 4, 1),
+            ("lhs", 3, 3, 1, 4, 1),
             ("handler_block", 3, 3, 2, 3, 3),
             ("handler_return", 1, 2, 1, 2, 2),
             ("handler_payload_return", 1, 2, 1, 2, 2),
-            ("handler_if", 3, 3, 2, 3, 1),
+            ("handler_if", 4, 3, 2, 3, 1),
             ("chained", 3, 3, 2, 3, 1),
         ],
     );
@@ -2560,4 +2560,278 @@ end
             ],
         );
     }
+}
+
+#[test]
+fn java_braceless_else_is_an_else_branch() {
+    let source = r"
+class A {
+    int braceless(int x) {
+        if (x > 0) foo(); else bar();
+        return 0;
+    }
+
+    int chain(int x) {
+        if (x > 0) foo(); else if (x < 0) bar(); else baz();
+        return 0;
+    }
+
+    int elseExit(int x) {
+        if (x > 0) foo(); else return 1;
+        return 0;
+    }
+}
+";
+    assert_function_scores(
+        "A.java",
+        "java",
+        source,
+        &[
+            ("braceless", 2, 2, 1, 2, 1),
+            ("chain", 3, 3, 1, 3, 1),
+            // The `return` keeps its exit role; its `else` waits on #130.
+            ("elseExit", 1, 2, 1, 2, 2),
+        ],
+    );
+}
+
+#[test]
+fn zig_if_expressions_score_else_and_else_if() {
+    let source = r"
+fn pick(x: u8) u8 {
+    return if (x > 0) 1 else 2;
+}
+
+fn chain(x: u8) u8 {
+    return if (x > 0) 1 else if (x < 5) 2 else 3;
+}
+
+fn unwrap(x: ?u8) u8 {
+    return if (x) |v| v else 0;
+}
+
+fn else_exit(x: ?u8) u8 {
+    const v = if (x) |v| v else return 0;
+    return v;
+}
+";
+    assert_function_scores(
+        "pick.zig",
+        "zig",
+        source,
+        &[
+            ("pick", 2, 2, 1, 2, 1),
+            ("chain", 3, 3, 1, 3, 1),
+            ("unwrap", 2, 2, 1, 2, 1),
+            // The `return` keeps its exit role; its `else` waits on #130.
+            ("else_exit", 1, 2, 1, 2, 2),
+        ],
+    );
+}
+
+#[test]
+fn rust_let_else_and_let_chains_are_decisions() {
+    let source = r"
+fn let_else(v: Option<i32>) -> i32 {
+    let Some(x) = v else { return 0; };
+    x
+}
+
+fn chain(v: Option<i32>, w: Option<i32>) -> i32 {
+    if let Some(x) = v && x > 0 && let Some(y) = w {
+        return x + y;
+    }
+    0
+}
+
+fn plain(a: bool, b: bool, c: bool) -> i32 {
+    if a && b && c {
+        return 1;
+    }
+    0
+}
+";
+    assert_function_scores(
+        "l.rs",
+        "rust",
+        source,
+        &[
+            ("let_else", 1, 2, 1, 2, 2),
+            ("chain", 2, 4, 1, 2, 2),
+            ("plain", 2, 4, 1, 2, 2),
+        ],
+    );
+}
+
+#[test]
+fn cpp_alternative_logical_tokens_are_operators() {
+    let source = r"
+int f(bool a, bool b, bool c) {
+    if (a and b or c) return 1;
+    return 0;
+}
+";
+    for (path, slug) in [("f.cpp", "cpp"), ("f.cu", "cuda")] {
+        assert_function_scores(path, slug, source, &[("f", 3, 4, 1, 2, 2)]);
+    }
+}
+
+#[test]
+fn wgsl_break_if_is_a_branch() {
+    let source = r"
+fn count(x: i32) -> i32 {
+    var i = 0;
+    loop {
+        i = i + 1;
+        continuing {
+            break if i > x;
+        }
+    }
+    return i;
+}
+";
+    assert_function_scores("c.wgsl", "wgsl", source, &[("count", 3, 3, 2, 3, 1)]);
+}
+
+#[test]
+fn haskell_function_guards_are_branches_but_otherwise_is_default() {
+    let source = r"
+sign x
+  | x > 0 = 1
+  | x < 0 = -1
+  | otherwise = 0
+
+pick
+  | flag = 1
+  | otherwise = 2
+";
+    assert_function_scores(
+        "s.hs",
+        "haskell",
+        source,
+        &[("sign", 2, 3, 1, 4, 1), ("pick", 1, 2, 1, 2, 1)],
+    );
+}
+
+/// Two nested loops with two targeted jumps and two plain ones, per language.
+const TARGETED_JUMP_SAMPLES: [(&str, &str, &str); 6] = [
+    (
+        "j.kt",
+        "kotlin",
+        r"
+fun f() {
+    outer@ for (i in 0..3) {
+        for (j in 0..3) {
+            break@outer
+            continue@outer
+            break
+            continue
+        }
+    }
+}
+",
+    ),
+    (
+        "j.swift",
+        "swift",
+        r"
+func f() {
+    outer: for i in 0..<3 {
+        for j in 0..<3 {
+            break outer
+            continue outer
+            break
+            continue
+        }
+    }
+}
+",
+    ),
+    (
+        "j.zig",
+        "zig",
+        r"
+fn f() void {
+    outer: for (items) |i| {
+        for (items) |j| {
+            break :outer;
+            continue :outer;
+            break;
+            continue;
+        }
+    }
+}
+",
+    ),
+    (
+        "j.jl",
+        "julia",
+        r"
+function f()
+    for i in 1:3
+        for j in 1:3
+            @goto done
+            @goto(done)
+            @show j
+            break
+        end
+    end
+    @label done
+end
+",
+    ),
+    (
+        "j.sh",
+        "bash",
+        r"
+f() {
+    for i in 1 2; do
+        for j in 1 2; do
+            break 2
+            continue 2
+            break
+            continue 1
+        done
+    done
+}
+",
+    ),
+    (
+        "j.php",
+        "php",
+        r"<?php
+function f($items) {
+    foreach ($items as $i) {
+        foreach ($items as $j) {
+            break 2;
+            continue 2;
+            break 1;
+            continue (1);
+        }
+    }
+}
+",
+    ),
+];
+
+#[test]
+fn targeted_jumps_count_across_languages() {
+    for (path, slug, source) in TARGETED_JUMP_SAMPLES {
+        // Two loops (1 + 2) and two targeted jumps (1 each); plain jumps add nothing.
+        assert_function_scores(path, slug, source, &[("f", 5, 3, 2, 3, 1)]);
+    }
+}
+
+#[test]
+fn php_goto_stays_a_targeted_jump() {
+    let source = r"<?php
+function f($x) {
+    if ($x) {
+        goto done;
+    }
+    done:
+    return 1;
+}
+";
+    assert_function_scores("g.php", "php", source, &[("f", 2, 2, 1, 2, 1)]);
 }

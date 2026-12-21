@@ -44,9 +44,12 @@
 (conjunction_expression) @logical.and
 (disjunction_expression) @logical.or
 
-; Exits
+; Exits & labeled jumps
 ((control_transfer_statement) @exit
   (#match? @exit "^(return|throw)\\b"))
+(control_transfer_statement
+  ["break" "continue"]
+  result: (_)) @jump.labeled
 
 ; Comments
 (comment) @comment

@@ -50,10 +50,13 @@
 (throw_expression) @exit
 (exit_statement) @exit
 (goto_statement) @jump.labeled
-(break_statement
-  (_)) @jump.labeled
-(continue_statement
-  (_)) @jump.labeled
+; `break 1` / `continue 1` are plain jumps; only a higher level leaves outer loops.
+((break_statement
+  (_) @_levels) @jump.labeled
+  (#not-match? @_levels "^\\(?0*1\\)?$"))
+((continue_statement
+  (_) @_levels) @jump.labeled
+  (#not-match? @_levels "^\\(?0*1\\)?$"))
 
 ; Comments
 (comment) @comment

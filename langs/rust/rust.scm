@@ -9,6 +9,9 @@
 (else_clause
   (if_expression) @branch.elif)
 (else_clause) @branch.else
+; `let PAT = value else { ... };` diverges when the pattern doesn't match.
+(let_declaration
+  alternative: (block) @branch.if)
 
 ; Match
 (match_expression) @branch.switch
@@ -27,6 +30,13 @@
   operator: "&&") @logical.and
 (binary_expression
   operator: "||") @logical.or
+; A `let` chain is one flat node: the chain scores the first `&&`, and each
+; operand after a later `&&` scores another, continuing the same sequence.
+(let_chain) @logical.and
+(let_chain
+  "&&"
+  "&&" .
+  (_) @logical.and)
 
 ; Exits and labeled jumps
 (return_expression) @exit

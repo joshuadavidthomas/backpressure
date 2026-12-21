@@ -9,6 +9,14 @@
 (else_clause
   alternative: (if_statement) @branch.elif)
 (else_clause) @branch.else
+; `if` expressions have no `else_clause`: the value after `else` is the last child.
+; An `else return x` keeps only its exit until a node can hold both roles (#130).
+(if_expression
+  "else"
+  (if_expression) @branch.elif .)
+(if_expression
+  "else"
+  (_) @branch.else .)
 
 ; Switch
 (switch_expression) @branch.switch
@@ -43,6 +51,8 @@
 ; Exits & labeled jumps
 (return_expression) @exit
 (break_expression
+  (break_label)) @jump.labeled
+(continue_expression
   (break_label)) @jump.labeled
 
 ; Comments

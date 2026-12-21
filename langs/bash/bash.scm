@@ -40,5 +40,13 @@
     (word) @_cmd)) @exit
   (#match? @_cmd "^(return|exit)$"))
 
+; Multi-level jumps: `break 2` / `continue 2` leave enclosing loops too.
+((command
+  name: (command_name
+    (word) @_cmd)
+  argument: (number) @_levels) @jump.labeled
+  (#match? @_cmd "^(break|continue)$")
+  (#not-match? @_levels "^0*1$"))
+
 ; Comments
 (comment) @comment

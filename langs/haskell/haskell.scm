@@ -37,7 +37,14 @@
   (#eq? @_g "otherwise"))
 (alternative) @branch.arm
 
-; Guards in multi-way if & guarded equations
+; Guards in multi-way if & guarded equations: each conditional guard of a
+; function or binding is a branch, and `otherwise` is the default.
+(function
+  match: (match
+    guards: (guards)) @branch.if)
+(bind
+  match: (match
+    guards: (guards)) @branch.if)
 ((match
   guards: (guards
     guard: (boolean
