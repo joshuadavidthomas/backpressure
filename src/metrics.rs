@@ -1334,7 +1334,10 @@ impl<S: FlowSink> FlowWalker<'_, S> {
             self.walk_children(node, state.standalone());
             return;
         };
+        self.walk_role(node, role, state);
+    }
 
+    fn walk_role(&mut self, node: Node<'_>, role: ControlRole, state: FlowState) {
         match role {
             ControlRole::If => self.branch(node, role, 1 + state.nesting, state),
             ControlRole::ElseIf => self.branch(node, role, 1, state),
@@ -1429,7 +1432,11 @@ impl<S: FlowSink> FlowWalker<'_, S> {
             BranchContext::Standalone => state.depth,
         };
         self.score(node, ControlRole::Else, depth, 1, 0);
-        self.walk_children(node, state.nested(state.nesting + 1, depth));
+        self.walk_wrapped(
+            node,
+            ControlRole::Else,
+            state.nested(state.nesting + 1, depth),
+        );
     }
 
     fn nested_construct(
@@ -1442,7 +1449,16 @@ impl<S: FlowSink> FlowWalker<'_, S> {
         let depth = state.nesting + 1;
         self.counts.max_nesting = self.counts.max_nesting.max(depth);
         self.score(node, role, depth, 1 + state.nesting, cyclomatic);
-        self.walk_children(node, state.nested(depth, depth));
+        self.walk_wrapped(node, role, state.nested(depth, depth));
+    }
+
+    /// Walk the body of a node scored as `wrapper`: the construct it also holds (the `return`
+    /// in a braceless `else return x`), or else its children.
+    fn walk_wrapped(&mut self, node: Node<'_>, wrapper: ControlRole, state: FlowState) {
+        match self.index.wrapped_role(node, wrapper) {
+            Some(inner) => self.walk_role(node, inner, state),
+            None => self.walk_children(node, state),
+        }
     }
 
     fn walk_children(&mut self, node: Node<'_>, state: FlowState) {
@@ -1560,23 +1576,46 @@ fn compute_node_npath(node: Node<'_>, root_fn_id: usize, index: &QueryIndex) -> 
     }
 
     match index.role(node) {
-        Some(ControlRole::If | ControlRole::ElseIf) => compute_if_npath(node, root_fn_id, index),
-        Some(ControlRole::Else) => compute_else_npath(node, root_fn_id, index),
-        Some(ControlRole::Switch) => compute_switch_npath(node, root_fn_id, index),
-        Some(ControlRole::Loop | ControlRole::Ternary | ControlRole::Catch) => {
-            let mut inner = multiply_children_npath(node, root_fn_id, index);
+        Some(role) => compute_role_npath(node, role, root_fn_id, index),
+        None => multiply_children_npath(node, root_fn_id, index),
+    }
+}
+
+fn compute_role_npath(
+    node: Node<'_>,
+    role: ControlRole,
+    root_fn_id: usize,
+    index: &QueryIndex,
+) -> NPathAcc {
+    match role {
+        ControlRole::If | ControlRole::ElseIf => compute_if_npath(node, root_fn_id, index),
+        ControlRole::Else => compute_else_npath(node, root_fn_id, index),
+        ControlRole::Switch => compute_switch_npath(node, root_fn_id, index),
+        ControlRole::Loop | ControlRole::Ternary | ControlRole::Catch => {
+            let mut inner = compute_wrapped_npath(node, role, root_fn_id, index);
             inner.add_assign(NPathAcc::ONE);
             inner
         }
-        Some(
-            ControlRole::SwitchArm
-            | ControlRole::SwitchDefaultArm
-            | ControlRole::Lambda
-            | ControlRole::Logical(_)
-            | ControlRole::Exit
-            | ControlRole::LabeledJump,
-        )
-        | None => multiply_children_npath(node, root_fn_id, index),
+        ControlRole::SwitchArm
+        | ControlRole::SwitchDefaultArm
+        | ControlRole::Lambda
+        | ControlRole::Logical(_)
+        | ControlRole::Exit
+        | ControlRole::LabeledJump => multiply_children_npath(node, root_fn_id, index),
+    }
+}
+
+/// Paths through the body of a node scored as `wrapper`: the construct it also holds (the
+/// `if` in Zig's `catch if ...`), or else its children.
+fn compute_wrapped_npath(
+    node: Node<'_>,
+    wrapper: ControlRole,
+    root_fn_id: usize,
+    index: &QueryIndex,
+) -> NPathAcc {
+    match index.wrapped_role(node, wrapper) {
+        Some(inner) => compute_role_npath(node, inner, root_fn_id, index),
+        None => multiply_children_npath(node, root_fn_id, index),
     }
 }
 
@@ -1706,6 +1745,11 @@ fn compute_else_chain_npath(
     root_fn_id: usize,
     index: &QueryIndex,
 ) -> (NPathAcc, BranchTermination) {
+    // A braceless `else` that is itself a construct (`else return x`) takes its paths.
+    if index.wrapped_role(node, ControlRole::Else).is_some() {
+        let paths = compute_wrapped_npath(node, ControlRole::Else, root_fn_id, index);
+        return (paths, BranchTermination::HasElse);
+    }
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
         if index.role(child) == Some(ControlRole::ElseIf) {
@@ -1796,6 +1840,8 @@ fn only_significant_child<'tree>(node: Node<'tree>, index: &QueryIndex) -> Optio
 
 fn is_exit_statement(mut node: Node<'_>, index: &QueryIndex) -> bool {
     loop {
+        // An exit inside an `else`/`catch` wrapper on the same node runs on one path only,
+        // so it never ends the function; the walk still counts it as an explicit exit.
         if let Some(role) = index.role(node) {
             return role == ControlRole::Exit;
         }

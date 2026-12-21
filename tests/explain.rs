@@ -38,6 +38,34 @@ fn registry() -> &'static LanguageRegistry {
         .expect("core language packs should install and load")
 }
 
+static BRACELESS_PACKS: LazyLock<Result<LanguageRegistry, Error>> =
+    LazyLock::new(|| support::pack_registry(&["r", "java", "zig"]));
+
+/// `(line, kind, label, cognitive, cyclomatic)` for each contributor, in order.
+fn contributor_rows(func: &FunctionExplanation) -> Vec<(usize, ContributorKind, &str, u64, u64)> {
+    func.contributors()
+        .iter()
+        .map(|c| (c.line(), c.kind(), c.label(), c.cognitive(), c.cyclomatic()))
+        .collect()
+}
+
+#[expect(clippy::expect_used, reason = "Integration test helper")]
+fn explain_braceless(path: &str, slug: &str, source: &str) -> FileExplanation {
+    let registry = BRACELESS_PACKS
+        .as_ref()
+        .expect("r, java, and zig packs should install and load");
+    let spec = registry
+        .get(&LanguageSlug::new(slug))
+        .expect("pack language should exist");
+    let explained = explain_source(Utf8Path::new(path), spec, source).expect("sample should parse");
+    let analyzed = analyze_source(Utf8Path::new(path), spec, source).expect("sample should parse");
+    for (func_exp, func_met) in explained.functions().iter().zip(analyzed.functions()) {
+        assert_eq!(func_exp.metrics().metrics(), func_met.metrics());
+        assert_invariants(func_exp);
+    }
+    explained
+}
+
 #[expect(clippy::expect_used, reason = "Integration test helper")]
 fn explain_sample(path: &str, slug: &str, source: &str) -> FileExplanation {
     let spec = registry()
@@ -823,5 +851,89 @@ fn beta(a: bool, b: bool) -> i32 {
     assert!(
         stderr.contains("no function spans line 99"),
         "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn braceless_else_return_attributes_both_else_and_exit() {
+    use ContributorKind::Branch;
+    use ContributorKind::Else;
+    use ContributorKind::Exit;
+
+    let r = explain_braceless(
+        "sign.R",
+        "r",
+        "sign <- function(x) {\n    if (x > 0) return(1) else return(-1)\n}\n",
+    );
+    assert_eq!(
+        contributor_rows(&r.functions()[0]),
+        [
+            (2, Branch, "if", 1, 1),
+            (2, Exit, "return", 0, 0),
+            (2, Else, "else", 1, 0),
+            (2, Exit, "return", 0, 0),
+        ]
+    );
+
+    let java = explain_braceless(
+        "A.java",
+        "java",
+        "class A {\n    int f(int x) {\n        if (x > 0) foo(); else return 1;\n        return 0;\n    }\n}\n",
+    );
+    assert_eq!(
+        contributor_rows(&java.functions()[0]),
+        [
+            (3, Branch, "if", 1, 1),
+            (3, Else, "else", 1, 0),
+            (3, Exit, "return", 0, 0),
+            (4, Exit, "return", 0, 0),
+        ]
+    );
+
+    let zig = explain_braceless(
+        "f.zig",
+        "zig",
+        "fn f(x: ?u8) u8 {\n    const v = if (x) |v| v else return 0;\n    return v;\n}\n",
+    );
+    assert_eq!(
+        contributor_rows(&zig.functions()[0]),
+        [
+            (2, Branch, "if", 1, 1),
+            (2, Else, "else", 1, 0),
+            (2, Exit, "return", 0, 0),
+            (3, Exit, "return", 0, 0),
+        ]
+    );
+}
+
+#[test]
+fn zig_catch_handler_attributes_catch_and_its_construct() {
+    use ContributorKind::Branch;
+    use ContributorKind::Catch;
+    use ContributorKind::Else;
+    use ContributorKind::Exit;
+
+    let source = "fn ret() !u32 {\n    return foo() catch return 2;\n}\n\nfn cond(ok: bool) u32 {\n    return foo() catch if (ok) 1 else 2;\n}\n";
+    let zig = explain_braceless("c.zig", "zig", source);
+    let [ret, cond] = zig.functions() else {
+        panic!("expected two functions");
+    };
+    assert_eq!(
+        contributor_rows(ret),
+        [
+            (2, Exit, "return", 0, 0),
+            (2, Catch, "catch", 1, 1),
+            (2, Exit, "return", 0, 0),
+        ]
+    );
+    assert_eq!(ret.explicit_exits(), 2);
+    assert_eq!(
+        contributor_rows(cond),
+        [
+            (6, Exit, "return", 0, 0),
+            (6, Catch, "catch", 1, 1),
+            (6, Branch, "if", 2, 1),
+            (6, Else, "else", 1, 0),
+        ]
     );
 }

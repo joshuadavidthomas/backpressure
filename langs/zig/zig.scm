@@ -10,7 +10,7 @@
   alternative: (if_statement) @branch.elif)
 (else_clause) @branch.else
 ; `if` expressions have no `else_clause`: the value after `else` is the last child.
-; An `else return x` keeps only its exit until a node can hold both roles (#130).
+; An `else return x` is both the `else` branch and its exit.
 (if_expression
   "else"
   (if_expression) @branch.elif .)
@@ -26,15 +26,10 @@
 
 ; Error handling
 ; Only the handler (the last child) is the catch branch, so branches in the
-; fallible left operand don't nest under it. A handler that carries its own
-; role (`return`, `if`, `switch`, a loop, `break`) would lose one of the two
-; roles on that shared node (#130), so those keep the whole expression.
-((catch_expression
+; fallible left operand don't nest under it. A handler that is itself a
+; construct (`catch return x`, `catch if ...`) holds both roles.
+(catch_expression
   (_) @branch.catch .)
-  (#not-match? @branch.catch "^((return|if|switch|while|for|inline|break)\\b|[A-Za-z_][A-Za-z0-9_]*\\s*:)"))
-((catch_expression
-  (_) @_handler .) @branch.catch
-  (#match? @_handler "^((return|if|switch|while|for|inline|break)\\b|[A-Za-z_][A-Za-z0-9_]*\\s*:)"))
 
 ; Loops
 (for_expression) @loop
