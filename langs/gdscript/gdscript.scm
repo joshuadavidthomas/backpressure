@@ -1,4 +1,4 @@
-; Functions, constructors & lambdas
+; Functions, constructors, property accessors & lambdas
 (function_definition
   name: (name) @function.name
   body: (body)) @function
@@ -6,6 +6,18 @@
 (constructor_definition
   "_init" @function.name
   body: (body)) @function
+
+(variable_statement
+  name: (name) @function.name
+  setget: (setget
+    set: (set_body
+      body: (body)) @function))
+
+(variable_statement
+  name: (name) @function.name
+  setget: (setget
+    get: (get_body
+      body: (body)) @function))
 
 (lambda) @lambda
 

@@ -695,6 +695,51 @@ func filter_positive(items: Array) -> Array:
 }
 
 #[test]
+fn gdscript_counts_inline_property_accessors() {
+    let source = r"
+var road: Node:
+    set(value):
+        if road:
+            road.queue_free()
+        road = value
+        if road:
+            road.show()
+
+var closed: bool:
+    get:
+        return curve != null and curve.closed
+    set(value):
+        if curve:
+            curve.closed = value
+
+var delegated: int: set = _set_delegated
+
+func _set_delegated(v: int) -> void:
+    delegated = v
+";
+    let file = analyze("props.gd", "gdscript", source);
+    let names: Vec<&str> = file.functions().iter().map(FunctionMetrics::name).collect();
+    assert_eq!(names, ["road", "closed", "closed", "_set_delegated"]);
+
+    let road_set = &file.functions()[0];
+    assert_eq!(road_set.metrics().cognitive(), 2);
+    assert_eq!(road_set.metrics().cyclomatic(), 3);
+
+    let closed_get = &file.functions()[1];
+    assert_eq!(closed_get.metrics().cognitive(), 1);
+    assert_eq!(closed_get.metrics().cyclomatic(), 2);
+    assert_eq!(closed_get.metrics().exits(), 1);
+
+    let closed_set = &file.functions()[2];
+    assert_eq!(closed_set.metrics().cognitive(), 1);
+    assert_eq!(closed_set.metrics().cyclomatic(), 2);
+
+    let delegated = &file.functions()[3];
+    assert_eq!(delegated.metrics().cognitive(), 0);
+    assert_eq!(delegated.metrics().cyclomatic(), 1);
+}
+
+#[test]
 fn gdshader_counts_discard_ternary_and_control_flow() {
     let source = r"
 shader_type spatial;
