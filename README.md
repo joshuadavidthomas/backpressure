@@ -234,6 +234,7 @@ for path in sorted(glob.glob(os.path.join(root, "langs", "*", "pack.toml"))):
 | [`php`](langs/php/) | `.php` |
 | [`powershell`](langs/powershell/) | `.ps1`, `.psm1`, `.psd1` |
 | [`python`](langs/python/) | `.py`, `.pyi` |
+| [`r`](langs/r/) | `.r` |
 | [`razor`](langs/razor/) | `.razor`, `.cshtml` |
 | [`ruby`](langs/ruby/) | `.rb`, `.rake` |
 | [`rust`](langs/rust/) | `.rs` |

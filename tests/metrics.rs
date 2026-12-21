@@ -1719,3 +1719,86 @@ script trackClick(enabled bool) {
     assert_eq!(razor_file.functions()[0].metrics().cyclomatic(), 5);
     assert_eq!(razor_file.functions()[0].metrics().nesting(), 2);
 }
+
+#[test]
+fn r_pack_measures_assignments_lambdas_loops_operators_and_exits() {
+    let source = r#"
+# Header comment
+arrow_fn <- function(x, y) {
+    stopifnot(length(x) > 0)
+    if (!is.null(x) && y > 0 || y == -1) {
+        return(x[x > 0 & x < 10 | x == 99])
+    }
+    stop("bad input")
+}
+
+equals_fn = function(items) {
+    total <- 0
+    for (item in items) {
+        total <- total + item
+    }
+    while (total > 10) {
+        total <- total - 1
+    }
+    repeat {
+        total <- total + 1
+        if (total >= 5) break
+    }
+    return(total)
+}
+
+super_fn <<- \(xs) {
+    lapply(xs, \(x) {
+        if (x > 0) x else 0
+    })
+}
+
+classify <- function(x) {
+    if (x < 0) {
+        return(-1)
+    } else if (x == 0) {
+        return(0)
+    } else {
+        return(1)
+    }
+}
+"#;
+    let file = analyze("analysis.R", "r", source);
+    let names: Vec<&str> = file.functions().iter().map(FunctionMetrics::name).collect();
+    assert_eq!(names, ["arrow_fn", "equals_fn", "super_fn", "classify"]);
+    assert_eq!(file.comment_lines(), 1);
+
+    // arrow_fn: if (+1) + && (+1) + || (+1) = 3; cyclomatic = 1 + 1 + 1 + 1 = 4; exits: return + stop = 2
+    // Elementwise `&` / `|` and `stopifnot(...)` are excluded.
+    let arrow = &file.functions()[0];
+    assert_eq!(arrow.metrics().cognitive(), 3);
+    assert_eq!(arrow.metrics().cyclomatic(), 4);
+    assert_eq!(arrow.metrics().nesting(), 1);
+    assert_eq!(arrow.metrics().exits(), 2);
+
+    // equals_fn: for (+1) + while (+1) + repeat (+1) + nested if (+2) = 5; cyclomatic = 5; exits: return = 1
+    let equals = &file.functions()[1];
+    assert_eq!(equals.metrics().cognitive(), 5);
+    assert_eq!(equals.metrics().cyclomatic(), 5);
+    assert_eq!(equals.metrics().nesting(), 2);
+    assert_eq!(equals.metrics().exits(), 1);
+
+    // super_fn: anonymous \(x) raises nesting without adding +1; if (+2) + else (+1) = 3; cyclomatic = 2; nesting = 2
+    let super_fn = &file.functions()[2];
+    assert_eq!(super_fn.metrics().cognitive(), 3);
+    assert_eq!(super_fn.metrics().cyclomatic(), 2);
+    assert_eq!(super_fn.metrics().nesting(), 2);
+    assert_eq!(super_fn.metrics().exits(), 1);
+
+    // classify: if / else if / else chain does not double-nest.
+    let classify = &file.functions()[3];
+    assert_eq!(classify.metrics().cognitive(), 3);
+    assert_eq!(classify.metrics().nesting(), 1);
+    assert_eq!(classify.metrics().npath(), &BigUint::from(3u8));
+
+    // Case-insensitive .R extension resolves to the r language.
+    let resolved = registry()
+        .for_path(Utf8Path::new("script.R"))
+        .expect(".R should match r pack");
+    assert_eq!(resolved.slug().as_str(), "r");
+}
