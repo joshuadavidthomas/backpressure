@@ -36,7 +36,7 @@
 
 ; Exits & labeled jumps
 (return_statement) @exit
-(or_return_expression) @exit
+; `x or_return` is conditional propagation (like Rust's `?`), not an exit.
 (break_statement
   (identifier)) @jump.labeled
 (continue_statement

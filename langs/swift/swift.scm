@@ -89,6 +89,11 @@
 ; Exits & labeled jumps
 ((control_transfer_statement) @exit
   (#match? @exit "^(return|throw)\\b"))
+; Never-returning standard library functions, only when unqualified (`Swift.fatalError`).
+((call_expression
+  .
+  (simple_identifier) @_exit_fn) @exit
+  (#match? @_exit_fn "^(fatalError|preconditionFailure)$"))
 (control_transfer_statement
   ["break" "continue"]
   result: (_)) @jump.labeled

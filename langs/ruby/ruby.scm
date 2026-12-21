@@ -71,6 +71,42 @@
 
 ; Exits
 (return) @exit
+; `raise` / `fail` called without a receiver (`obj.raise` and `Kernel.raise` are not counted).
+((call
+  !receiver
+  method: (identifier) @_exit_fn) @exit
+  (#match? @_exit_fn "^(raise|fail)$"))
+; A bare `raise` / `fail` parses as an identifier: count it in statement and value positions.
+(([
+  (program
+    (identifier) @exit)
+  (body_statement
+    (identifier) @exit)
+  (block_body
+    (identifier) @exit)
+  (begin
+    (identifier) @exit)
+  (ensure
+    (identifier) @exit)
+  (then
+    (identifier) @exit)
+  (else
+    (identifier) @exit)
+  (parenthesized_statements
+    (identifier) @exit)
+  (if_modifier
+    body: (identifier) @exit)
+  (unless_modifier
+    body: (identifier) @exit)
+  (conditional
+    consequence: (identifier) @exit)
+  (conditional
+    alternative: (identifier) @exit)
+  (binary
+    operator: ["or" "||" "and" "&&"]
+    right: (identifier) @exit)
+])
+  (#match? @exit "^(raise|fail)$"))
 
 ; Comments
 (comment) @comment

@@ -827,9 +827,17 @@ const EXIT_KEYWORDS: &[&str] = &[
     "return",
     "throw",
     "raise",
+    "fail",
     "panic",
-    "yield",
+    "unreachable",
+    "todo",
+    "unimplemented",
+    "TODO",
+    "error",
+    "fatalError",
+    "preconditionFailure",
     "exit",
+    "die",
     "discard",
     "rethrow",
     "reraise",
@@ -837,7 +845,6 @@ const EXIT_KEYWORDS: &[&str] = &[
     "failwith",
     "invalid_arg",
     "raise_notrace",
-    "or_return",
 ];
 
 fn logical_label(op: LogicalOp, node: Node<'_>, source: &[u8]) -> String {
@@ -864,13 +871,21 @@ fn logical_operator(node: Node<'_>) -> Option<Node<'_>> {
 }
 
 /// The first allowed keyword among the node's leading word and its anonymous tokens, so infix
-/// keywords such as Python's `a if c else b` or Odin's `x or_return` are found too.
+/// keywords such as Python's `a if c else b` or Zig's `x orelse unreachable` are found too.
+/// An exact match wins over a case-insensitive one, so Kotlin's `TODO` and Rust's `todo!`
+/// keep their own spelling.
 fn source_keyword(node: Node<'_>, source: &[u8], allowed: &[&'static str]) -> Option<&'static str> {
     let matching = |word: &str| {
         allowed
             .iter()
             .copied()
-            .find(|candidate| candidate.eq_ignore_ascii_case(word))
+            .find(|&candidate| candidate == word)
+            .or_else(|| {
+                allowed
+                    .iter()
+                    .copied()
+                    .find(|candidate| candidate.eq_ignore_ascii_case(word))
+            })
     };
     if let Some(found) = leading_keyword(node, source).and_then(matching) {
         return Some(found);
@@ -881,9 +896,11 @@ fn source_keyword(node: Node<'_>, source: &[u8], allowed: &[&'static str]) -> Op
         .find_map(|child| child.utf8_text(source).ok().and_then(matching))
 }
 
+/// The node's first word, skipping a leading `@` sigil as on Zig's `@panic`.
 fn leading_keyword<'a>(node: Node<'_>, source: &'a [u8]) -> Option<&'a str> {
     let slice = source.get(node.start_byte()..node.end_byte())?;
     let trimmed = slice.trim_start();
+    let trimmed = trimmed.strip_prefix(b"@").unwrap_or(trimmed);
     let end = trimmed
         .iter()
         .position(|&byte| !(byte.is_ascii_alphabetic() || byte == b'_'))

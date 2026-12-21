@@ -185,7 +185,7 @@
 ; Exits
 ((call
   target: (identifier) @_exit_kw) @exit
-  (#match? @_exit_kw "^(raise|reraise|throw)$"))
+  (#match? @_exit_kw "^(raise|reraise|throw|exit)$"))
 
 ; Comments
 (comment) @comment

@@ -40,6 +40,10 @@
 
 ; Exits and labeled jumps
 (return_expression) @exit
+; Never-returning unqualified macros (`std::panic!` is not counted).
+((macro_invocation
+  macro: (identifier) @_exit_macro) @exit
+  (#any-of? @_exit_macro "panic" "unreachable" "todo" "unimplemented"))
 (break_expression
   (label)) @jump.labeled
 (continue_expression

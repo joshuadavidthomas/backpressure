@@ -49,6 +49,10 @@
 (return_statement) @exit
 (throw_expression) @exit
 (exit_statement) @exit
+; `die()` (and some `exit(...)` forms) parse as calls to a bare name.
+((function_call_expression
+  function: (name) @_exit_fn) @exit
+  (#match? @_exit_fn "^(?i)(die|exit)$"))
 (goto_statement) @jump.labeled
 ; `break 1` / `continue 1` are plain jumps; only a higher level leaves outer loops.
 ((break_statement

@@ -50,6 +50,17 @@ bp lang add --path ./my-lang
 
 You can also point `.bp.toml` directly at a prebuilt `.dylib`/`.so` and `.scm` file without installing a pack (see `README.md`).
 
+### Capture Policy
+
+Every pack applies these rules, so the same construct scores the same in every language. Captures match syntax, not resolved names: a local function or variable that shadows a built-in (`panic`, `raise`, `error`) is captured too.
+
+- **Exits (`@exit`):** Capture exit keywords and statements (`return`, `throw`, `raise`, `exit`), plus never-returning built-ins that can be called unqualified without an import (Rust `panic!`, Go `panic`, Zig `@panic` and `unreachable`, Swift `fatalError`, Kotlin `TODO`). Don't capture library-qualified calls (`os.Exit`, `sys.exit`, `process.exit`, `log.Fatal`, `std::panic!`), conditional propagation (Rust `?`, Zig `try`, Odin `or_return`), or generator `yield`. `@exit` affects only the `exits` metric and never cognitive complexity, as in Sonar's [Cognitive Complexity](https://www.sonarsource.com/docs/CognitiveComplexity.pdf) v1.7 ("Jumps to labels").
+- **Fallback operators:** Don't capture null-coalescing, Elvis, or value-fallback operators (`??`, `?:`, `orelse`, Odin `or_else`), following Sonar v1.7 ("Ignore shorthand"). Zig `catch` is different: it is Zig's error-handling construct, so its handler stays `@branch.catch` even for a plain value (`x catch default`), following Sonar v1.7 ("Catches").
+- **Comprehensions:** Capture each generator (`for` clause) as `@loop` and each filter predicate as `@branch.if`. Where the predicate's node kind is shared with other code (Haskell's `boolean`), anchor it under the comprehension or qualifier parent. Sibling clauses don't nest inside each other in the tree, so a second generator or filter doesn't gain nesting from the first; Python, Julia, Starlark, and Haskell all share this limit.
+- **Bound anonymous functions and executable tests:** Every executable body belongs to exactly one reported function. Capture executable test blocks (Zig `test_declaration`) as `@function`. An anonymous function bound to a name at module, package, or class scope is a `@function` named after the binding; one bound inside a function stays a `@lambda` of that function. JavaScript, TypeScript, Lua, and Luau are the exception: binding a variable is how they spell a named function, so their bindings stay `@function` at every scope.
+
+See the capture vocabulary in `src/query.rs` for what each capture means to the metric engine.
+
 ### Adding to the Official Pack Catalog
 1. Add `langs/<name>/pack.toml` (pinned to a tag or full commit SHA with committed `src/parser.c`) and `langs/<name>/<name>.scm`.
 2. Run `just cog` to regenerate the catalog table in `README.md`. The binary builds its catalog from every `langs/*/pack.toml`, so there is no separate index to edit; set `display` under `[pack]` if no language's slug matches the pack name.

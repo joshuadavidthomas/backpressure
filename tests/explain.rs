@@ -1012,6 +1012,12 @@ static LABEL_PACKS: LazyLock<Result<LanguageRegistry, Error>> = LazyLock::new(||
         "rust",
         "typescript",
         "elixir",
+        "go",
+        "zig",
+        "ruby",
+        "julia",
+        "swift",
+        "kotlin",
     ])
 });
 
@@ -1088,7 +1094,71 @@ fn exit_labels_keep_source_keywords() {
             "a.odin",
             "odin",
             "package a\n\nf :: proc() -> (int, bool) {\n\tx := g() or_return\n\treturn x, true\n}\n",
-            &["or_return", "return"],
+            &["return"],
+        ),
+    ];
+    for &(path, slug, source, expected) in cases {
+        let rows = labels(path, slug, source);
+        assert_eq!(labels_of(&rows, ContributorKind::Exit), expected, "{path}");
+    }
+}
+
+#[test]
+fn abort_builtin_exit_labels_keep_source_names() {
+    let cases: &[(&str, &str, &str, &[&str])] = &[
+        (
+            "a.rs",
+            "rust",
+            "fn f(x: u8) {\n    match x {\n        0 => panic!(\"zero\"),\n        1 => unreachable!(),\n        2 => todo!(),\n        _ => unimplemented!(),\n    }\n}\n",
+            &["panic", "unreachable", "todo", "unimplemented"],
+        ),
+        (
+            "a.go",
+            "go",
+            "package a\n\nfunc f() {\n\tpanic(\"no\")\n}\n",
+            &["panic"],
+        ),
+        (
+            "a.zig",
+            "zig",
+            "fn f(x: ?u8) u8 {\n    if (x == null) @panic(\"no\");\n    const y = x orelse unreachable;\n    unreachable;\n}\n",
+            &["panic", "unreachable", "unreachable"],
+        ),
+        (
+            "a.rb",
+            "ruby",
+            "def f(x)\n  raise ArgumentError if x\n  fail\nend\n",
+            &["raise", "fail"],
+        ),
+        (
+            "a.jl",
+            "julia",
+            "function f(x)\n    error(\"no\")\nend\n",
+            &["error"],
+        ),
+        (
+            "a.ex",
+            "elixir",
+            "defmodule A do\n  def f(x) do\n    exit(:no)\n  end\nend\n",
+            &["exit"],
+        ),
+        (
+            "a2.php",
+            "php",
+            "<?php\nfunction f() {\n  die(\"no\");\n}\n",
+            &["die"],
+        ),
+        (
+            "a.swift",
+            "swift",
+            "func f() {\n    fatalError(\"no\")\n    preconditionFailure(\"no\")\n}\n",
+            &["fatalError", "preconditionFailure"],
+        ),
+        (
+            "a.kt",
+            "kotlin",
+            "fun f() {\n    error(\"no\")\n    TODO(\"later\")\n}\n",
+            &["error", "TODO"],
         ),
     ];
     for &(path, slug, source, expected) in cases {

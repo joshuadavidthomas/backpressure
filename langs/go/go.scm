@@ -36,6 +36,10 @@
 
 ; Exits and labeled jumps
 (return_statement) @exit
+; The `panic` built-in, only when unqualified (`pkg.panic` is not counted).
+((call_expression
+  function: (identifier) @_exit_fn) @exit
+  (#eq? @_exit_fn "panic"))
 (break_statement
   (label_name)) @jump.labeled
 (continue_statement

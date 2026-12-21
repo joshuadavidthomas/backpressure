@@ -3319,3 +3319,114 @@ end
         ],
     );
 }
+
+/// `(name, exits, cognitive)` for every function in `source`.
+fn exit_scores(path: &str, slug: &str, source: &str) -> Vec<(String, u64, u64)> {
+    analyze(path, slug, source)
+        .functions()
+        .iter()
+        .map(|func| {
+            (
+                func.name().to_owned(),
+                func.metrics().exits(),
+                func.metrics().cognitive(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn unqualified_abort_builtins_count_as_exits_only() {
+    // Each sample's first function holds two unqualified aborts and ends on one (exits 2,
+    // cognitive 0). The second holds only library-qualified or receiver calls, which are not
+    // exits, so it scores just its fall-through (exits 1).
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "a.rs",
+            "rust",
+            "fn bare() {\n    panic!(\"a\");\n    todo!();\n}\nfn qualified() {\n    std::panic!(\"a\");\n    core::unreachable!();\n}\n",
+        ),
+        (
+            "a.go",
+            "go",
+            "package a\n\nfunc bare() {\n\tpanic(\"a\")\n\tpanic(\"b\")\n}\n\nfunc qualified() {\n\tpkg.panic(\"a\")\n\tos.Exit(1)\n}\n",
+        ),
+        (
+            "a.zig",
+            "zig",
+            "fn bare(x: ?u8) void {\n    _ = x orelse unreachable;\n    @panic(\"a\");\n}\nfn qualified() void {\n    std.debug.panic(\"a\", .{});\n    std.process.exit(1);\n}\n",
+        ),
+        (
+            "a.rb",
+            "ruby",
+            "def bare\n  raise ArgumentError, \"a\"\n  fail\nend\n\ndef qualified\n  obj.raise \"a\"\n  Kernel.exit\n  obj.fail\nend\n",
+        ),
+        (
+            "a.jl",
+            "julia",
+            "function bare()\n    error(\"a\")\n    throw(ErrorException(\"b\"))\nend\n\nfunction qualified()\n    Base.error(\"a\")\n    Base.exit(1)\nend\n",
+        ),
+        (
+            "a.ex",
+            "elixir",
+            "defmodule A do\n  def bare do\n    exit(:a)\n    exit :b\n  end\n\n  def qualified do\n    Kernel.exit(:a)\n    System.halt(1)\n  end\nend\n",
+        ),
+        (
+            "a.php",
+            "php",
+            "<?php\nfunction bare() {\n  die(\"a\");\n  exit(1);\n}\nfunction qualified() {\n  Foo::exit();\n  \\Foo\\die();\n}\n",
+        ),
+        (
+            "a.swift",
+            "swift",
+            "func bare() {\n    fatalError(\"a\")\n    preconditionFailure(\"b\")\n}\nfunc qualified() {\n    Foo.fatalError(\"a\")\n    Swift.preconditionFailure(\"b\")\n}\n",
+        ),
+        (
+            "a.kt",
+            "kotlin",
+            "fun bare() {\n    error(\"a\")\n    TODO(\"b\")\n}\nfun qualified() {\n    kotlin.error(\"a\")\n    Foo.TODO()\n}\n",
+        ),
+        (
+            "a.ml",
+            "ocaml",
+            "let bare x = raise Not_found; failwith \"a\"\nlet qualified x = Stdlib.raise Not_found; Stdlib.failwith \"a\"\n",
+        ),
+    ];
+    for &(path, slug, source) in cases {
+        let scores: Vec<(u64, u64)> = exit_scores(path, slug, source)
+            .into_iter()
+            .map(|(_, exits, cognitive)| (exits, cognitive))
+            .collect();
+        assert_eq!(scores, [(2, 0), (1, 0)], "{path}");
+    }
+}
+
+#[test]
+fn ruby_bare_raise_counts_in_statement_and_value_positions() {
+    let source =
+        "def f(x)\n  raise if x\n  x or fail\n  begin\n    g\n  rescue\n    raise\n  end\nend\n";
+    let file = analyze("a.rb", "ruby", source);
+    // Three bare aborts, plus the fall-through after `begin`.
+    assert_eq!(file.functions()[0].metrics().exits(), 4);
+}
+
+#[test]
+fn conditional_propagation_is_not_an_exit() {
+    let odin =
+        "package a\n\nf :: proc() -> (int, bool) {\n\tx := g() or_return\n\treturn x, true\n}\n";
+    assert_eq!(
+        exit_scores("a.odin", "odin", odin),
+        [(String::from("f"), 1, 0)]
+    );
+    // With no explicit exit, `?` leaves only the fall-through.
+    let rust = "fn f() -> Option<u8> {\n    let x = g()?;\n    Some(x)\n}\n";
+    assert_eq!(
+        exit_scores("a.rs", "rust", rust),
+        [(String::from("f"), 1, 0)]
+    );
+    let zig = "fn f() !u8 {\n    const x = try g();\n    return x;\n}\n";
+    assert_eq!(
+        exit_scores("a.zig", "zig", zig),
+        [(String::from("f"), 1, 0)]
+    );
+}
