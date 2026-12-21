@@ -54,6 +54,13 @@
   match: (match
     guards: (guards)) @branch.arm)
 
+; List comprehensions: each generator is a loop and each filter a branch.
+; `boolean` is shared with guards, so filters are anchored under `qualifiers`;
+; `let`, `then` (transform), and `then group` qualifiers aren't captured.
+(generator) @loop
+(qualifiers
+  (boolean) @branch.if)
+
 ; Short-circuit logical operators
 ((infix
   operator: (operator) @_op) @logical.and

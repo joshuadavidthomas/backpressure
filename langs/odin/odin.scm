@@ -31,8 +31,7 @@
   operator: "&&") @logical.and
 (binary_expression
   operator: "||") @logical.or
-(binary_expression
-  operator: "or_else") @logical.or
+; `x or_else y` is a value fallback (like `??`), not a logical operator.
 
 ; Exits & labeled jumps
 (return_statement) @exit

@@ -3075,6 +3075,70 @@ pick
     );
 }
 
+#[test]
+fn haskell_comprehension_generators_are_loops_and_filters_are_branches() {
+    let source = r"
+pairs xs = [x + y | x <- xs, y <- xs, x > 3]
+
+zipped xs ys = [x | x <- xs, let z = x, z > 0 | y <- ys]
+
+sign x
+  | x > 0 = 1
+  | otherwise = 2
+
+positives xs
+  | null xs = []
+  | otherwise = [x | x <- xs, x > 0]
+";
+    assert_function_scores(
+        "c.hs",
+        "haskell",
+        source,
+        &[
+            ("pairs", 3, 4, 1, 8, 1),
+            ("zipped", 3, 4, 1, 8, 1),
+            ("sign", 1, 2, 1, 2, 1),
+            ("positives", 3, 4, 1, 8, 1),
+        ],
+    );
+}
+
+#[test]
+fn fallback_operators_are_not_logical_operators_but_zig_catch_is_a_branch() {
+    let odin = r"
+package main
+
+fallback :: proc(x: Maybe(int)) -> int {
+    return x.? or_else 0
+}
+
+run :: proc(a: bool, b: bool, c: bool, x: Maybe(bool)) -> bool {
+    return a && b && (x.? or_else c) || c
+}
+";
+    assert_function_scores(
+        "f.odin",
+        "odin",
+        odin,
+        &[("fallback", 0, 1, 0, 1, 1), ("run", 2, 4, 0, 1, 1)],
+    );
+    let zig = r"
+fn caught(x: anyerror!u8) u8 {
+    return x catch 0;
+}
+
+fn fallback(x: ?u8) u8 {
+    return x orelse 0;
+}
+";
+    assert_function_scores(
+        "f.zig",
+        "zig",
+        zig,
+        &[("caught", 1, 2, 1, 2, 1), ("fallback", 0, 1, 0, 1, 1)],
+    );
+}
+
 /// Two nested loops with two targeted jumps and two plain ones, per language.
 const TARGETED_JUMP_SAMPLES: [(&str, &str, &str); 6] = [
     (
