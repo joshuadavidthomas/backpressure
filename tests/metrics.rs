@@ -1105,6 +1105,8 @@ fn assert_guarded_wildcard_is_an_arm(cases: &[(&str, &str, &str)]) {
             .map(|func| func.metrics().cyclomatic())
             .collect();
         assert_eq!(scores, [3, 2], "guarded, plain cyclomatic in {path}");
+        let names: Vec<&str> = file.functions().iter().map(FunctionMetrics::name).collect();
+        assert_eq!(names, ["guarded", "plain"], "function names in {path}");
     }
 }
 
