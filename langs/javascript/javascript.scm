@@ -16,6 +16,10 @@
   name: (identifier) @function.name
   value: (function_expression) @function)
 
+(variable_declarator
+  name: (identifier) @function.name
+  value: (generator_function) @function)
+
 (field_definition
   property: (_) @function.name
   value: (arrow_function) @function)
@@ -24,9 +28,14 @@
   property: (_) @function.name
   value: (function_expression) @function)
 
+(field_definition
+  property: (_) @function.name
+  value: (generator_function) @function)
+
 ; Anonymous closures
 (arrow_function) @lambda
 (function_expression) @lambda
+(generator_function) @lambda
 
 ; Conditionals
 (if_statement) @branch.if

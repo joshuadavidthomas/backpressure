@@ -2473,3 +2473,91 @@ let returned x = fun y -> if y then x else 2
         ],
     );
 }
+
+#[test]
+fn js_and_ts_assigned_generator_functions_are_named_and_inline_ones_are_lambdas() {
+    let source = r"
+const assigned = function* (x) {
+  if (x) return 1;
+}
+
+class C {
+  field = function* (x) {
+    if (x) return 1;
+  }
+}
+
+function outer(items) {
+  return run(function* (x) {
+    if (x) return 1;
+  });
+}
+";
+    let generator = |name| (name, 1, 2, 1, 2, 2);
+    for (path, slug) in [
+        ("g.js", "javascript"),
+        ("g.ts", "typescript"),
+        ("g.tsx", "tsx"),
+    ] {
+        assert_function_scores(
+            path,
+            slug,
+            source,
+            &[
+                generator("assigned"),
+                generator("field"),
+                ("outer", 2, 2, 2, 2, 1),
+            ],
+        );
+    }
+}
+
+#[test]
+fn lua_and_luau_name_assigned_functions_by_position() {
+    let source = r"
+local single = function(x)
+  if x then return 1 end
+end
+
+M.dotted = function(x)
+  if x then return 1 end
+end
+
+plain = function(x)
+  if x then return 1 end
+end
+
+local first, rest = function(x)
+  if x then return 1 end
+end, 2
+
+local function local_second()
+  local a, b = 1, function(x)
+    if x then return 1 end
+  end
+end
+
+function global_second()
+  c, d = 1, function(x)
+    if x then return 1 end
+  end
+end
+";
+    let func = |name| (name, 1, 2, 1, 2, 2);
+    let in_lambda = |name| (name, 2, 2, 2, 2, 1);
+    for (path, slug) in [("m.lua", "lua"), ("m.luau", "luau")] {
+        assert_function_scores(
+            path,
+            slug,
+            source,
+            &[
+                func("single"),
+                func("M.dotted"),
+                func("plain"),
+                func("first"),
+                in_lambda("local_second"),
+                in_lambda("global_second"),
+            ],
+        );
+    }
+}
