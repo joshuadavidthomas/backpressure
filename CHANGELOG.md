@@ -18,6 +18,8 @@ and this project attempts to adhere to [Semantic Versioning](https://semver.org/
 
 ## [Unreleased]
 
+## [0.3.0]
+
 ### Added
 
 - Added language packs for Godot (`gdscript`, `gdshader`), PowerShell, and R.
@@ -112,7 +114,8 @@ Initial release! 🎉
 - Josh Thomas <josh@joshthomas.dev> (maintainer)
 - Han Ming ([@hanming5](https://github.com/hanming5)), thanks for [#53](https://github.com/joshuadavidthomas/backpressure/pull/53)!
 
-[unreleased]: https://github.com/joshuadavidthomas/backpressure/compare/v0.2.1...HEAD
+[unreleased]: https://github.com/joshuadavidthomas/backpressure/compare/v0.3.0...HEAD
 [0.1.0]: https://github.com/joshuadavidthomas/backpressure/releases/tag/v0.1.0
 [0.2.0]: https://github.com/joshuadavidthomas/backpressure/releases/tag/v0.2.0
 [0.2.1]: https://github.com/joshuadavidthomas/backpressure/releases/tag/v0.2.1
+[0.3.0]: https://github.com/joshuadavidthomas/backpressure/releases/tag/v0.3.0
