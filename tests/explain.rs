@@ -12,8 +12,11 @@ use backpressure::explain::FunctionExplanation;
 use backpressure::explain::explain_bytes_for_target;
 use backpressure::explain::explain_source;
 use backpressure::explain::explain_target;
+use backpressure::lang::LanguageDefinition;
+use backpressure::lang::LanguageOrigin;
 use backpressure::lang::LanguageRegistry;
 use backpressure::lang::LanguageSlug;
+use backpressure::lang::LanguageSpec;
 use backpressure::metrics::MetricKind;
 use backpressure::metrics::analyze_source;
 use backpressure::pack::PACKS_DIR_ENV;
@@ -936,4 +939,225 @@ fn zig_catch_handler_attributes_catch_and_its_construct() {
             (6, Else, "else", 1, 0),
         ]
     );
+}
+
+static LABEL_PACKS: LazyLock<Result<LanguageRegistry, Error>> = LazyLock::new(|| {
+    support::pack_registry(&[
+        "powershell",
+        "bash",
+        "php",
+        "gdshader",
+        "wgsl",
+        "hlsl",
+        "dart",
+        "odin",
+        "python",
+        "starlark",
+        "luau",
+        "lua",
+        "rust",
+        "typescript",
+        "elixir",
+    ])
+});
+
+/// `(kind, label)` for every contributor in every function of `source`.
+#[expect(clippy::expect_used, reason = "Integration test helper")]
+fn labels(path: &str, slug: &str, source: &str) -> Vec<(ContributorKind, String)> {
+    let registry = LABEL_PACKS
+        .as_ref()
+        .expect("label packs should install and load");
+    let spec = registry
+        .get(&LanguageSlug::new(slug))
+        .expect("pack language should exist");
+    let file = explain_source(Utf8Path::new(path), spec, source).expect("sample should parse");
+    file.functions()
+        .iter()
+        .flat_map(FunctionExplanation::contributors)
+        .map(|c| (c.kind(), c.label().to_owned()))
+        .collect()
+}
+
+fn labels_of(rows: &[(ContributorKind, String)], kind: ContributorKind) -> Vec<&str> {
+    rows.iter()
+        .filter(|(k, _)| *k == kind)
+        .map(|(_, label)| label.as_str())
+        .collect()
+}
+
+#[test]
+fn exit_labels_keep_source_keywords() {
+    let cases: &[(&str, &str, &str, &[&str])] = &[
+        (
+            "a.ps1",
+            "powershell",
+            "function f($x) {\n  if ($x) { return 1 }\n  if ($x -gt 2) { throw 'no' }\n  exit 3\n}\n",
+            &["return", "throw", "exit"],
+        ),
+        (
+            "a.sh",
+            "bash",
+            "f() {\n  if [ -z \"$1\" ]; then\n    return 1\n  fi\n  exit 2\n}\n",
+            &["return", "exit"],
+        ),
+        (
+            "a.php",
+            "php",
+            "<?php\nfunction f($x) {\n  if ($x) { exit(1); }\n  return 2;\n}\n",
+            &["exit", "return"],
+        ),
+        (
+            "a.gdshader",
+            "gdshader",
+            "shader_type spatial;\nvoid fragment() {\n  if (ALPHA < 0.5) { discard; }\n}\n",
+            &["discard"],
+        ),
+        (
+            "a.wgsl",
+            "wgsl",
+            "fn f(x: f32) -> f32 {\n  if (x < 0.0) { discard; }\n  return x;\n}\n",
+            &["discard", "return"],
+        ),
+        (
+            "a.hlsl",
+            "hlsl",
+            "float f(float x) {\n  if (x < 0) { discard; }\n  return x;\n}\n",
+            &["discard", "return"],
+        ),
+        (
+            "a.dart",
+            "dart",
+            "int f(int x) {\n  try {\n    return x;\n  } catch (e) {\n    rethrow;\n  }\n}\n",
+            &["return", "rethrow"],
+        ),
+        (
+            "a.odin",
+            "odin",
+            "package a\n\nf :: proc() -> (int, bool) {\n\tx := g() or_return\n\treturn x, true\n}\n",
+            &["or_return", "return"],
+        ),
+    ];
+    for &(path, slug, source, expected) in cases {
+        let rows = labels(path, slug, source);
+        assert_eq!(labels_of(&rows, ContributorKind::Exit), expected, "{path}");
+    }
+}
+
+#[test]
+fn r_stop_exit_keeps_its_name() {
+    let source = "f <- function(x) {\n  if (x) stop(\"bad\")\n  return(x)\n}\n";
+    let file = explain_braceless("a.R", "r", source);
+    let exits: Vec<&str> = file.functions()[0]
+        .contributors()
+        .iter()
+        .filter(|c| c.kind() == ContributorKind::Exit)
+        .map(Contributor::label)
+        .collect();
+    assert_eq!(exits, ["stop", "return"]);
+}
+
+#[test]
+fn unknown_exit_falls_back_to_exit() {
+    let registry = LABEL_PACKS
+        .as_ref()
+        .expect("label packs should install and load");
+    let python = registry
+        .get(&LanguageSlug::new("python"))
+        .expect("python pack should exist");
+    let grammar = python
+        .compiled()
+        .expect("python should compile")
+        .grammar()
+        .clone();
+    let query = format!(
+        "{}\n(pass_statement) @exit\n",
+        std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/langs/python/python.scm"
+        ))
+        .expect("python query should be readable")
+    );
+    let spec = LanguageSpec::from_definition(LanguageDefinition::new(
+        LanguageSlug::new("pyexit"),
+        String::from("PyExit"),
+        LanguageOrigin::Config,
+        grammar,
+        query,
+    ))
+    .expect("custom query should compile");
+    let file = explain_source(Utf8Path::new("a.py"), &spec, "def f():\n    pass\n")
+        .expect("sample should parse");
+    let exits: Vec<&str> = file.functions()[0]
+        .contributors()
+        .iter()
+        .filter(|c| c.kind() == ContributorKind::Exit)
+        .map(Contributor::label)
+        .collect();
+    assert_eq!(exits, ["exit"]);
+}
+
+#[test]
+fn conditional_expressions_label_their_keyword() {
+    let python = labels("a.py", "python", "def f(x):\n    return 1 if x else 2\n");
+    assert_eq!(labels_of(&python, ContributorKind::Ternary), ["if"]);
+    let starlark = labels("a.bzl", "starlark", "def f(x):\n    return 1 if x else 2\n");
+    assert_eq!(labels_of(&starlark, ContributorKind::Ternary), ["if"]);
+    let ts = labels(
+        "a.ts",
+        "typescript",
+        "function f(x: boolean) {\n  return x ? 1 : 2;\n}\n",
+    );
+    assert_eq!(labels_of(&ts, ContributorKind::Ternary), ["?:"]);
+    let elixir = labels(
+        "a.ex",
+        "elixir",
+        "defmodule A do\n  def f(x) do\n    with {:ok, y} <- x do\n      y\n    end\n  end\nend\n",
+    );
+    assert_eq!(labels_of(&elixir, ContributorKind::Branch), ["with"]);
+}
+
+#[test]
+fn logical_labels_read_the_operator_token() {
+    // Contributors on one line keep walk order, so compare the sorted operators.
+    let logical = |rows: &[(ContributorKind, String)]| -> Vec<String> {
+        let mut labels = rows
+            .iter()
+            .filter(|(k, _)| {
+                matches!(
+                    k,
+                    ContributorKind::LogicalSwitch | ContributorKind::LogicalContinuation
+                )
+            })
+            .map(|(_, label)| label.clone())
+            .collect::<Vec<_>>();
+        labels.sort();
+        labels
+    };
+    let luau_src = "local function f(a, b, c)\n  return a and b or c\nend\n";
+    assert_eq!(logical(&labels("a.luau", "luau", luau_src)), ["and", "or"]);
+    assert_eq!(logical(&labels("a.lua", "lua", luau_src)), ["and", "or"]);
+    let rust = labels(
+        "a.rs",
+        "rust",
+        "fn f(a: bool, b: bool, c: bool) -> bool {\n    a && b || c\n}\n",
+    );
+    assert_eq!(logical(&rust), ["&&", "||"]);
+}
+
+#[test]
+fn lua_repeat_and_elseif_keep_source_keywords() {
+    let source = "local function f(x)\n  repeat\n    x = x - 1\n  until x < 0\n  if x then\n    return 1\n  elseif x == 2 then\n    return 2\n  end\nend\n";
+    for (path, slug) in [("a.lua", "lua"), ("a.luau", "luau")] {
+        let rows = labels(path, slug, source);
+        assert_eq!(
+            labels_of(&rows, ContributorKind::Loop),
+            ["repeat"],
+            "{path}"
+        );
+        assert_eq!(
+            labels_of(&rows, ContributorKind::ElseIf),
+            ["elseif"],
+            "{path}"
+        );
+    }
 }
