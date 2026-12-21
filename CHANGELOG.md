@@ -35,6 +35,8 @@ and this project attempts to adhere to [Semantic Versioning](https://semver.org/
 - `bp self update` now recognizes a `bp` installed by `cargo install` or `cargo binstall` in any install root, not only `~/.cargo/bin`, and one installed by mise, instead of replacing it.
 - `bp self update` and `bp self check` now compare versions for a `bp` another tool manages even when the release has no archive for this platform.
 - `bp self update` explains how to update a `bp` in a directory it can't write to, instead of failing with a bare permission error.
+- A comment after a function's final `return` no longer adds an extra exit.
+- A Rust `///` doc comment no longer counts the line after it, such as the `fn` it documents, as a comment line.
 
 ## [0.2.1]
 

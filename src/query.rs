@@ -450,8 +450,7 @@ impl IndexBuilder {
                     if !node.is_extra() {
                         self.comment_nodes.insert(node.id());
                     }
-                    self.comment_spans
-                        .push((node.start_position().row, node.end_position().row));
+                    self.comment_spans.push(comment_row_span(node));
                 }
                 CaptureKind::InjectionContent
                 | CaptureKind::InjectionLanguage
@@ -540,6 +539,20 @@ impl IndexBuilder {
             injections: self.injections.finish(),
         }
     }
+}
+
+/// The inclusive rows a comment covers. Some grammars (e.g. Rust's `///` line comments) include
+/// the trailing newline, so the node ends at column 0 of the following row; that row holds no
+/// comment text and must not be counted.
+fn comment_row_span(node: Node<'_>) -> (usize, usize) {
+    let start = node.start_position();
+    let end = node.end_position();
+    let end_row = if end.column == 0 && end.row > start.row {
+        end.row - 1
+    } else {
+        end.row
+    };
+    (start.row, end_row)
 }
 
 pub(crate) fn count_merged_rows(spans: &mut [(usize, usize)]) -> usize {

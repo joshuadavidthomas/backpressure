@@ -1765,10 +1765,28 @@ fn multiply_children_npath(node: Node<'_>, root_fn_id: usize, index: &QueryIndex
     product
 }
 
-fn last_named_child(node: Node<'_>) -> Option<Node<'_>> {
-    let count = node.named_child_count();
-    let last_idx = u32::try_from(count.checked_sub(1)?).ok()?;
-    node.named_child(last_idx)
+/// Comments and other grammar `extra` nodes can sit anywhere in a tree, so they never decide
+/// which statement ends a body or whether a node is a single-child wrapper.
+fn is_insignificant(node: Node<'_>, index: &QueryIndex) -> bool {
+    node.is_extra() || index.is_comment(node)
+}
+
+fn last_significant_child<'tree>(node: Node<'tree>, index: &QueryIndex) -> Option<Node<'tree>> {
+    let last_idx = u32::try_from(node.named_child_count().checked_sub(1)?).ok()?;
+    let mut child = node.named_child(last_idx)?;
+    while is_insignificant(child, index) {
+        child = child.prev_named_sibling()?;
+    }
+    Some(child)
+}
+
+fn only_significant_child<'tree>(node: Node<'tree>, index: &QueryIndex) -> Option<Node<'tree>> {
+    let mut cursor = node.walk();
+    let mut children = node
+        .named_children(&mut cursor)
+        .filter(|child| !is_insignificant(*child, index));
+    let only = children.next()?;
+    children.next().is_none().then_some(only)
 }
 
 fn is_exit_statement(mut node: Node<'_>, index: &QueryIndex) -> bool {
@@ -1776,13 +1794,10 @@ fn is_exit_statement(mut node: Node<'_>, index: &QueryIndex) -> bool {
         if let Some(role) = index.role(node) {
             return role == ControlRole::Exit;
         }
-        if node.named_child_count() == 1
-            && let Some(only_child) = node.named_child(0)
-        {
-            node = only_child;
-        } else {
+        let Some(only_child) = only_significant_child(node, index) else {
             return false;
-        }
+        };
+        node = only_child;
     }
 }
 
@@ -1791,20 +1806,19 @@ fn compute_exits(fn_node: Node<'_>, explicit_exits: u64, index: &QueryIndex) -> 
         return 1;
     }
 
-    let ends_with_exit = last_named_child(fn_node).is_some_and(|mut body| {
+    let ends_with_exit = last_significant_child(fn_node, index).is_some_and(|mut body| {
         if is_exit_statement(body, index) {
             return true;
         }
         // Unwrap single-child body wrappers (e.g. Kotlin `function_body -> block`)
         // without descending into control-flow nodes.
         while index.role(body).is_none()
-            && body.named_child_count() == 1
-            && let Some(only_child) = body.named_child(0)
+            && let Some(only_child) = only_significant_child(body, index)
             && index.role(only_child).is_none()
         {
             body = only_child;
         }
-        last_named_child(body).is_some_and(|last| is_exit_statement(last, index))
+        last_significant_child(body, index).is_some_and(|last| is_exit_statement(last, index))
     });
 
     if ends_with_exit {
