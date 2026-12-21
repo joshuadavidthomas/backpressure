@@ -1,0 +1,16 @@
+[pack]
+name = "gdshader"
+version = "0.1.0"
+format = 1
+description = "Godot shader complexity metrics"
+
+[languages.gdshader]
+name = "GDShader"
+extensions = ["gdshader", "gdshaderinc"]
+aliases = []
+query = "gdshader.scm"
+symbol = "tree_sitter_gdshader"
+
+[languages.gdshader.grammar]
+repo = "https://github.com/airblast-dev/tree-sitter-gdshader"
+rev = "v0.4.0"
