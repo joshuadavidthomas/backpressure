@@ -71,6 +71,7 @@
 ; Exits
 ((application_expression
   function: (value_path
+    .
     (value_name) @_fn)) @exit
   (#match? @_fn "^(raise|raise_notrace|failwith|invalid_arg)$"))
 

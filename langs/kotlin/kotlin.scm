@@ -58,6 +58,11 @@
 ; Exits & labeled jumps
 (return_expression) @exit
 (throw_expression) @exit
+; Never-returning standard library functions, only when unqualified (`kotlin.error`).
+((call_expression
+  .
+  (identifier) @_exit_fn) @exit
+  (#match? @_exit_fn "^(error|TODO)$"))
 
 ; Labeled jumps: `break@outer` / `continue@outer`
 ((labeled_expression

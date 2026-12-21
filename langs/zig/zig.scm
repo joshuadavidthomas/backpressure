@@ -45,6 +45,19 @@
 
 ; Exits & labeled jumps
 (return_expression) @exit
+((builtin_function
+  (builtin_identifier) @_exit_fn) @exit
+  (#eq? @_exit_fn "@panic"))
+; `unreachable` is an anonymous token, so its parent is captured where that parent has no
+; other role: a statement, or the fallback of `orelse` / `catch`. An `if (c) unreachable` or
+; `=> unreachable` body shares its node with the branch and is not counted.
+(expression_statement
+  "unreachable") @exit
+(binary_expression
+  operator: "orelse"
+  "unreachable" .) @exit
+(catch_expression
+  "unreachable" .) @exit
 (break_expression
   (break_label)) @jump.labeled
 (continue_expression

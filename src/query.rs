@@ -18,6 +18,9 @@ thread_local! {
 }
 
 /// Pre-resolved capture role mapped from a compiled Tree-sitter query's capture names.
+///
+/// Which constructs each capture should match across packs (exits, fallback operators,
+/// comprehensions, bound anonymous functions) is set by the capture policy in `CONTRIBUTING.md`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureKind {
     Function,

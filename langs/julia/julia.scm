@@ -88,7 +88,7 @@
 (return_statement) @exit
 ((call_expression
   (identifier) @_fn) @exit
-  (#match? @_fn "^(throw|rethrow)$"))
+  (#match? @_fn "^(throw|rethrow|error)$"))
 
 ; Labeled jumps
 ((macrocall_expression
