@@ -497,6 +497,36 @@ fn static_injection_language(query: &Query, pattern_index: usize) -> Option<Stri
         .filter(|value| !value.is_empty())
 }
 
+fn function_scope(query: &Query, pattern_index: usize) -> FunctionScope {
+    let is_outer = query.property_settings(pattern_index).iter().any(|prop| {
+        prop.key.as_ref() == "function.scope" && prop.value.as_deref() == Some("outer")
+    });
+    if is_outer {
+        FunctionScope::OuterOnly
+    } else {
+        FunctionScope::Any
+    }
+}
+
+fn has_enclosing_function(node: Node<'_>, functions: &FxHashMap<usize, String>) -> bool {
+    if functions.is_empty() {
+        return false;
+    }
+    let mut current = node.parent();
+    while let Some(ancestor) = current {
+        if functions.contains_key(&ancestor.id()) {
+            return true;
+        }
+        current = ancestor.parent();
+    }
+    false
+}
+
+enum FunctionScope {
+    Any,
+    OuterOnly,
+}
+
 #[derive(Default)]
 struct IndexBuilder {
     functions: FxHashMap<usize, String>,
@@ -519,7 +549,7 @@ impl IndexBuilder {
         injection_support: InjectionSupport,
         source: &[u8],
     ) {
-        let mut matched_fn: Option<(usize, usize)> = None;
+        let mut matched_fn: Option<Node<'_>> = None;
         let mut matched_fn_name: Option<String> = None;
 
         for capture in captures {
@@ -528,7 +558,7 @@ impl IndexBuilder {
             };
             let node = capture.node;
             match kind {
-                CaptureKind::Function => matched_fn = Some((node.id(), node.start_byte())),
+                CaptureKind::Function => matched_fn = Some(node),
                 CaptureKind::FunctionName => {
                     // Some generated lexers (BAML's) start a name token where the keyword
                     // before it ended, so its span includes the separating whitespace.
@@ -561,7 +591,16 @@ impl IndexBuilder {
                 .record_match(captures, capture_kinds, query, pattern_index, source);
         }
 
-        if let Some((fn_id, start_byte)) = matched_fn {
+        if let Some(fn_node) = matched_fn {
+            if matches!(
+                function_scope(query, pattern_index),
+                FunctionScope::OuterOnly
+            ) && has_enclosing_function(fn_node, &self.functions)
+            {
+                return;
+            }
+            let fn_id = fn_node.id();
+            let start_byte = fn_node.start_byte();
             match self.functions.get_mut(&fn_id) {
                 Some(existing) if existing == "<anonymous>" => {
                     if let Some(name) = matched_fn_name {

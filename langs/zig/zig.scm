@@ -3,6 +3,21 @@
   name: (identifier) @function.name
   body: (_)) @function
 
+; Test blocks run as functions. A named test (`test "adds things"`) is named after its
+; string without the quotes, a doctest (`test add`) after the declaration it tests,
+; and a bare `test { ... }` or `test "" { ... }` is `<anonymous>`.
+(test_declaration
+  (block)) @function
+
+(test_declaration
+  (string
+    (string_content) @function.name)
+  (block)) @function
+
+(test_declaration
+  (identifier) @function.name
+  (block)) @function
+
 ; Conditionals
 (if_expression) @branch.if
 (if_statement) @branch.if

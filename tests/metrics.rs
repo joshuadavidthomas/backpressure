@@ -3494,3 +3494,128 @@ fn conditional_propagation_is_not_an_exit() {
         [(String::from("f"), 1, 0)]
     );
 }
+
+/// `(name, cognitive, cyclomatic, nesting, exits)` for one function.
+type FullScore = (String, u64, u64, u64, u64);
+
+/// A sample's path, language slug, source, and expected `(name, cognitive, cyclomatic,
+/// nesting, exits)` for each function.
+type ScoreCase<'a> = (
+    &'a str,
+    &'a str,
+    &'a str,
+    &'a [(&'a str, u64, u64, u64, u64)],
+);
+
+/// The [`FullScore`] of every function in `source`.
+fn full_scores(path: &str, slug: &str, source: &str) -> Vec<FullScore> {
+    analyze(path, slug, source)
+        .functions()
+        .iter()
+        .map(|func| {
+            let metrics = func.metrics();
+            (
+                func.name().to_owned(),
+                metrics.cognitive(),
+                metrics.cyclomatic(),
+                metrics.nesting(),
+                metrics.exits(),
+            )
+        })
+        .collect()
+}
+
+fn expected_scores(rows: &[(&str, u64, u64, u64, u64)]) -> Vec<FullScore> {
+    rows.iter()
+        .map(|&(name, cognitive, cyclomatic, nesting, exits)| {
+            (name.to_owned(), cognitive, cyclomatic, nesting, exits)
+        })
+        .collect()
+}
+
+#[test]
+fn zig_test_declarations_are_functions() {
+    let source = "test \"adds things\" {\n    if (add(1) != 1) return error.Bad;\n}\n\ntest {\n    for (items) |item| {\n        if (item == 0) return;\n    }\n}\n\ntest add {\n    _ = add(1);\n}\n\nfn add(a: i32) i32 {\n    return a;\n}\n";
+    assert_eq!(
+        full_scores("a.zig", "zig", source),
+        expected_scores(&[
+            ("adds things", 1, 2, 1, 2),
+            ("<anonymous>", 3, 3, 2, 2),
+            ("add", 0, 1, 0, 1),
+            ("add", 0, 1, 0, 1),
+        ]),
+    );
+}
+
+#[test]
+fn module_scope_bound_closures_are_functions_and_local_ones_stay_lambdas() {
+    // In each sample the first binding sits at module, package, or class scope, so it is a
+    // function of its own: its loop and `if` don't nest under a lambda. The last function
+    // binds a closure locally, which stays a lambda: it adds nesting to `outer`, and its
+    // `return` belongs to the lambda, not to `outer`.
+    let cases: &[ScoreCase<'_>] = &[
+        (
+            "a.go",
+            "go",
+            "package a\n\nvar Handler = func(xs []int) int {\n\tfor _, x := range xs {\n\t\tif x > 0 {\n\t\t\treturn x\n\t\t}\n\t}\n\treturn 0\n}\n\nvar (\n\tCheck func(int) bool = func(x int) bool {\n\t\treturn x > 0 && x < 9\n\t}\n)\n\nfunc outer() int {\n\tf := func(x int) int {\n\t\tif x > 0 {\n\t\t\treturn x\n\t\t}\n\t\treturn 0\n\t}\n\treturn f(1)\n}\n",
+            &[
+                ("Handler", 3, 3, 2, 2),
+                ("Check", 1, 2, 0, 1),
+                ("outer", 2, 2, 2, 1),
+            ],
+        ),
+        (
+            "a.templ",
+            "templ",
+            "package a\n\nvar Handler = func(xs []int) int {\n\tfor _, x := range xs {\n\t\tif x > 0 {\n\t\t\treturn x\n\t\t}\n\t}\n\treturn 0\n}\n\nfunc outer() int {\n\tf := func(x int) int {\n\t\tif x > 0 {\n\t\t\treturn x\n\t\t}\n\t\treturn 0\n\t}\n\treturn f(1)\n}\n",
+            &[("Handler", 3, 3, 2, 2), ("outer", 2, 2, 2, 1)],
+        ),
+        (
+            "a.kt",
+            "kotlin",
+            "val handler: (List<Int>) -> Int = { xs ->\n    for (x in xs) {\n        if (x > 0) {\n            return@handler x\n        }\n    }\n    0\n}\n\nclass C {\n    val check = fun(x: Int): Boolean {\n        return x > 0 && x < 9\n    }\n}\n\nfun outer(): Int {\n    val f = { x: Int ->\n        if (x > 0) {\n            return@f x\n        }\n        0\n    }\n    return f(1)\n}\n",
+            &[
+                ("handler", 3, 3, 2, 2),
+                ("check", 1, 2, 0, 1),
+                ("outer", 2, 2, 2, 1),
+            ],
+        ),
+        (
+            "a.swift",
+            "swift",
+            "let handler: ([Int]) -> Int = { xs in\n    for x in xs {\n        if x > 0 {\n            return x\n        }\n    }\n    return 0\n}\n\nstruct S {\n    static let check = { (x: Int) -> Bool in\n        return x > 0 && x < 9\n    }\n}\n\nfunc outer() -> Int {\n    let f = { (x: Int) -> Int in\n        if x > 0 {\n            return x\n        }\n        return 0\n    }\n    return f(1)\n}\n",
+            &[
+                ("handler", 3, 3, 2, 2),
+                ("check", 1, 2, 0, 1),
+                ("outer", 2, 2, 2, 1),
+            ],
+        ),
+        (
+            "a.py",
+            "python",
+            "handler = lambda xs: [x for x in xs if x > 0] if xs else []\n\nclass C:\n    check = lambda self, x: x > 0 and x < 9\n\ndef outer(x):\n    f = lambda y: 1 if y > 0 else 0\n    return f(x)\n",
+            &[
+                ("handler", 5, 4, 2, 1),
+                ("check", 1, 2, 0, 1),
+                ("outer", 2, 2, 2, 1),
+            ],
+        ),
+        (
+            "a.rs",
+            "rust",
+            "static HANDLER: fn(&[i32]) -> i32 = |xs| {\n    for x in xs {\n        if *x > 0 {\n            return *x;\n        }\n    }\n    0\n};\n\nimpl S {\n    const CHECK: fn(i32) -> bool = |x| x > 0 && x < 9;\n}\n\nfn outer() -> i32 {\n    const LOCAL: fn(i32) -> i32 = |x| {\n        if x > 0 {\n            return x;\n        }\n        0\n    };\n    let f = |x: i32| {\n        if x > 0 {\n            return x;\n        }\n        0\n    };\n    LOCAL(1) + f(1)\n}\n",
+            &[
+                ("HANDLER", 3, 3, 2, 2),
+                ("CHECK", 1, 2, 0, 1),
+                ("outer", 4, 3, 2, 1),
+            ],
+        ),
+    ];
+    for &(path, slug, source, expected) in cases {
+        assert_eq!(
+            full_scores(path, slug, source),
+            expected_scores(expected),
+            "{path}"
+        );
+    }
+}

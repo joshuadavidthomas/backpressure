@@ -24,6 +24,36 @@
 (lambda_literal) @lambda
 (anonymous_function) @lambda
 
+; A lambda or anonymous function bound by a top-level or class-body property is a
+; function named after the property; one bound inside a function stays a lambda of
+; that function.
+(source_file
+  (property_declaration
+    (variable_declaration
+      (identifier) @function.name)
+    [
+      (lambda_literal)
+      (anonymous_function)
+    ] @function))
+
+(class_body
+  (property_declaration
+    (variable_declaration
+      (identifier) @function.name)
+    [
+      (lambda_literal)
+      (anonymous_function)
+    ] @function))
+
+(enum_class_body
+  (property_declaration
+    (variable_declaration
+      (identifier) @function.name)
+    [
+      (lambda_literal)
+      (anonymous_function)
+    ] @function))
+
 ; Conditionals
 (if_expression) @branch.if
 (if_expression

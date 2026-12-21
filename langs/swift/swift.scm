@@ -55,6 +55,36 @@
 
 (lambda_literal) @lambda
 
+; A closure bound by a top-level or type-body stored property is a function named
+; after the property; one bound inside a function stays a lambda of that function.
+; Anchors pair each name with its own value in `let a = { ... }, b = { ... }`.
+(source_file
+  (property_declaration
+    name: (pattern
+      bound_identifier: (simple_identifier) @function.name)
+    .
+    (type_annotation)?
+    .
+    value: (lambda_literal) @function))
+
+(class_body
+  (property_declaration
+    name: (pattern
+      bound_identifier: (simple_identifier) @function.name)
+    .
+    (type_annotation)?
+    .
+    value: (lambda_literal) @function))
+
+(enum_class_body
+  (property_declaration
+    name: (pattern
+      bound_identifier: (simple_identifier) @function.name)
+    .
+    (type_annotation)?
+    .
+    value: (lambda_literal) @function))
+
 ; Conditionals
 (if_statement) @branch.if
 (if_statement
