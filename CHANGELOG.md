@@ -20,42 +20,27 @@ and this project attempts to adhere to [Semantic Versioning](https://semver.org/
 
 ### Added
 
-- Added language packs for Godot (`gdscript` and `gdshader`).
-- Added a language pack for PowerShell.
-- Added language pack for R (`r`).
-- Packagers can build `bp` with `BP_SELF_UPDATE_DISABLED_MESSAGE` set to their update instructions. `bp self update` then shows them, with a reminder to run `bp lang update`, instead of replacing itself.
+- Added language packs for Godot (`gdscript`, `gdshader`), PowerShell, and R.
+- Added the `@block` capture (pack format `3`) for nesting blocks that do not trap `return`.
+- Added `BP_SELF_UPDATE_DISABLED_MESSAGE` so packagers can show custom update instructions in `bp self update`.
 
 ### Changed
 
-- `bp self update` leaves alone a `bp` that cargo, mise, or a package manager manages, and prints the command that updates it with that tool, followed by `bp lang update`. For cargo and mise it still checks GitHub first, and exits 0 when that `bp` is already the latest release.
-- `bp self check` suggests the command that updates a `bp` cargo, mise, or a package manager manages, instead of `bp self update`.
-- Exits now follow one rule across packs: exit keywords and statements count, and so do never-returning built-ins called unqualified, while library-qualified calls and conditional propagation don't. Newly counted: Rust `panic!`, `unreachable!`, `todo!`, and `unimplemented!`; Go `panic(...)`; Zig `@panic(...)` and `unreachable` (as a statement or the fallback of `orelse` / `catch`); Ruby `raise` and `fail` without a receiver; Julia `error(...)`; Elixir `exit(...)`; PHP `die(...)`; Swift `fatalError(...)` and `preconditionFailure(...)`; and Kotlin `error(...)` and `TODO(...)`. Odin `or_return` and OCaml module-qualified calls such as `Stdlib.raise` no longer count. Exits never change cognitive complexity.
-- Odin `or_else` is a value fallback like `??` and `orelse`, so it no longer adds cognitive or cyclomatic complexity or breaks a run of `&&` / `||`. Zig `catch` still counts as a catch branch, even with a plain value.
-- Haskell list comprehensions now count each generator (`x <- xs`) as a loop and each filter as an `if`, including parallel comprehensions. `let`, `then`, and `then group` qualifiers don't count.
-- Zig `test` blocks are now reported as functions, named after the test's string (`test "adds things"` is `adds things`) or the declaration a doctest names, and `<anonymous>` for a bare `test { ... }`.
-- An anonymous function bound at module, package, or class scope is now reported as a function named after its binding instead of going uncounted: Go package-level `var`s (and templ's), Kotlin top-level and class-body properties, Swift top-level and type-body stored properties, Python module- and class-level assignments, and Rust `static` and `const` items at module, `impl`, or `trait` scope. A spec or assignment that binds several names (`var a, b = ...`, `a, b = ...`) reports its functions as `<anonymous>`. Closures bound inside a function still count toward that function.
+- `bp self check` and `bp self update` now leave `cargo`, `mise`, and package-manager installs alone and print that tool's update command followed by `bp lang update`.
+- Standardized `@exit` across packs on exit keywords, statements, and unqualified never-returning built-ins (dropping Odin `or_return` and qualified OCaml calls).
+- Removed Odin `or_else` from logical-OR scoring to match other value fallbacks (`??`, `orelse`).
+- Added Haskell list comprehensions, Zig `test` blocks, and module/package/class-scope bound closures (Go, Templ, Kotlin, Swift, Python, Rust) to reported metrics.
 
 ### Fixed
 
-- `bp self update` now recognizes a `bp` installed by `cargo install` or `cargo binstall` in any install root, not only `~/.cargo/bin`, and one installed by mise, instead of replacing it.
-- `bp self update` and `bp self check` now compare versions for a `bp` another tool manages even when the release has no archive for this platform.
-- `bp self update` explains how to update a `bp` in a directory it can't write to, instead of failing with a bare permission error.
-- A comment after a function's final `return` no longer adds an extra exit.
-- A Rust `///` doc comment no longer counts the line after it, such as the `fn` it documents, as a comment line.
-- A guarded wildcard arm (`_ if cond`, `_ when cond`, or `_ | cond`) in Rust, Scala, OCaml, C#, Razor, Dart, Haskell, or BAML now counts as a match arm instead of the default arm.
-- A Ruby `return` inside a block passed to a method (`items.each { |x| return x }`, `do ... end`, `proc { }`) now counts toward the enclosing method's exits and shows in `bp explain`, since it returns from the method. A `return` in `lambda { }` or `-> { }` still stays with the lambda. Query packs can mark such blocks with the new `@block` capture (pack format `3`).
-- Declarations without a body are no longer counted as functions: Java interface, abstract, and native methods, Go and Templ bodyless functions, Zig `extern fn`, Swift protocol `init` requirements, and C++/CUDA/HLSL/Slang `= default` and `= delete` definitions.
-- Executable definitions that were missed now count as functions: Java record compact constructors, Swift `deinit`, C and Objective-C functions returning multi-level or function pointers, C++/CUDA/HLSL/Slang destructors, operators, conversion operators, and functions returning references or multi-level pointers, C# and Razor operators and conversion operators, and Julia short-form definitions with `where` or a return type.
-- Ruby `case` now treats its `else` as the default arm, `case ... in` pattern matching counts as a switch with one arm per `in` clause, and `-> { }` and `-> do ... end` lambdas nest once instead of twice.
-- OCaml `try ... with` and Zig `catch` now nest only their handlers under the catch, so branches in the protected expression or fallible operand no longer gain catch nesting, and each OCaml `with` case counts as its own catch. OCaml `let f = fun x -> ...` now scores like `let f x = ...` instead of nesting a lambda inside the function.
-- JavaScript and TypeScript `function*` expressions assigned to a variable or class field now count as named functions, and inline ones count as lambdas, so their branches and exits no longer add to the enclosing function. A Lua or Luau function assigned after the first value, as in `local a, b = 1, function() end`, now counts as a lambda instead of being named after the first variable.
-- Property accessors with a body now count as functions named after their property: C# and Razor `get`, `set`, and `init` accessors with a block or `=>` body, expression-bodied properties, and indexers (named `this`); Kotlin `get()` and `set()` with a body; and Swift computed properties (explicit `get`/`set` or an implicit getter), `willSet`/`didSet` observers, and subscripts (named `subscript`). Auto-properties, stored properties, and abstract, interface, and protocol accessors without a body still don't count.
-- Missing decisions now count: a Java braceless `else`, Zig `else` and `else if` in `if` expressions, Rust `let ... else` and `let` chains, C++/CUDA `and` and `or`, WGSL `break if`, and Haskell function and binding guards (`otherwise` stays the default). Targeted jumps now count in Kotlin (`break@outer`), Swift (`break outer`), Zig (`continue :outer`), Julia (`@goto`), and Bash (`break 2`), and PHP `break 1` / `continue 1` no longer count as one.
-- Elixir `with` now scores like an `if`: its success body counts toward NPath (alongside one fall-through path, or each `else` clause), and each further `<-` clause counts as a decision. Keyword-form `with ..., do: ...` now counts at all, and keyword-form `if`/`unless` (`if x, do: 1, else: 2`) now counts its `else:` branch.
-- A braceless `else` or Zig `catch` handler that is itself a construct now counts as both, as in `else return x` (R, Java, Zig), `else for ...`, and Zig `catch return`, `catch if ...`, or `catch switch ...`: the `else` or `catch` scores and so does the `return`, loop, or branch it holds.
-- `bp explain` labels now name the source keyword instead of a generic stand-in: exits show `exit`, `discard`, `rethrow`, `stop`, `panic`, and the like instead of `return` (an unrecognized exit shows `exit`), Python and Starlark conditional expressions show `if` instead of `?:`, Luau `and` / `or` no longer show as `&&` / `||`, Lua, Luau, and Swift `repeat` loops show `repeat`, Lua, Luau, Julia, and PHP `elseif` shows `elseif`, and Elixir `with` shows `with`.
-- Starlark now recognizes `.bazel` files (such as `BUILD.bazel`). HTML and Astro `<script>` tags with unquoted attributes (`type=application/json`, `lang=ts`) are now handled like quoted ones, so data scripts are skipped instead of parsed as code (in Astro they were parsed as TypeScript), and HTML `lang=ts` scripts parse as TypeScript. Astro now treats `text/ecmascript` and `application/ecmascript` scripts as code, matching HTML.
-- BAML function names no longer start with a space, and function names from any pack are trimmed of surrounding whitespace.
+- `bp self update` and `bp self check` now detect `cargo` (any root) and `mise` installs, handle missing platform archives, and explain read-only directories.
+- Trailing comments no longer add an extra exit, and Rust `///` doc comments no longer count the following line.
+- Fixed guarded wildcard arms being treated as default across 8 packs, and allowed braceless `else` / Zig `catch` wrappers to score both roles.
+- Fixed bodyless declarations counted as functions and missed executable definitions (constructors, `deinit`, operators, pointer/ref returns, JS/TS `function*`, and Julia `where` forms), plus body-bearing property accessors in C#, Razor, Kotlin, and Swift.
+- Fixed language scoring bugs in Ruby (`case`/`in`, arrow lambdas, nonlocal block returns), OCaml/Zig (`try`/`catch` scoping, named lambdas), Lua/Luau (multi-assignment names), Elixir (`with` NPath, keyword `else`), and missing conditionals/targeted jumps across 12 packs.
+- `bp explain` now preserves source keywords for exits, Python/Starlark `if`, Luau `and`/`or`, `repeat`, `elseif`, and Elixir `with`.
+- Starlark now recognizes `.bazel` files; HTML/Astro handle unquoted `<script>` attributes (`type=application/json`, `lang=ts`) consistently.
+- Trimmed whitespace from captured function names (fixing BAML leading spaces).
 
 ## [0.2.1]
 
