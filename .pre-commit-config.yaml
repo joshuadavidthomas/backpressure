@@ -14,7 +14,7 @@ repos:
       - id: trailing-whitespace
         exclude: ^(tests/snapshots|benches/fixtures/tree)/
   - repo: https://github.com/joshuadavidthomas/ast-grep-rules
-    rev: v0.13.0
+    rev: v0.14.0
     hooks:
       - id: rust
       - id: clippy
@@ -25,7 +25,7 @@ repos:
     hooks:
       - id: zizmor
   - repo: https://github.com/jdx/jactionlint
-    rev: v2.7.1
+    rev: v2.7.2
     hooks:
       - id: jactionlint-shellcheck
   - repo: local
