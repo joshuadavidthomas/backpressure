@@ -21,4 +21,6 @@ runs:
 
     - name: Install devenv
       shell: bash
-      run: nix profile add nixpkgs#devenv
+      # Pin to a release commit of cachix/devenv (cached on devenv.cachix.org) rather than
+      # floating nixpkgs#devenv, which can fail to build from source on nixpkgs-unstable.
+      run: nix profile add github:cachix/devenv/7eea846eea54dd2e2c5dcc03739ee8c1dc90283e # v2.5.0
