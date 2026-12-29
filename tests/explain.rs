@@ -55,6 +55,9 @@ fn contributor_rows(func: &FunctionExplanation) -> Vec<(usize, ContributorKind, 
 static RUBY_PACK: LazyLock<Result<LanguageRegistry, Error>> =
     LazyLock::new(|| support::pack_registry(&["ruby"]));
 
+static BLOOD_PACK: LazyLock<Result<LanguageRegistry, Error>> =
+    LazyLock::new(|| support::pack_registry(&["blood"]));
+
 #[expect(clippy::expect_used, reason = "Integration test helper")]
 fn explain_braceless(path: &str, slug: &str, source: &str) -> FileExplanation {
     let registry = BRACELESS_PACKS
@@ -1284,4 +1287,117 @@ fn lua_repeat_and_elseif_keep_source_keywords() {
             "{path}"
         );
     }
+}
+
+#[test]
+fn blood_explain_attributes_nested_catch_closure_return_and_logical_filter() {
+    let source = r"
+fn demo(xs: Vec<u64>, a: bool, b: bool) -> Vec<u64> fails { ErrB } {
+    let _ = try {
+        risky()?
+    } catch {
+        ErrA {} => {
+            if a { fail ErrB {} }
+            0
+        }
+        _ => ?,
+    }
+    let _ = { x =>
+        if x > 0 { return x }
+        0
+    }
+    [x for x in xs if a && b]
+}
+
+fn multiline_comp(xs: Vec<u64>, guard: bool, b: bool) = [
+    x: x
+    for x in xs
+    if
+        guard
+        && b
+]
+
+fn multiline_nested_if(xs: Vec<u64>, a: bool, b: bool, c: bool) = [
+    x
+    for x in xs
+    if
+        if a { b } else { c }
+]
+";
+    let reg = BLOOD_PACK
+        .as_ref()
+        .expect("blood pack should install and load");
+    let spec = reg
+        .get(&LanguageSlug::new("blood"))
+        .expect("blood pack should exist");
+    let file = explain_source(Utf8Path::new("demo.blood"), spec, source)
+        .expect("blood sample should parse");
+    assert_eq!(file.functions().len(), 3);
+
+    let demo = &file.functions()[0];
+    assert_eq!(demo.metrics().metrics().exits(), 2);
+    assert_eq!(
+        contributor_rows(demo),
+        [
+            (6, ContributorKind::Catch, "catch", 1, 1),
+            (7, ContributorKind::Branch, "if", 2, 1),
+            (7, ContributorKind::Exit, "fail", 0, 0),
+            (12, ContributorKind::Lambda, "closure", 0, 0),
+            (13, ContributorKind::Branch, "if", 2, 1),
+            (16, ContributorKind::Loop, "for", 1, 1),
+            (16, ContributorKind::Branch, "if", 2, 1),
+            (16, ContributorKind::LogicalSwitch, "&&", 1, 1),
+        ],
+    );
+
+    let multiline = &file.functions()[1];
+    assert_eq!(
+        contributor_rows(multiline),
+        [
+            (21, ContributorKind::Loop, "for", 1, 1),
+            (22, ContributorKind::Branch, "if", 2, 1),
+            (24, ContributorKind::LogicalSwitch, "&&", 1, 1),
+        ],
+    );
+
+    let nested_if = &file.functions()[2];
+    assert_eq!(
+        contributor_rows(nested_if),
+        [
+            (29, ContributorKind::Loop, "for", 1, 1),
+            (30, ContributorKind::Branch, "if", 2, 1),
+            (31, ContributorKind::Branch, "if", 3, 1),
+            (31, ContributorKind::Else, "else", 1, 0),
+        ],
+    );
+}
+
+#[test]
+fn rust_let_chain_wrapping_if_keeps_logical_label_and_sequence() {
+    let source = r"
+fn chain_if(a: Option<bool>, b: bool, c: bool) {
+    if let Some(x) = a
+        && b
+        && if c { x } else { !x }
+    {
+        work();
+    }
+}
+";
+    let spec = registry()
+        .get(&LanguageSlug::new("rust"))
+        .expect("rust pack should exist");
+    let file =
+        explain_source(Utf8Path::new("chain.rs"), spec, source).expect("rust sample should parse");
+    assert_eq!(file.functions().len(), 1);
+    assert_eq!(
+        contributor_rows(&file.functions()[0]),
+        [
+            (3, ContributorKind::Branch, "if", 1, 1),
+            (4, ContributorKind::LogicalSwitch, "&&", 1, 1),
+            (5, ContributorKind::LogicalContinuation, "&&", 0, 1),
+            (5, ContributorKind::Branch, "if", 2, 1),
+            (5, ContributorKind::Else, "else", 1, 0),
+        ],
+    );
 }

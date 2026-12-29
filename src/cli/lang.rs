@@ -93,6 +93,7 @@ Query captures:
   @logical.and, @logical.or   Boolean operators.
   @exit                       return, throw, and other early exits.
   @jump.labeled               break or continue to a label.
+  @role.marker                Keyword or operator token that locates the role matched in the same pattern for `explain` and duplication (pair with `#set! role.wrap \"true\"` when a role wraps another construct on the same node).
   @comment                    Comments.
   @injection.content          Node range to re-parse with an embedded language (set via @injection.language or `#set! injection.language \"...\"`).
   @injection.language         Node whose text names the embedded language (resolved by slug or alias).

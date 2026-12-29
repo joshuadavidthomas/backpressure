@@ -28,6 +28,7 @@ use crate::pack::Catalog;
 use crate::query::ControlRole;
 use crate::query::LogicalOp;
 use crate::query::QueryIndex;
+use crate::query::RoleMarker;
 
 const MAX_SNIPPET_CHARS: usize = 100;
 
@@ -748,16 +749,26 @@ impl FlowSink for ContributorRecorder<'_> {
 
 fn build_contributor(env: &ExplainEnv<'_>, node: Node<'_>, score: FlowScore) -> Contributor {
     let role = score.role();
-    let line = contributor_line(role, node);
+    let marker = score.marker();
+    let line = marker.map_or_else(|| contributor_line(role, node), RoleMarker::line);
+    let label = marker
+        .and_then(|marker| marker_text(marker, env.source))
+        .map_or_else(|| contributor_label(role, node, env.source), str::to_owned);
     Contributor {
         line,
         kind: ContributorKind::of(score),
-        label: contributor_label(role, node, env.source),
+        label,
         depth: score.depth(),
         cognitive: score.cognitive(),
         cyclomatic: score.cyclomatic(),
         snippet: snippet_for_line(env.source_lines, line),
     }
+}
+
+fn marker_text(marker: RoleMarker, source: &[u8]) -> Option<&str> {
+    let slice = source.get(marker.start_byte()..marker.end_byte())?;
+    let text = std::str::from_utf8(slice).ok()?.trim();
+    (!text.is_empty()).then_some(text)
 }
 
 fn explain_function(fn_node: Node<'_>, name: &str, env: &ExplainEnv<'_>) -> FunctionExplanation {

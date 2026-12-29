@@ -47,10 +47,11 @@
 ; A `let` chain is one flat node: the chain scores the first `&&`, and each
 ; operand after a later `&&` scores another, continuing the same sequence.
 (let_chain) @logical.and
-(let_chain
+((let_chain
   "&&"
-  "&&" .
+  "&&" @role.marker .
   (_) @logical.and)
+  (#set! role.wrap "true"))
 
 ; Exits and labeled jumps
 (return_expression) @exit

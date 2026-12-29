@@ -26,6 +26,7 @@ pub enum CaptureKind {
     Function,
     FunctionName,
     Role(ControlRole),
+    RoleMarker,
     Comment,
     InjectionContent,
     InjectionLanguage,
@@ -73,6 +74,7 @@ impl CaptureKind {
             "logical.or" => Self::Role(ControlRole::Logical(LogicalOp::Or)),
             "exit" => Self::Role(ControlRole::Exit),
             "jump.labeled" => Self::Role(ControlRole::LabeledJump),
+            "role.marker" => Self::RoleMarker,
             "comment" => Self::Comment,
             "injection.content" => Self::InjectionContent,
             "injection.language" => Self::InjectionLanguage,
@@ -160,10 +162,68 @@ const fn replaces_else(role: ControlRole) -> bool {
     matches!(role, ControlRole::ElseIf | ControlRole::SwitchDefaultArm)
 }
 
-/// The roles captured on one CST node: an optional `else`/`catch` wrapper (see
-/// [`ControlRole::wraps`]) and at most one core construct. Core roles stay mutually exclusive:
-/// `@branch.arm.default` beats `@branch.arm`, `@branch.elif` beats `@branch.if`, both beat
-/// `@branch.else`, and any other construct beats `@block`.
+/// Whether a query pattern opts into wrapping another construct on the same CST node via
+/// `(#set! role.wrap "true")`, as in Blood's comprehension filter or Rust's `let_chain` operands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RoleWrap {
+    Normal,
+    Wrap,
+}
+
+/// Which role slot on a CST node a role or `@role.marker` belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RoleLayer {
+    /// Outermost role on the node (its wrapper when it has one, otherwise its core construct).
+    Outer,
+    /// Unwrapped core construct sitting inside a wrapper on the same CST node.
+    Core,
+}
+
+/// Internal storage slot inside [`NodeRoles`], used to key optional `@role.marker` overrides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum RoleSlot {
+    Wrapper,
+    Core,
+}
+
+/// Source position of an explicit `@role.marker` token attached to a control-flow role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RoleMarker {
+    line: usize,
+    start_byte: usize,
+    end_byte: usize,
+}
+
+impl RoleMarker {
+    fn from_node(node: Node<'_>) -> Self {
+        Self {
+            line: node.start_position().row + 1,
+            start_byte: node.start_byte(),
+            end_byte: node.end_byte(),
+        }
+    }
+
+    #[must_use]
+    pub const fn line(self) -> usize {
+        self.line
+    }
+
+    #[must_use]
+    pub const fn start_byte(self) -> usize {
+        self.start_byte
+    }
+
+    #[must_use]
+    pub const fn end_byte(self) -> usize {
+        self.end_byte
+    }
+}
+
+/// The roles captured on one CST node: an optional wrapper (implicit `else`/`catch` via
+/// [`ControlRole::wraps`], or any role matched with `(#set! role.wrap "true")`) and at most one
+/// core construct. Core roles stay mutually exclusive: `@branch.arm.default` beats `@branch.arm`,
+/// `@branch.elif` beats `@branch.if`, both beat `@branch.else`, and any other construct beats
+/// `@block`.
 #[derive(Debug, Clone, Copy, Default)]
 struct NodeRoles {
     wrapper: Option<ControlRole>,
@@ -171,24 +231,27 @@ struct NodeRoles {
 }
 
 impl NodeRoles {
-    fn record(&mut self, role: ControlRole) {
-        if role.wraps() {
+    fn record(&mut self, role: ControlRole, wrap: RoleWrap) -> Option<RoleSlot> {
+        if role.wraps() || wrap == RoleWrap::Wrap {
             let replaced = role == ControlRole::Else && self.core.is_some_and(replaces_else);
-            if !replaced {
-                self.wrapper.get_or_insert(role);
+            if !replaced && self.wrapper.is_none() {
+                self.wrapper = Some(role);
+                return Some(RoleSlot::Wrapper);
             }
-            return;
+            return None;
         }
         if replaces_else(role) && self.wrapper == Some(ControlRole::Else) {
             self.wrapper = None;
         }
         // `@block` is the weakest core role: any other construct on the same node wins.
         if role == ControlRole::Block && self.core.is_some() {
-            return;
+            return None;
         }
         if self.core.is_none() || self.core == Some(ControlRole::Block) || role.overrides() {
             self.core = Some(role);
+            return Some(RoleSlot::Core);
         }
+        None
     }
 
     const fn primary(self) -> Option<ControlRole> {
@@ -229,6 +292,7 @@ impl InjectionRange {
 pub struct QueryIndex {
     functions: FxHashMap<usize, String>,
     roles: FxHashMap<usize, NodeRoles>,
+    role_markers: FxHashMap<(usize, RoleSlot), RoleMarker>,
     comment_nodes: FxHashSet<usize>,
     decl_offsets: Vec<usize>,
     flow_offsets: Vec<usize>,
@@ -281,13 +345,22 @@ impl QueryIndex {
             let mut matches = cursor.matches(query, tree.root_node(), source);
             while let Some(query_match) = matches.next() {
                 let captures = query_match.captures();
+                let marker_offset = captures.iter().find_map(|capture| {
+                    matches!(
+                        capture_kinds.get(capture.index as usize),
+                        Some(CaptureKind::RoleMarker)
+                    )
+                    .then(|| capture.node.start_byte())
+                });
                 for capture in captures {
                     match capture_kinds.get(capture.index as usize) {
                         Some(CaptureKind::Comment) if !capture.node.is_extra() => {
                             comment_nodes.insert(capture.node.id());
                         }
                         Some(CaptureKind::Role(role)) if role.branches() => {
-                            branch_offsets.push(branch_marker_offset(capture.node));
+                            branch_offsets.push(
+                                marker_offset.unwrap_or_else(|| branch_marker_offset(capture.node)),
+                            );
                         }
                         _ => {}
                     }
@@ -307,6 +380,7 @@ impl QueryIndex {
         Self {
             functions: FxHashMap::default(),
             roles: FxHashMap::default(),
+            role_markers: FxHashMap::default(),
             comment_nodes,
             decl_offsets: Vec::new(),
             flow_offsets: Vec::new(),
@@ -351,6 +425,20 @@ impl QueryIndex {
             .get(&node.id())
             .filter(|roles| roles.wrapper == Some(wrapper))
             .and_then(|roles| roles.core)
+    }
+
+    /// Explicit `@role.marker` attached to `node` at `layer`, when the query named one.
+    #[must_use]
+    pub fn role_marker(&self, node: Node<'_>, layer: RoleLayer) -> Option<RoleMarker> {
+        if self.role_markers.is_empty() {
+            return None;
+        }
+        let roles = self.roles.get(&node.id())?;
+        let slot = match layer {
+            RoleLayer::Outer if roles.wrapper.is_some() => RoleSlot::Wrapper,
+            RoleLayer::Outer | RoleLayer::Core => RoleSlot::Core,
+        };
+        self.role_markers.get(&(node.id(), slot)).copied()
     }
 
     #[must_use]
@@ -508,6 +596,18 @@ fn function_scope(query: &Query, pattern_index: usize) -> FunctionScope {
     }
 }
 
+fn role_wrap(query: &Query, pattern_index: usize) -> RoleWrap {
+    let is_wrap = query
+        .property_settings(pattern_index)
+        .iter()
+        .any(|prop| prop.key.as_ref() == "role.wrap" && prop.value.as_deref() == Some("true"));
+    if is_wrap {
+        RoleWrap::Wrap
+    } else {
+        RoleWrap::Normal
+    }
+}
+
 fn has_enclosing_function(node: Node<'_>, functions: &FxHashMap<usize, String>) -> bool {
     if functions.is_empty() {
         return false;
@@ -531,6 +631,7 @@ enum FunctionScope {
 struct IndexBuilder {
     functions: FxHashMap<usize, String>,
     roles: FxHashMap<usize, NodeRoles>,
+    role_markers: FxHashMap<(usize, RoleSlot), RoleMarker>,
     comment_nodes: FxHashSet<usize>,
     decl_offsets: Vec<usize>,
     flow_offsets: Vec<usize>,
@@ -551,6 +652,14 @@ impl IndexBuilder {
     ) {
         let mut matched_fn: Option<Node<'_>> = None;
         let mut matched_fn_name: Option<String> = None;
+        let marker = captures.iter().find_map(|capture| {
+            matches!(
+                capture_kinds.get(capture.index as usize),
+                Some(CaptureKind::RoleMarker)
+            )
+            .then(|| RoleMarker::from_node(capture.node))
+        });
+        let wrap = role_wrap(query, pattern_index);
 
         for capture in captures {
             let Some(&kind) = capture_kinds.get(capture.index as usize) else {
@@ -562,8 +671,12 @@ impl IndexBuilder {
                 CaptureKind::FunctionName => {
                     // Some generated lexers (BAML's) start a name token where the keyword
                     // before it ended, so its span includes the separating whitespace.
+                    // Ignore whitespace-only captures so `<anonymous>` fallback applies.
                     if let Ok(text) = node.utf8_text(source) {
-                        matched_fn_name = Some(text.trim().to_owned());
+                        let trimmed = text.trim();
+                        if !trimmed.is_empty() {
+                            matched_fn_name = Some(trimmed.to_owned());
+                        }
                     }
                 }
                 CaptureKind::Comment => {
@@ -574,14 +687,18 @@ impl IndexBuilder {
                     }
                     self.comment_spans.push(comment_row_span(node));
                 }
-                CaptureKind::InjectionContent
+                CaptureKind::RoleMarker
+                | CaptureKind::InjectionContent
                 | CaptureKind::InjectionLanguage
                 | CaptureKind::Ignored => {}
                 CaptureKind::Role(role) => {
                     if role.branches() {
-                        self.branch_offsets.push(branch_marker_offset(node));
+                        self.branch_offsets.push(
+                            marker
+                                .map_or_else(|| branch_marker_offset(node), RoleMarker::start_byte),
+                        );
                     }
-                    self.record_role(node.id(), node.start_byte(), role);
+                    self.record_role(node.id(), node.start_byte(), role, wrap, marker);
                 }
             }
         }
@@ -618,14 +735,32 @@ impl IndexBuilder {
         }
     }
 
-    fn record_role(&mut self, id: usize, start_byte: usize, role: ControlRole) {
-        self.roles
+    fn record_role(
+        &mut self,
+        id: usize,
+        start_byte: usize,
+        role: ControlRole,
+        wrap: RoleWrap,
+        marker: Option<RoleMarker>,
+    ) {
+        let slot = self
+            .roles
             .entry(id)
             .or_insert_with(|| {
                 self.flow_offsets.push(start_byte);
                 NodeRoles::default()
             })
-            .record(role);
+            .record(role, wrap);
+        if let Some(slot) = slot {
+            match marker {
+                Some(marker) => {
+                    self.role_markers.insert((id, slot), marker);
+                }
+                None => {
+                    self.role_markers.remove(&(id, slot));
+                }
+            }
+        }
     }
 
     fn finish(mut self) -> QueryIndex {
@@ -635,6 +770,7 @@ impl IndexBuilder {
                 && matches!(roles.core, Some(ControlRole::Lambda | ControlRole::Block))
             {
                 roles.core = None;
+                self.role_markers.remove(&(*fn_id, RoleSlot::Core));
                 if roles.wrapper.is_none() {
                     self.roles.remove(fn_id);
                 }
@@ -651,6 +787,7 @@ impl IndexBuilder {
         QueryIndex {
             functions: self.functions,
             roles: self.roles,
+            role_markers: self.role_markers,
             comment_nodes: self.comment_nodes,
             decl_offsets: self.decl_offsets,
             flow_offsets: self.flow_offsets,
@@ -700,11 +837,22 @@ pub(crate) fn count_merged_rows(spans: &mut [(usize, usize)]) -> usize {
 mod tests {
     use super::ControlRole;
     use super::NodeRoles;
+    use super::RoleWrap;
 
     fn recorded(roles: &[ControlRole]) -> (Option<ControlRole>, Option<ControlRole>) {
         let mut node = NodeRoles::default();
         for &role in roles {
-            node.record(role);
+            node.record(role, RoleWrap::Normal);
+        }
+        (node.wrapper, node.core)
+    }
+
+    fn recorded_with_wrap(
+        roles: &[(ControlRole, RoleWrap)],
+    ) -> (Option<ControlRole>, Option<ControlRole>) {
+        let mut node = NodeRoles::default();
+        for &(role, wrap) in roles {
+            node.record(role, wrap);
         }
         (node.wrapper, node.core)
     }
@@ -763,5 +911,50 @@ mod tests {
         assert_eq!(recorded(&[Else, Loop]), (Some(Else), Some(Loop)));
         assert_eq!(recorded(&[If, Catch]), (Some(Catch), Some(If)));
         assert_eq!(recorded(&[Catch]), (Some(Catch), None));
+    }
+
+    #[test]
+    fn explicit_role_wrap_composes_in_either_order_while_plain_if_deduplicates() {
+        use ControlRole::If;
+        use ControlRole::Logical;
+        use RoleWrap::Normal;
+        use RoleWrap::Wrap;
+
+        use super::LogicalOp;
+
+        // Blood comprehension filter: `If` wraps `Logical(And)` or an inner `If`.
+        for roles in [
+            [(If, Wrap), (Logical(LogicalOp::And), Normal)],
+            [(Logical(LogicalOp::And), Normal), (If, Wrap)],
+        ] {
+            assert_eq!(
+                recorded_with_wrap(&roles),
+                (Some(If), Some(Logical(LogicalOp::And))),
+                "{roles:?}"
+            );
+        }
+        assert_eq!(
+            recorded_with_wrap(&[(If, Wrap), (If, Normal)]),
+            (Some(If), Some(If))
+        );
+        assert_eq!(
+            recorded_with_wrap(&[(If, Normal), (If, Wrap)]),
+            (Some(If), Some(If))
+        );
+
+        // Rust `let_chain`: `Logical(And)` wraps an inner `If`.
+        for roles in [
+            [(Logical(LogicalOp::And), Wrap), (If, Normal)],
+            [(If, Normal), (Logical(LogicalOp::And), Wrap)],
+        ] {
+            assert_eq!(
+                recorded_with_wrap(&roles),
+                (Some(Logical(LogicalOp::And)), Some(If)),
+                "{roles:?}"
+            );
+        }
+
+        // Ordinary overlapping `@branch.if` patterns still deduplicate.
+        assert_eq!(recorded(&[If, If]), (None, Some(If)));
     }
 }
