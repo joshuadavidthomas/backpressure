@@ -30,6 +30,8 @@ use crate::lang::LanguageSpec;
 use crate::query::ControlRole;
 use crate::query::LogicalOp;
 use crate::query::QueryIndex;
+use crate::query::RoleLayer;
+use crate::query::RoleMarker;
 use crate::query::count_merged_rows;
 
 /// Maximum nesting depth when re-parsing `@injection.content` regions into embedded languages.
@@ -1174,6 +1176,7 @@ impl FlowCounts {
 #[derive(Clone, Copy)]
 pub(crate) struct FlowScore {
     role: ControlRole,
+    marker: Option<RoleMarker>,
     depth: u64,
     cognitive: u64,
     cyclomatic: u64,
@@ -1184,6 +1187,7 @@ impl FlowScore {
     pub(crate) const fn unscored(role: ControlRole, depth: u64) -> Self {
         Self {
             role,
+            marker: None,
             depth,
             cognitive: 0,
             cyclomatic: 0,
@@ -1192,6 +1196,10 @@ impl FlowScore {
 
     pub(crate) const fn role(self) -> ControlRole {
         self.role
+    }
+
+    pub(crate) const fn marker(self) -> Option<RoleMarker> {
+        self.marker
     }
 
     /// Control-flow depth the construct sits at, as `bp explain` displays it.
@@ -1343,20 +1351,20 @@ impl<S: FlowSink> FlowWalker<'_, S> {
             self.walk_children(node, state.standalone());
             return;
         };
-        self.walk_role(node, role, state);
+        self.walk_role(node, role, state, RoleLayer::Outer);
     }
 
-    fn walk_role(&mut self, node: Node<'_>, role: ControlRole, state: FlowState) {
+    fn walk_role(&mut self, node: Node<'_>, role: ControlRole, state: FlowState, layer: RoleLayer) {
         match role {
-            ControlRole::If => self.branch(node, role, 1 + state.nesting, state),
-            ControlRole::ElseIf => self.branch(node, role, 1, state),
-            ControlRole::Else => self.walk_else(node, state),
-            ControlRole::Switch => self.nested_construct(node, role, 0, state),
+            ControlRole::If => self.branch(node, role, 1 + state.nesting, state, layer),
+            ControlRole::ElseIf => self.branch(node, role, 1, state, layer),
+            ControlRole::Else => self.walk_else(node, state, layer),
+            ControlRole::Switch => self.nested_construct(node, role, 0, state, layer),
             ControlRole::Loop | ControlRole::Catch | ControlRole::Ternary => {
-                self.nested_construct(node, role, 1, state);
+                self.nested_construct(node, role, 1, state, layer);
             }
             ControlRole::SwitchArm => {
-                self.score(node, role, state.depth, 0, 1);
+                self.score(node, role, state.depth, 0, 1, layer);
                 self.walk_children(node, state.standalone());
             }
             ControlRole::SwitchDefaultArm => self.walk_children(node, state.standalone()),
@@ -1374,19 +1382,24 @@ impl<S: FlowSink> FlowWalker<'_, S> {
             }
             ControlRole::Logical(op) => {
                 let cognitive = u64::from(state.parent_logical != Some(op));
-                self.score(node, role, state.depth, cognitive, 1);
-                self.walk_children(node, state.logical(op));
+                self.score(node, role, state.depth, cognitive, 1, layer);
+                let next = state.logical(op);
+                if layer == RoleLayer::Outer {
+                    self.walk_wrapped(node, role, next);
+                } else {
+                    self.walk_children(node, next);
+                }
             }
             ControlRole::Exit => {
                 // Exits inside a closure belong to the closure, not the enclosing function.
                 if state.lambda == LambdaContext::Direct {
                     self.counts.explicit_exits += 1;
-                    self.score(node, role, state.depth, 0, 0);
+                    self.score(node, role, state.depth, 0, 0, layer);
                 }
                 self.walk_children(node, state.standalone());
             }
             ControlRole::LabeledJump => {
-                self.score(node, role, state.depth, 1, 0);
+                self.score(node, role, state.depth, 1, 0, layer);
                 self.walk_children(node, state.standalone());
             }
         }
@@ -1399,13 +1412,16 @@ impl<S: FlowSink> FlowWalker<'_, S> {
         depth: u64,
         cognitive: u64,
         cyclomatic: u64,
+        layer: RoleLayer,
     ) {
         self.counts.cognitive += cognitive;
         self.counts.cyclomatic += cyclomatic;
+        let marker = self.index.role_marker(node, layer);
         self.sink.scored(
             node,
             FlowScore {
                 role,
+                marker,
                 depth,
                 cognitive,
                 cyclomatic,
@@ -1413,11 +1429,24 @@ impl<S: FlowSink> FlowWalker<'_, S> {
         );
     }
 
-    fn branch(&mut self, node: Node<'_>, role: ControlRole, cognitive: u64, state: FlowState) {
+    fn branch(
+        &mut self,
+        node: Node<'_>,
+        role: ControlRole,
+        cognitive: u64,
+        state: FlowState,
+        layer: RoleLayer,
+    ) {
         let depth = state.nesting + 1;
         self.counts.max_nesting = self.counts.max_nesting.max(depth);
-        self.score(node, role, depth, cognitive, 1);
-        self.walk_branch_children(node, state);
+        self.score(node, role, depth, cognitive, 1, layer);
+        if layer == RoleLayer::Outer
+            && let Some(inner) = self.index.wrapped_role(node, role)
+        {
+            self.walk_role(node, inner, state.nested(depth, depth), RoleLayer::Core);
+        } else {
+            self.walk_branch_children(node, state);
+        }
     }
 
     fn walk_branch_children(&mut self, node: Node<'_>, state: FlowState) {
@@ -1437,7 +1466,7 @@ impl<S: FlowSink> FlowWalker<'_, S> {
         }
     }
 
-    fn walk_else(&mut self, node: Node<'_>, state: FlowState) {
+    fn walk_else(&mut self, node: Node<'_>, state: FlowState, layer: RoleLayer) {
         if wraps_elif(node, self.index) {
             self.walk_children(node, state.standalone());
             return;
@@ -1446,12 +1475,13 @@ impl<S: FlowSink> FlowWalker<'_, S> {
             BranchContext::IfContinuation => state.nesting + 1,
             BranchContext::Standalone => state.depth,
         };
-        self.score(node, ControlRole::Else, depth, 1, 0);
-        self.walk_wrapped(
-            node,
-            ControlRole::Else,
-            state.nested(state.nesting + 1, depth),
-        );
+        self.score(node, ControlRole::Else, depth, 1, 0, layer);
+        let next = state.nested(state.nesting + 1, depth);
+        if layer == RoleLayer::Outer {
+            self.walk_wrapped(node, ControlRole::Else, next);
+        } else {
+            self.walk_children(node, next);
+        }
     }
 
     fn nested_construct(
@@ -1460,18 +1490,24 @@ impl<S: FlowSink> FlowWalker<'_, S> {
         role: ControlRole,
         cyclomatic: u64,
         state: FlowState,
+        layer: RoleLayer,
     ) {
         let depth = state.nesting + 1;
         self.counts.max_nesting = self.counts.max_nesting.max(depth);
-        self.score(node, role, depth, 1 + state.nesting, cyclomatic);
-        self.walk_wrapped(node, role, state.nested(depth, depth));
+        self.score(node, role, depth, 1 + state.nesting, cyclomatic, layer);
+        let next = state.nested(depth, depth);
+        if layer == RoleLayer::Outer {
+            self.walk_wrapped(node, role, next);
+        } else {
+            self.walk_children(node, next);
+        }
     }
 
     /// Walk the body of a node scored as `wrapper`: the construct it also holds (the `return`
     /// in a braceless `else return x`), or else its children.
     fn walk_wrapped(&mut self, node: Node<'_>, wrapper: ControlRole, state: FlowState) {
         match self.index.wrapped_role(node, wrapper) {
-            Some(inner) => self.walk_role(node, inner, state),
+            Some(inner) => self.walk_role(node, inner, state, RoleLayer::Core),
             None => self.walk_children(node, state),
         }
     }
@@ -1591,7 +1627,7 @@ fn compute_node_npath(node: Node<'_>, root_fn_id: usize, index: &QueryIndex) -> 
     }
 
     match index.role(node) {
-        Some(role) => compute_role_npath(node, role, root_fn_id, index),
+        Some(role) => compute_role_npath(node, role, root_fn_id, index, RoleLayer::Outer),
         None => multiply_children_npath(node, root_fn_id, index),
     }
 }
@@ -1601,15 +1637,32 @@ fn compute_role_npath(
     role: ControlRole,
     root_fn_id: usize,
     index: &QueryIndex,
+    layer: RoleLayer,
 ) -> NPathAcc {
     match role {
+        ControlRole::If if layer == RoleLayer::Outer => {
+            if let Some(inner) = index.wrapped_role(node, ControlRole::If) {
+                let mut paths = compute_role_npath(node, inner, root_fn_id, index, RoleLayer::Core);
+                paths.add_assign(NPathAcc::ONE);
+                paths
+            } else {
+                compute_if_npath(node, root_fn_id, index)
+            }
+        }
         ControlRole::If | ControlRole::ElseIf => compute_if_npath(node, root_fn_id, index),
         ControlRole::Else => compute_else_npath(node, root_fn_id, index),
         ControlRole::Switch => compute_switch_npath(node, root_fn_id, index),
         ControlRole::Loop | ControlRole::Ternary | ControlRole::Catch => {
-            let mut inner = compute_wrapped_npath(node, role, root_fn_id, index);
+            let mut inner = if layer == RoleLayer::Outer {
+                compute_wrapped_npath(node, role, root_fn_id, index)
+            } else {
+                multiply_children_npath(node, root_fn_id, index)
+            };
             inner.add_assign(NPathAcc::ONE);
             inner
+        }
+        ControlRole::Logical(_) if layer == RoleLayer::Outer => {
+            compute_wrapped_npath(node, role, root_fn_id, index)
         }
         ControlRole::SwitchArm
         | ControlRole::SwitchDefaultArm
@@ -1630,7 +1683,7 @@ fn compute_wrapped_npath(
     index: &QueryIndex,
 ) -> NPathAcc {
     match index.wrapped_role(node, wrapper) {
-        Some(inner) => compute_role_npath(node, inner, root_fn_id, index),
+        Some(inner) => compute_role_npath(node, inner, root_fn_id, index, RoleLayer::Core),
         None => multiply_children_npath(node, root_fn_id, index),
     }
 }
@@ -1878,10 +1931,14 @@ fn compute_exits(fn_node: Node<'_>, explicit_exits: u64, index: &QueryIndex) -> 
         if is_exit_statement(body, index) {
             return true;
         }
+        // Do not descend into a control-flow expression body (e.g. `fn f(a: bool) = if a { return }`):
+        // its final child is one conditional branch, not an unconditional tail of the function.
+        if index.role(body).is_some() {
+            return false;
+        }
         // Unwrap single-child body wrappers (e.g. Kotlin `function_body -> block`)
         // without descending into control-flow nodes.
-        while index.role(body).is_none()
-            && let Some(only_child) = only_significant_child(body, index)
+        while let Some(only_child) = only_significant_child(body, index)
             && index.role(only_child).is_none()
         {
             body = only_child;

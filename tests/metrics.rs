@@ -3012,6 +3012,24 @@ fn plain(a: bool, b: bool, c: bool) -> i32 {
     }
     0
 }
+
+fn chain_if(a: Option<bool>, b: bool, c: bool) {
+    if let Some(x) = a
+        && b
+        && if c { x } else { !x }
+    {
+        work();
+    }
+}
+
+fn chain_if_paren(a: Option<bool>, b: bool, c: bool) {
+    if let Some(x) = a
+        && b
+        && (if c { x } else { !x })
+    {
+        work();
+    }
+}
 ";
     assert_function_scores(
         "l.rs",
@@ -3021,6 +3039,8 @@ fn plain(a: bool, b: bool, c: bool) -> i32 {
             ("let_else", 1, 2, 1, 2, 2),
             ("chain", 2, 4, 1, 2, 2),
             ("plain", 2, 4, 1, 2, 2),
+            ("chain_if", 5, 5, 2, 3, 1),
+            ("chain_if_paren", 5, 5, 2, 3, 1),
         ],
     );
 }
@@ -3618,4 +3638,335 @@ fn module_scope_bound_closures_are_functions_and_local_ones_stay_lambdas() {
             "{path}"
         );
     }
+}
+
+#[test]
+fn blood_pack_measures_functions_and_control_flow() {
+    let source = r#"
+// Header comment
+/// Doc comment
+
+pub trait Show {
+    fn show(x: Self, mut s: str);
+}
+
+pub service Clock {
+    fn now() -> u64
+}
+
+pub layer IntrinsicClock: Clock {
+    fn now() -> u64 = @intrinsic("clock_now");
+}
+
+pub fn ExprBody.double(x: u64) -> u64 = if x > 0 { x * 2 } else { 0 }
+
+pub fn std.demo.conditionals(a: bool, b: bool, x: Option<u64>) -> u64 {
+    let .Some(v) = x else { return 0 }
+    if a && b || !a {
+        v
+    } else if a {
+        v ?? 0
+    } else {
+        0
+    }
+}
+
+pub fn matching(x: u64) -> u64 {
+    match x {
+        0 => 1,
+        _ if x > 10 => 2,
+        _ => 3,
+    }
+}
+
+pub fn catching(x: u64) -> u64 fails { ErrB } {
+    let a = try {
+        risky(x)?
+    } catch {
+        ErrA {} => 1,
+        _ => ?,
+    }
+    let _b = try risky(x)
+    let c = risky(x) catch {
+        ErrA {} => 2,
+    }
+    if a > 0 { fail ErrB {} }
+    a + c
+}
+
+pub fn loops_and_comps(xs: Vec<u64>) -> Vec<u64> {
+    for x in xs {
+        if x == 0 { break }
+    } else {
+        return []
+    }
+    loop (i: u64 = 0) {
+        if i > 3 { break }
+        continue(i + 1)
+    }
+    while xs.len() > 0 {
+        break
+    }
+    [x * 2 for x in xs if x > 0]
+}
+"#;
+
+    let file = analyze("sample.blood", "blood", source);
+    assert_eq!(file.comment_lines(), 2);
+
+    assert_function_scores(
+        "sample.blood",
+        "blood",
+        source,
+        &[
+            // double: if (+1) + else (+1) = 2; cyc 2; nest 1; npath 2; implicit exit 1
+            ("double", 2, 2, 1, 2, 1),
+            // conditionals: let-else (+1) + if (+1) + && (+1) + || (+1) + else if (+1) + else (+1) = 6; `??` excluded
+            ("conditionals", 6, 6, 1, 6, 2),
+            // matching: match (+1), two non-default arms (`0`, guarded `_ if`) -> cyc 3; unguarded `_` is default
+            ("matching", 1, 3, 1, 3, 1),
+            // catching: two handling catch arms (+1 each) + if (+1) = 3; `_ => ?`, `try expr`, `?` excluded; `fail` adds exit
+            ("catching", 3, 4, 1, 8, 2),
+            // loops_and_comps: for (+1) + if (+2) + else (+1) + loop (+1) + if (+2) + while (+1) + comp (+1) + filter (+2) = 11
+            ("loops_and_comps", 11, 8, 2, 54, 2),
+        ],
+    );
+}
+
+#[test]
+fn blood_pack_measures_closures_tests_and_manifests() {
+    let source = r#"
+const TOP_PIPE: fn(u64) -> u64 = |x| {
+    if x > 0 { return x }
+    0
+}
+
+const TOP_BRACE: fn(u64) -> u64 = { x =>
+    if x > 0 { return x }
+    0
+}
+
+layer Callbacks: S {
+    let member_pipe = |x: u64| {
+        if x > 0 { return x }
+        0
+    }
+    let member_brace = { x =>
+        if x > 0 { return x }
+        0
+    }
+}
+
+pub fn closures(xs: Vec<u64>) -> u64 {
+    let f = |x: u64| {
+        if x > 0 { return x }
+        0
+    }
+    let g = { x =>
+        if x > 0 { return x }
+        0
+    }
+    retry() {
+        if xs.len() > 0 { return 1 }
+        0
+    }
+}
+
+test "adds things" {
+    if 1 + 1 != 2 { fail Err {} }
+}
+
+prop "commutes" (a: u64, b: u64) where a < 10 {
+    if a + b != b + a { return }
+}
+
+test "a \"quoted\" test" {
+    let _ = 1
+}
+
+test "" {
+    let _ = 1
+}
+
+test "   " {
+    let _ = 1
+}
+"#;
+
+    assert_function_scores(
+        "tests.blood",
+        "blood",
+        source,
+        &[
+            // TOP_PIPE, TOP_BRACE, and layer let_member closures are functions, not lambdas
+            ("TOP_PIPE", 1, 2, 1, 2, 2),
+            ("TOP_BRACE", 1, 2, 1, 2, 2),
+            ("member_pipe", 1, 2, 1, 2, 2),
+            ("member_brace", 1, 2, 1, 2, 2),
+            // closures: pipe, brace, and trailing-block closures each raise nesting and own their `return`
+            ("closures", 6, 4, 2, 8, 1),
+            // test & prop items are functions; escaped names keep quotes, empty/blank fall back to `<anonymous>`
+            ("adds things", 1, 2, 1, 2, 2),
+            ("commutes", 1, 2, 1, 2, 2),
+            ("\"a \\\"quoted\\\" test\"", 0, 1, 0, 1, 1),
+            ("<anonymous>", 0, 1, 0, 1, 1),
+            ("<anonymous>", 0, 1, 0, 1, 1),
+        ],
+    );
+
+    // Manifest files parse cleanly without CST errors and report zero functions.
+    let manifest_source = "Package { name: \"demo\", version: \"0.1.0\" }\n";
+    let spec = registry()
+        .for_path(Utf8Path::new("package.blood"))
+        .expect(".blood should match blood pack");
+    assert_eq!(spec.slug().as_str(), "blood");
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(spec.compiled().expect("blood compiles").ts_language())
+        .expect("blood language sets");
+    let tree = parser
+        .parse(manifest_source, None)
+        .expect("manifest should parse");
+    assert!(!tree.root_node().has_error());
+    let manifest = analyze("package.blood", "blood", manifest_source);
+    assert!(manifest.functions().is_empty());
+}
+
+#[test]
+fn blood_pack_handles_filters_comments_spreads_and_expression_exits() {
+    let source = r"
+fn Foo.bar // implementation comment
+(x: u64) -> u64 { return x }
+
+const Foo.callback // callback comment
+: fn(u64) -> u64 = |x| if x > 0 { x } else { 0 }
+
+fn filter_and(xs: Vec<u64>, a: bool, b: bool) -> Vec<u64> {
+    [x for x in xs if a && b]
+}
+
+fn filter_and_paren(xs: Vec<u64>, a: bool, b: bool) -> Vec<u64> {
+    [x for x in xs if (a && b)]
+}
+
+fn filter_or(xs: Vec<u64>, a: bool, b: bool) -> Vec<u64> {
+    [x for x in xs if a || b]
+}
+
+fn filter_if(xs: Vec<u64>, a: bool, b: bool, c: bool) -> Vec<u64> {
+    [x for x in xs if if a { b } else { c }]
+}
+
+fn filter_if_paren(xs: Vec<u64>, a: bool, b: bool, c: bool) -> Vec<u64> {
+    [x for x in xs if (if a { b } else { c })]
+}
+
+fn spread_match(x: u64) -> u64 {
+    match x { 1 => 2, ..$arms }
+}
+
+fn spread_pattern(x: u64) -> u64 {
+    match x { ..5 => 4, _ => 0 }
+}
+
+fn expr_cond_exit(a: bool) = if a { return }
+fn block_cond_exit(a: bool) { if a { return } }
+fn expr_direct_exit() = return
+";
+
+    assert_function_scores(
+        "edges.blood",
+        "blood",
+        source,
+        &[
+            ("bar", 0, 1, 0, 1, 1),
+            ("callback", 2, 2, 1, 2, 1),
+            // Logical and nested-if comprehension filters score identically with or without parens.
+            ("filter_and", 4, 4, 2, 3, 1),
+            ("filter_and_paren", 4, 4, 2, 3, 1),
+            ("filter_or", 4, 4, 2, 3, 1),
+            ("filter_if", 7, 4, 3, 4, 1),
+            ("filter_if_paren", 7, 4, 3, 4, 1),
+            // Standalone `..$arms` is excluded; spread pattern `..5 => 4` stays an arm.
+            ("spread_match", 1, 2, 1, 1, 1),
+            ("spread_pattern", 1, 2, 1, 2, 1),
+            // Expression-bodied `if` does not treat a conditional return as unconditional.
+            ("expr_cond_exit", 1, 2, 1, 2, 2),
+            ("block_cond_exit", 1, 2, 1, 2, 2),
+            ("expr_direct_exit", 0, 1, 0, 1, 1),
+        ],
+    );
+}
+
+#[test]
+fn blood_comprehension_branch_markers_target_for_if_and_logical_tokens() {
+    let source = "fn f(xs: Vec<u64>, guard: bool, b: bool) = [\n    x: x\n    for x in xs\n    if\n        guard\n        && b\n]\n";
+    let spec = registry()
+        .get(&LanguageSlug::new("blood"))
+        .expect("blood pack should exist");
+    let compiled = spec.compiled().expect("blood pack should compile");
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(compiled.ts_language())
+        .expect("blood language sets");
+    let tree = parser
+        .parse(source, None)
+        .expect("blood comprehension should parse");
+    assert!(!tree.root_node().has_error());
+
+    let expected = [
+        source.find("for ").expect("for offset"),
+        source.find("\n    if\n").expect("if offset") + 5,
+        source.find("&&").expect("&& offset"),
+    ];
+    let full = backpressure::query::QueryIndex::build(compiled, &tree, source.as_bytes());
+    let comments =
+        backpressure::query::QueryIndex::comments_only(compiled, &tree, source.as_bytes());
+    assert_eq!(full.branch_offsets(), expected);
+    assert_eq!(comments.branch_offsets(), expected);
+}
+
+#[test]
+fn overlapping_plain_if_patterns_deduplicate_without_role_wrap() {
+    let rust = registry()
+        .get(&LanguageSlug::new("rust"))
+        .expect("rust pack should exist");
+    let grammar = rust
+        .compiled()
+        .expect("rust pack should compile")
+        .grammar()
+        .clone();
+    let query = String::from(
+        "(function_item name: (identifier) @function.name) @function\n\
+         (if_expression) @branch.if\n\
+         (if_expression condition: (identifier)) @branch.if\n",
+    );
+    let spec = backpressure::lang::LanguageSpec::from_definition(
+        backpressure::lang::LanguageDefinition::new(
+            LanguageSlug::new("rust_overlap"),
+            String::from("RustOverlap"),
+            backpressure::lang::LanguageOrigin::Config,
+            grammar,
+            query,
+        ),
+    )
+    .expect("custom query should compile");
+    let file = analyze_source(
+        Utf8Path::new("overlap.rs"),
+        &spec,
+        "fn f(a: bool) {\n    if a { work(); }\n}\n",
+    )
+    .expect("sample should parse");
+    assert_eq!(file.functions().len(), 1);
+    let m = file.functions()[0].metrics();
+    assert_eq!(
+        (
+            m.cognitive(),
+            m.cyclomatic(),
+            m.nesting(),
+            m.npath(),
+            m.exits()
+        ),
+        (1, 2, 1, &BigUint::from(2u8), 1)
+    );
 }

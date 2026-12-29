@@ -399,7 +399,7 @@ path = "src"
 ;   @branch.switch, @branch.arm, @branch.arm.default
 ;   @branch.ternary, @branch.catch
 ;   @loop, @logical.and, @logical.or
-;   @exit, @jump.labeled, @comment
+;   @exit, @jump.labeled, @role.marker, @comment
 ; Any other capture name is an error unless it starts with `_` (a helper for predicates).
 
 ; Example:
